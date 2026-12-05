@@ -23,6 +23,10 @@ try {
     if (!(Test-Path -LiteralPath out\tray.ini)) {
         Copy-Item -LiteralPath tray.ini -Destination out\tray.ini
     }
+    $signConfig = Join-Path $env:USERPROFILE '.config\menu-nook\development-signing.json'
+    if ($env:MENU_NOOK_SIGN_THUMBPRINT -or (Test-Path -LiteralPath $signConfig)) {
+        & (Join-Path $PSScriptRoot 'scripts\sign.ps1') -Path (Join-Path $PSScriptRoot 'out\menu-nook.exe')
+    }
     Get-Item -LiteralPath out\menu-nook.exe
 } finally {
     Pop-Location
