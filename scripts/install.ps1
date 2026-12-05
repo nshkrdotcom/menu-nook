@@ -69,17 +69,18 @@ if ($Demo) {
     $running = Get-Demo
     if (!$running) {
         $env:RELEASE_DISTRIBUTION = 'none'
-        $env:NOOK_EXAMPLE_TOKEN = $token
-        $env:NOOK_EXAMPLE_PORT = $port
-        $env:NOOK_EXAMPLE_INSTANCE = 'desktop-example'
-        $env:ERL_AFLAGS = '+S 2:2 +SDcpu 1 +SDio 1'
         $output = Join-Path $root 'out\desktop-provider.log'
         $errors = Join-Path $root 'out\desktop-provider-errors.log'
-        $app = Start-Process -FilePath $release -ArgumentList 'start' -WindowStyle Hidden -PassThru `
-            -RedirectStandardOutput $output -RedirectStandardError $errors
+        $cmd = "cmd.exe /c `"set RELEASE_DISTRIBUTION=none&& set NOOK_EXAMPLE_TOKEN=$token&& set NOOK_EXAMPLE_PORT=$port&& set NOOK_EXAMPLE_INSTANCE=desktop-example&& set ERL_AFLAGS=+S 2:2 +SDcpu 1 +SDio 1&& `"$release`" start 1>`"$output`" 2>`"$errors`"`""
+        $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+            CommandLine = $cmd; CurrentDirectory = $root
+        }
+        if ($res.ReturnValue -ne 0) {
+            throw "Could not launch desktop provider detached (Win32_Process.Create returned $($res.ReturnValue))."
+        }
         foreach ($attempt in 1..30) {
             $running = Get-Demo
-            if ($running -or $app.HasExited) { break }
+            if ($running) { break }
             Start-Sleep -Milliseconds 150
         }
     }
@@ -120,16 +121,22 @@ $shortcut.IconLocation = "$exe,0"
 $shortcut.Save()
 
 if ($Start) {
-    $app = Start-Process -FilePath $exe -WorkingDirectory $install -WindowStyle Hidden -PassThru
+    $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+        CommandLine = "`"$exe`""; CurrentDirectory = $install
+    }
+    if ($res.ReturnValue -ne 0) {
+        throw "Could not launch Menu Nook detached (Win32_Process.Create returned $($res.ReturnValue))."
+    }
+    $launchedPid = [uint32]$res.ProcessId
+    $owner = [uint32]0
     foreach ($attempt in 1..30) {
         $handle = [NookInstall]::FindWindow('MenuNookWindow', 'Menu Nook')
         if ($handle -ne [IntPtr]::Zero) {
-            $owner = [uint32]0
             [void][NookInstall]::GetWindowThreadProcessId($handle, [ref]$owner)
-            if ($owner -eq $app.Id) { break }
+            if ($owner -eq $launchedPid) { break }
         }
         Start-Sleep -Milliseconds 100
     }
-    if ($owner -ne $app.Id) { throw 'Installed tray did not start.' }
+    if ($owner -ne $launchedPid) { throw 'Installed tray did not start.' }
 }
 "Installed Menu Nook at $exe"
