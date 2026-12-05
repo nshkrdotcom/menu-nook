@@ -3,3 +3,5 @@
 /examples/*/deps/
 /sdk/*/_build/
 /sdk/*/deps/
+
+doc/

@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+  <defs>
+    <clipPath id="hex-clip">
+      <polygon points="100,6 181.4,53 181.4,147 100,194 18.6,147 18.6,53"/>
+    </clipPath>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1a2028"/>
+      <stop offset="60%" stop-color="#12161d"/>
+      <stop offset="100%" stop-color="#0b0e13"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7c9188" stop-opacity="0.8"/>
+      <stop offset="50%" stop-color="#313b47" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#6c7b8c" stop-opacity="0.75"/>
+    </linearGradient>
+    <radialGradient id="dial-glow" cx="50%" cy="50%" r="42%">
+      <stop offset="0%" stop-color="#7c9e92" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#12161d" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="arc" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#87ab9e"/>
+      <stop offset="100%" stop-color="#b59d78"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="3" stdDeviation="3.5" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#hex-clip)">
+    <polygon points="100,6 181.4,53 181.4,147 100,194 18.6,147 18.6,53" fill="url(#bg)"/>
+    <circle cx="100" cy="100" r="74" fill="url(#dial-glow)"/>
+
+    <!-- Precision outer chronometer rings -->
+    <circle cx="100" cy="100" r="54" fill="#141a23" stroke="#364252" stroke-width="1.6" filter="url(#shadow)"/>
+    <circle cx="100" cy="100" r="44" fill="none" stroke="#293340" stroke-width="1" stroke-dasharray="3 5"/>
+
+    <!-- Active uptime progress arc -->
+    <path d="M100,46 A54,54 0 1,1 52,126" fill="none" stroke="url(#arc)" stroke-width="3.2" stroke-linecap="round"/>
+
+    <!-- Cardinal tick marks -->
+    <g stroke="#69798c" stroke-width="1.6" stroke-linecap="round">
+      <line x1="100" y1="54" x2="100" y2="62"/>
+      <line x1="100" y1="138" x2="100" y2="146"/>
+      <line x1="54" y1="100" x2="62" y2="100"/>
+      <line x1="138" y1="100" x2="146" y2="100"/>
+    </g>
+
+    <!-- Minimalist gauge needle & center hub -->
+    <line x1="100" y1="100" x2="128" y2="76" stroke="#b59d78" stroke-width="2.4" stroke-linecap="round"/>
+    <line x1="100" y1="100" x2="82" y2="88" stroke="#7d90a3" stroke-width="1.8" stroke-linecap="round"/>
+    <circle cx="100" cy="100" r="6" fill="#1a222c" stroke="#87ab9e" stroke-width="2"/>
+    <circle cx="100" cy="100" r="2.2" fill="#87ab9e"/>
+  </g>
+
+  <polygon points="100,6 181.4,53 181.4,147 100,194 18.6,147 18.6,53" fill="none" stroke="url(#rim)" stroke-width="2.5"/>
+  <polygon points="100,11 177.1,55.5 177.1,144.5 100,189 22.9,144.5 22.9,55.5" fill="none" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+</svg>

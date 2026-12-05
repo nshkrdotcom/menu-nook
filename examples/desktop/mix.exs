@@ -1,20 +1,64 @@
 defmodule NookDesktop.MixProject do
   use Mix.Project
 
+  @version "0.1.0"
+  @source_url "https://github.com/nshkrdotcom/menu-nook"
+
   def project do
     [
       app: :nook_desktop,
-      version: "0.1.0",
+      version: @version,
       elixir: "~> 1.18",
+      description: "Desktop Lab reference provider and Phoenix LiveView telemetry dashboard for Menu Nook.",
       aliases: [test: "test --no-start"],
-      deps: [
-        {:nook_provider, path: "../../sdk/provider"},
-        {:phoenix, "~> 1.8.0"},
-        {:phoenix_live_view, "~> 1.1.0"},
-        {:phoenix_html, "~> 4.0"}
-      ]
+      package: package(),
+      docs: docs(),
+      deps: deps()
     ]
   end
 
   def application, do: [mod: {NookDesktop, []}]
+
+  defp deps do
+    [
+      {:nook_provider, path: "../../sdk/provider"},
+      {:phoenix, "~> 1.8.0"},
+      {:phoenix_live_view, "~> 1.1.0"},
+      {:phoenix_html, "~> 4.0"},
+      {:ex_doc, "~> 0.37", only: :dev, runtime: false}
+    ]
+  end
+
+  defp package do
+    [
+      licenses: ["MIT"],
+      links: %{"GitHub" => @source_url},
+      files: ~w(lib config priv assets mix.exs README.md LICENSE CHANGELOG.md)
+    ]
+  end
+
+  defp docs do
+    [
+      main: "readme",
+      logo: "assets/nook_desktop.svg",
+      assets: %{"assets" => "assets"},
+      source_url: @source_url,
+      source_ref: "main",
+      extras: [
+        "README.md": [title: "Overview"],
+        "CHANGELOG.md": [title: "Changelog"],
+        "LICENSE": [title: "License"]
+      ],
+      groups_for_modules: [
+        "Application": [NookDesktop],
+        "Capture & Store": [NookDesktop.CaptureEvent, NookDesktop.CaptureStore],
+        "LiveView Dashboard": [
+          NookDesktop.DashboardEndpoint,
+          NookDesktop.DashboardRouter,
+          NookDesktop.DashboardLayout,
+          NookDesktop.DashboardLive
+        ]
+      ]
+    ]
+  end
 end
