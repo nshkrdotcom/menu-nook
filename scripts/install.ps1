@@ -91,7 +91,8 @@ if ($Demo) {
     @{
         instance='desktop-example'; name='Desktop Lab (Elixir)'; port=$port
         token=$token; desktop_context='1'; desktop_hotkey='1'
-        stream='1'; capture_stream='1'
+        stream='1'; capture_stream='0'
+        capture_keys='0'; capture_mouse='0'; capture_windows='0'; capture_system='0'
         console_cmd="powershell.exe -NoExit -ExecutionPolicy Bypass -File `"$iexScript`" -ReplaceDemo"
     }.GetEnumerator() | ForEach-Object {
         if (![NookInstall]::WritePrivateProfileString($section, $_.Key, $_.Value, $config)) {

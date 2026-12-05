@@ -648,11 +648,29 @@ BOOL capture_command(HWND owner, UINT command)
     }
 }
 
-static BOOL capture_filter_event(const CaptureEvent *ev)
+static BOOL capture_filter_event(const CaptureEvent *ev, uint32_t mask)
 {
-    /* Security/redaction policy seam: return FALSE to drop an event before streaming. */
-    (void)ev;
-    return TRUE;
+    /* Security/redaction policy seam: all BEAM capture knobs default OFF (mask == 0). */
+    if (!mask)
+        return FALSE;
+    switch (ev->type) {
+    case EV_KEY:
+        return (mask & CAPTURE_MASK_KEYS) != 0;
+    case EV_MOUSE_BTN:
+    case EV_MOUSE_WHEEL:
+    case EV_MOUSE_MOVE:
+        return (mask & CAPTURE_MASK_MOUSE) != 0;
+    case EV_FOCUS:
+    case EV_WIN_TITLE:
+    case EV_WIN_GEOM:
+        return (mask & CAPTURE_MASK_WINDOWS) != 0;
+    case EV_SESSION:
+    case EV_POWER:
+    case EV_DISPLAY:
+        return (mask & CAPTURE_MASK_SYSTEM) != 0;
+    default:
+        return FALSE;
+    }
 }
 
 static const char *event_type_name(uint16_t type)
@@ -697,9 +715,9 @@ uint64_t capture_current_seq(void)
     return seq;
 }
 
-UINT capture_read_batch_json(uint64_t *cursor, char *json_out, size_t cap, UINT max_events)
+UINT capture_read_batch_json(uint64_t *cursor, uint32_t mask, char *json_out, size_t cap, UINT max_events)
 {
-    if (!cursor || !json_out || cap < 64 || !max_events)
+    if (!cursor || !mask || !json_out || cap < 64 || !max_events)
         return 0;
 
     AcquireSRWLockShared(&g_lock);
@@ -725,7 +743,7 @@ UINT capture_read_batch_json(uint64_t *cursor, char *json_out, size_t cap, UINT 
         if (ev->seq <= *cursor)
             continue;
         new_cursor = ev->seq;
-        if (!capture_filter_event(ev))
+        if (!capture_filter_event(ev, mask))
             continue;
 
         const CaptureContext *ctx = find_context_locked(ev->ctx_id);

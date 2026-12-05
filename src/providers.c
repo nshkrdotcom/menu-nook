@@ -24,6 +24,7 @@ typedef struct {
     BOOL desktop;
     BOOL stream;
     BOOL capture_stream;
+    uint32_t capture_mask;
 } Profile;
 
 typedef struct {
@@ -301,9 +302,11 @@ static BOOL enqueue(const Request *job)
 static DWORD WINAPI run_stream_sender(void *param)
 {
     StreamSlot *slot = (StreamSlot *)param;
+    const Profile *profile = &profiles[slot->index];
     char batch[16384];
     while (WaitForSingleObject(slot->ws_stop, 300) == WAIT_TIMEOUT && !canceled()) {
-        UINT count = capture_read_batch_json(&slot->capture_cursor, batch, sizeof(batch), 48);
+        UINT count = capture_read_batch_json(&slot->capture_cursor, profile->capture_mask,
+            batch, sizeof(batch), 48);
         if (count > 0) {
             DWORD len = (DWORD)strlen(batch);
             DWORD err = WinHttpWebSocketSend(slot->ws,
@@ -373,7 +376,7 @@ static DWORD WINAPI run_stream_worker(void *param)
             ReleaseSRWLockExclusive(&gate);
 
             slot->ws_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
-            if (profile->capture_stream && slot->ws_stop)
+            if (profile->capture_stream && profile->capture_mask && slot->ws_stop)
                 slot->sender = CreateThread(NULL, 0, run_stream_sender, slot, 0, NULL);
 
             char msg[8192];
@@ -453,6 +456,15 @@ void providers_start(HWND window, const WCHAR *ini)
             GetPrivateProfileIntW(section, L"desktop_hotkey", 0, ini) != 0;
         profile.stream = GetPrivateProfileIntW(section, L"stream", 0, ini) != 0;
         profile.capture_stream = GetPrivateProfileIntW(section, L"capture_stream", 0, ini) != 0;
+        profile.capture_mask = 0;
+        if (GetPrivateProfileIntW(section, L"capture_keys", 0, ini) != 0)
+            profile.capture_mask |= CAPTURE_MASK_KEYS;
+        if (GetPrivateProfileIntW(section, L"capture_mouse", 0, ini) != 0)
+            profile.capture_mask |= CAPTURE_MASK_MOUSE;
+        if (GetPrivateProfileIntW(section, L"capture_windows", 0, ini) != 0)
+            profile.capture_mask |= CAPTURE_MASK_WINDOWS;
+        if (GetPrivateProfileIntW(section, L"capture_system", 0, ini) != 0)
+            profile.capture_mask |= CAPTURE_MASK_SYSTEM;
         profiles[profile_count] = profile;
         StringCchCopyW(views[profile_count].status, ARRAYSIZE(views[profile_count].status), L"Connecting...");
         ++profile_count;

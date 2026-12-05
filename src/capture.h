@@ -13,9 +13,16 @@ enum {
 
 #include <stdint.h>
 
+enum {
+    CAPTURE_MASK_KEYS    = 1 << 0,
+    CAPTURE_MASK_MOUSE   = 1 << 1,
+    CAPTURE_MASK_WINDOWS = 1 << 2,
+    CAPTURE_MASK_SYSTEM  = 1 << 3
+};
+
 void capture_start(HINSTANCE instance, HWND owner);
 void capture_stop(void);
 void capture_add_menu(HMENU menu);
 BOOL capture_command(HWND owner, UINT command);
 uint64_t capture_current_seq(void);
-UINT capture_read_batch_json(uint64_t *cursor, char *json_out, size_t cap, UINT max_events);
+UINT capture_read_batch_json(uint64_t *cursor, uint32_t mask, char *json_out, size_t cap, UINT max_events);
