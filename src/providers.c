@@ -215,6 +215,31 @@ static BOOL exchange(HINTERNET session, const Profile *profile, const char *payl
     return ok;
 }
 
+BOOL providers_desktop_probe(USHORT port, const WCHAR *token, USHORT *dashboard_port,
+    WCHAR *runtime, size_t runtime_cap)
+{
+    Profile profile = {.port = port};
+    strcpy_s(profile.instance, sizeof(profile.instance), "desktop-example");
+    StringCchCopyW(profile.token, ARRAYSIZE(profile.token), token);
+    HINTERNET session = WinHttpOpen(L"Menu Nook Control/1", WINHTTP_ACCESS_TYPE_NO_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session)
+        return FALSE;
+
+    View view = {0};
+    char body[MAX_BODY + 1];
+    size_t length;
+    WinHttpSetTimeouts(session, 250, 250, 250, 250);
+    BOOL ok = exchange(session, &profile, NULL, body, &length) &&
+        parse_view(&profile, body, length, &view);
+    WinHttpCloseHandle(session);
+    if (ok) {
+        *dashboard_port = view.dashboard_port;
+        StringCchCopyW(runtime, runtime_cap, view.runtime);
+    }
+    return ok;
+}
+
 static BOOL invoke(HINTERNET session, const Request *job)
 {
     static unsigned long sequence;

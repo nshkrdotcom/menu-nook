@@ -12,4 +12,6 @@ void providers_add_menu(HMENU menu);
 BOOL providers_command(HWND window, UINT command);
 void providers_prepare_menu(void);
 void providers_counts(UINT *live_out, UINT *total_out);
+BOOL providers_desktop_probe(USHORT port, const WCHAR *token, USHORT *dashboard_port,
+    WCHAR *runtime, size_t runtime_cap);
 BOOL providers_pop_notification(WCHAR *title, size_t title_cap, WCHAR *body, size_t body_cap, BOOL *warn);

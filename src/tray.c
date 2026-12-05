@@ -1,4 +1,5 @@
 #include "app.h"
+#include "control.h"
 #include "capture.h"
 #include "capture_pipe.h"
 #include "providers.h"
@@ -223,46 +224,6 @@ static int run_tray(HINSTANCE instance)
     return result;
 }
 
-static int run_control(const WCHAR *root)
-{
-    WCHAR directory[MAX_PATH], system[MAX_PATH];
-    DWORD length = GetModuleFileNameW(NULL, directory, ARRAYSIZE(directory));
-    UINT system_length = GetSystemDirectoryW(system, ARRAYSIZE(system));
-    if (!length || length >= ARRAYSIZE(directory) || !system_length ||
-        system_length >= ARRAYSIZE(system) || !root[0] || wcschr(root, L'"'))
-        return 1;
-
-    WCHAR *name = wcsrchr(directory, L'\\');
-    if (!name)
-        return 1;
-    *name = L'\0';
-    WCHAR script[MAX_PATH], powershell[MAX_PATH];
-    WCHAR arguments[3 * MAX_PATH + 160];
-    if (FAILED(StringCchPrintfW(script, ARRAYSIZE(script), L"%s\\nook-control.ps1", directory)) ||
-        FAILED(StringCchPrintfW(powershell, ARRAYSIZE(powershell),
-            L"%s\\WindowsPowerShell\\v1.0\\powershell.exe", system)) ||
-        FAILED(StringCchPrintfW(arguments, ARRAYSIZE(arguments),
-            L"\"%s\" -NoProfile -STA -ExecutionPolicy Bypass -File \"%s\" -RepositoryRoot \"%s\"",
-            powershell, script, root)) ||
-        GetFileAttributesW(script) == INVALID_FILE_ATTRIBUTES) {
-        MessageBoxW(NULL, L"Reinstall Menu Nook from the repository to restore its control window.",
-            L"Menu Nook Control", MB_OK | MB_ICONERROR);
-        return 1;
-    }
-
-    STARTUPINFOW startup = {.cb = sizeof(startup)};
-    PROCESS_INFORMATION process = {0};
-    if (!CreateProcessW(powershell, arguments, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL,
-            directory, &startup, &process)) {
-        MessageBoxW(NULL, L"Windows could not open the Menu Nook control window.",
-            L"Menu Nook Control", MB_OK | MB_ICONERROR);
-        return 1;
-    }
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
-    return 0;
-}
-
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command, int show)
 {
     (void)previous;
@@ -274,7 +235,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command, int s
         if (!args)
             return 1;
         if (count >= 2 && !wcscmp(args[1], L"--control")) {
-            int result = count == 3 ? run_control(args[2]) : 1;
+            int result = count <= 3 ? control_run(instance) : 1;
             LocalFree(args);
             return result;
         }
