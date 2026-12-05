@@ -647,3 +647,116 @@ BOOL capture_command(HWND owner, UINT command)
         return FALSE;
     }
 }
+
+static BOOL capture_filter_event(const CaptureEvent *ev)
+{
+    /* Security/redaction policy seam: return FALSE to drop an event before streaming. */
+    (void)ev;
+    return TRUE;
+}
+
+static const char *event_type_name(uint16_t type)
+{
+    switch (type) {
+    case EV_KEY: return "KEY";
+    case EV_MOUSE_BTN: return "CLICK";
+    case EV_MOUSE_WHEEL: return "WHEEL";
+    case EV_MOUSE_MOVE: return "MOVE";
+    case EV_FOCUS: return "FOCUS";
+    case EV_WIN_TITLE: return "TITLE";
+    case EV_WIN_GEOM: return "GEOM";
+    case EV_SESSION: return "SESS";
+    case EV_POWER: return "POWER";
+    case EV_DISPLAY: return "DISP";
+    default: return "UNK";
+    }
+}
+
+static void json_escape_str(const char *src, char *dst, size_t cap)
+{
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)src; *p && o + 2 < cap; ++p) {
+        if (*p == '"' || *p == '\\') {
+            if (o + 3 >= cap) break;
+            dst[o++] = '\\';
+            dst[o++] = (char)*p;
+        } else if (*p < 32) {
+            dst[o++] = ' ';
+        } else {
+            dst[o++] = (char)*p;
+        }
+    }
+    dst[o] = '\0';
+}
+
+uint64_t capture_current_seq(void)
+{
+    AcquireSRWLockShared(&g_lock);
+    uint64_t seq = g_total_events;
+    ReleaseSRWLockShared(&g_lock);
+    return seq;
+}
+
+UINT capture_read_batch_json(uint64_t *cursor, char *json_out, size_t cap, UINT max_events)
+{
+    if (!cursor || !json_out || cap < 64 || !max_events)
+        return 0;
+
+    AcquireSRWLockShared(&g_lock);
+    if (!g_ring_count || g_total_events <= *cursor) {
+        ReleaseSRWLockShared(&g_lock);
+        return 0;
+    }
+
+    uint32_t oldest_idx = (g_ring_head + CAPTURE_RING_CAP - g_ring_count) % CAPTURE_RING_CAP;
+    size_t pos = 0;
+    int n = _snprintf_s(json_out, cap, _TRUNCATE, "{\"type\":\"capture_batch\",\"events\":[");
+    if (n <= 0) {
+        ReleaseSRWLockShared(&g_lock);
+        return 0;
+    }
+    pos = (size_t)n;
+
+    UINT emitted = 0;
+    uint64_t new_cursor = *cursor;
+    for (uint32_t i = 0; i < g_ring_count && emitted < max_events; ++i) {
+        uint32_t idx = (oldest_idx + i) % CAPTURE_RING_CAP;
+        const CaptureEvent *ev = &g_ring[idx];
+        if (ev->seq <= *cursor)
+            continue;
+        new_cursor = ev->seq;
+        if (!capture_filter_event(ev))
+            continue;
+
+        const CaptureContext *ctx = find_context_locked(ev->ctx_id);
+        char app_utf8[96] = "?";
+        char app_esc[128] = "?";
+        if (ctx && ctx->exe[0]) {
+            const WCHAR *base = exe_basename(ctx->exe);
+            WideCharToMultiByte(CP_UTF8, 0, base, -1, app_utf8, sizeof(app_utf8), NULL, NULL);
+            json_escape_str(app_utf8, app_esc, sizeof(app_esc));
+        }
+
+        char item[256];
+        int m = _snprintf_s(item, sizeof(item), _TRUNCATE,
+            "%s{\"seq\":%llu,\"ts\":%llu,\"t\":\"%s\",\"f\":%u,\"a\":%d,\"b\":%d,\"c\":%d,\"d\":%d,\"app\":\"%s\"}",
+            emitted ? "," : "",
+            (unsigned long long)ev->seq, (unsigned long long)ev->ts_ms,
+            event_type_name(ev->type), (unsigned)ev->flags,
+            ev->a, ev->b, ev->c, ev->d, app_esc);
+        if (m <= 0 || pos + (size_t)m + 4 >= cap)
+            break;
+        memcpy(json_out + pos, item, (size_t)m);
+        pos += (size_t)m;
+        emitted++;
+    }
+    ReleaseSRWLockShared(&g_lock);
+
+    *cursor = new_cursor;
+    if (!emitted)
+        return 0;
+    json_out[pos++] = ']';
+    json_out[pos++] = '}';
+    json_out[pos] = '\0';
+    return emitted;
+}

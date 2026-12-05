@@ -1,4 +1,5 @@
 #include "providers.h"
+#include "capture.h"
 #include "../vendor/yyjson/yyjson.h"
 #include <winhttp.h>
 #include <strsafe.h>
@@ -21,6 +22,8 @@ typedef struct {
     INTERNET_PORT port;
     BOOL hotkey;
     BOOL desktop;
+    BOOL stream;
+    BOOL capture_stream;
 } Profile;
 
 typedef struct {
@@ -52,6 +55,52 @@ static Request request;
 static SRWLOCK gate = SRWLOCK_INIT;
 static HANDLE wake, worker;
 static HWND surface;
+
+typedef struct {
+    UINT index;
+    HANDLE thread;
+    HANDLE sender;
+    HANDLE ws_stop;
+    HINTERNET ws;
+    uint64_t capture_cursor;
+} StreamSlot;
+
+static StreamSlot streams[MAX_PROVIDERS];
+static HANDLE stream_stop_event;
+
+static BOOL notify_pending;
+static BOOL notify_warn;
+static WCHAR notify_title[64];
+static WCHAR notify_body[256];
+
+static BOOL text_field(WCHAR *out, int capacity, const char *value);
+
+static void push_notification(const char *title, const char *body, BOOL warn)
+{
+    AcquireSRWLockExclusive(&gate);
+    notify_warn = warn;
+    if (!text_field(notify_title, ARRAYSIZE(notify_title), title))
+        StringCchCopyW(notify_title, ARRAYSIZE(notify_title), L"Menu Nook");
+    if (!text_field(notify_body, ARRAYSIZE(notify_body), body))
+        StringCchCopyW(notify_body, ARRAYSIZE(notify_body), L"Provider notification");
+    notify_pending = TRUE;
+    ReleaseSRWLockExclusive(&gate);
+    PostMessageW(surface, PROVIDER_NOTIFY, 0, 0);
+}
+
+BOOL providers_pop_notification(WCHAR *title, size_t title_cap, WCHAR *body, size_t body_cap, BOOL *warn)
+{
+    AcquireSRWLockExclusive(&gate);
+    BOOL has = notify_pending;
+    if (has) {
+        StringCchCopyW(title, title_cap, notify_title);
+        StringCchCopyW(body, body_cap, notify_body);
+        if (warn) *warn = notify_warn;
+        notify_pending = FALSE;
+    }
+    ReleaseSRWLockExclusive(&gate);
+    return has;
+}
 
 static BOOL identifier(const char *value)
 {
@@ -249,6 +298,136 @@ static BOOL enqueue(const Request *job)
     return accepted;
 }
 
+static DWORD WINAPI run_stream_sender(void *param)
+{
+    StreamSlot *slot = (StreamSlot *)param;
+    char batch[16384];
+    while (WaitForSingleObject(slot->ws_stop, 300) == WAIT_TIMEOUT && !canceled()) {
+        UINT count = capture_read_batch_json(&slot->capture_cursor, batch, sizeof(batch), 48);
+        if (count > 0) {
+            DWORD len = (DWORD)strlen(batch);
+            DWORD err = WinHttpWebSocketSend(slot->ws,
+                WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, batch, len);
+            if (err != ERROR_SUCCESS)
+                break;
+        }
+    }
+    return 0;
+}
+
+static void handle_stream_message(const char *buf, DWORD len)
+{
+    yyjson_doc *doc = yyjson_read(buf, len, 0);
+    if (!doc)
+        return;
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    const char *type = field(root, "type");
+    if (type && !strcmp(type, "notify")) {
+        const char *title = field(root, "title");
+        const char *body = field(root, "body");
+        const char *level = field(root, "level");
+        BOOL warn = level && !strcmp(level, "warn");
+        push_notification(title, body, warn);
+    } else if (type && !strcmp(type, "view_updated")) {
+        Request refresh = {.refresh = TRUE};
+        enqueue(&refresh);
+    }
+    yyjson_doc_free(doc);
+}
+
+static DWORD WINAPI run_stream_worker(void *param)
+{
+    StreamSlot *slot = (StreamSlot *)param;
+    const Profile *profile = &profiles[slot->index];
+    slot->capture_cursor = capture_current_seq();
+
+    HINTERNET session = WinHttpOpen(L"Menu Nook/1", WINHTTP_ACCESS_TYPE_NO_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session)
+        return 0;
+
+    DWORD backoff_ms = 1000;
+    while (!canceled()) {
+        HINTERNET conn = WinHttpConnect(session, L"127.0.0.1", profile->port, 0);
+        HINTERNET req = conn ? WinHttpOpenRequest(conn, L"GET", L"/nook/v1/stream", NULL,
+            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0) : NULL;
+        HINTERNET ws = NULL;
+
+        if (req) {
+            WCHAR headers[160];
+            StringCchPrintfW(headers, ARRAYSIZE(headers), L"Authorization: Bearer %s\r\n", profile->token);
+            DWORD disabled = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+            if (WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled)) &&
+                WinHttpSetOption(req, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, NULL, 0) &&
+                WinHttpSendRequest(req, headers, (DWORD)-1, NULL, 0, 0, 0) &&
+                WinHttpReceiveResponse(req, NULL)) {
+                ws = WinHttpWebSocketCompleteUpgrade(req, 0);
+            }
+            WinHttpCloseHandle(req);
+        }
+
+        if (ws) {
+            backoff_ms = 1000;
+            AcquireSRWLockExclusive(&gate);
+            slot->ws = ws;
+            ReleaseSRWLockExclusive(&gate);
+
+            slot->ws_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+            if (profile->capture_stream && slot->ws_stop)
+                slot->sender = CreateThread(NULL, 0, run_stream_sender, slot, 0, NULL);
+
+            char msg[8192];
+            DWORD msg_len = 0;
+            while (!canceled()) {
+                DWORD got = 0;
+                WINHTTP_WEB_SOCKET_BUFFER_TYPE btype = WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE;
+                DWORD err = WinHttpWebSocketReceive(ws, msg + msg_len,
+                    (DWORD)(sizeof(msg) - 1 - msg_len), &got, &btype);
+                if (err != ERROR_SUCCESS || btype == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE)
+                    break;
+                msg_len += got;
+                if (btype == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE) {
+                    msg[msg_len] = '\0';
+                    handle_stream_message(msg, msg_len);
+                    msg_len = 0;
+                } else if (msg_len >= sizeof(msg) - 1) {
+                    msg_len = 0;
+                }
+            }
+
+            if (slot->ws_stop)
+                SetEvent(slot->ws_stop);
+            if (slot->sender) {
+                WaitForSingleObject(slot->sender, 2000);
+                CloseHandle(slot->sender);
+                slot->sender = NULL;
+            }
+            if (slot->ws_stop) {
+                CloseHandle(slot->ws_stop);
+                slot->ws_stop = NULL;
+            }
+
+            AcquireSRWLockExclusive(&gate);
+            slot->ws = NULL;
+            ReleaseSRWLockExclusive(&gate);
+            WinHttpCloseHandle(ws);
+        }
+
+        if (conn)
+            WinHttpCloseHandle(conn);
+
+        if (WaitForSingleObject(stream_stop_event, backoff_ms) == WAIT_OBJECT_0)
+            break;
+        if (backoff_ms < 15000)
+            backoff_ms *= 2;
+        if (backoff_ms > 15000)
+            backoff_ms = 15000;
+    }
+
+    WinHttpCloseHandle(session);
+    return 0;
+}
+
 void providers_start(HWND window, const WCHAR *ini)
 {
     surface = window;
@@ -272,6 +451,8 @@ void providers_start(HWND window, const WCHAR *ini)
         profile.desktop = GetPrivateProfileIntW(section, L"desktop_context", 0, ini) != 0;
         profile.hotkey = profile.desktop &&
             GetPrivateProfileIntW(section, L"desktop_hotkey", 0, ini) != 0;
+        profile.stream = GetPrivateProfileIntW(section, L"stream", 0, ini) != 0;
+        profile.capture_stream = GetPrivateProfileIntW(section, L"capture_stream", 0, ini) != 0;
         profiles[profile_count] = profile;
         StringCchCopyW(views[profile_count].status, ARRAYSIZE(views[profile_count].status), L"Connecting...");
         ++profile_count;
@@ -292,17 +473,43 @@ void providers_start(HWND window, const WCHAR *ini)
         for (UINT i = 0; i < profile_count; ++i)
             StringCchCopyW(views[i].status, ARRAYSIZE(views[i].status), L"Unavailable");
     }
+    stream_stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    for (UINT i = 0; stream_stop_event && i < profile_count; ++i) {
+        if (profiles[i].stream || profiles[i].capture_stream) {
+            streams[i].index = i;
+            streams[i].thread = CreateThread(NULL, 0, run_stream_worker, &streams[i], 0, NULL);
+        }
+    }
 }
 
 void providers_stop(HWND window)
 {
     if (registered_hotkey)
         UnregisterHotKey(window, PROVIDER_HOTKEY);
-    if (worker) {
-        AcquireSRWLockExclusive(&gate);
-        stopping = TRUE;
+    AcquireSRWLockExclusive(&gate);
+    stopping = TRUE;
+    if (stream_stop_event)
+        SetEvent(stream_stop_event);
+    for (UINT i = 0; i < profile_count; ++i) {
+        if (streams[i].ws)
+            WinHttpCloseHandle(streams[i].ws);
+    }
+    if (wake)
         SetEvent(wake);
-        ReleaseSRWLockExclusive(&gate);
+    ReleaseSRWLockExclusive(&gate);
+
+    for (UINT i = 0; i < profile_count; ++i) {
+        if (streams[i].thread) {
+            WaitForSingleObject(streams[i].thread, 2500);
+            CloseHandle(streams[i].thread);
+            streams[i].thread = NULL;
+        }
+    }
+    if (stream_stop_event) {
+        CloseHandle(stream_stop_event);
+        stream_stop_event = NULL;
+    }
+    if (worker) {
         WaitForSingleObject(worker, INFINITE);
         CloseHandle(worker);
     }

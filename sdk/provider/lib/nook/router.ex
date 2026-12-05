@@ -44,7 +44,7 @@ defmodule Nook.Provider.Router do
   end
 
   defp dispatch(%{method: "GET", path_info: ["nook", "v1", "stream"]} = conn, config) do
-    WebSockAdapter.upgrade(conn, Nook.Provider.Socket, config, timeout: 60_000)
+    Plug.Conn.upgrade_adapter(conn, :websocket, {Nook.Provider.Socket, config, [timeout: 60_000]})
   end
 
   defp dispatch(%{method: "POST", path_info: ["nook", "v1", "actions"]} = conn, config) do

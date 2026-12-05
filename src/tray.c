@@ -50,6 +50,19 @@ static void provider_result(BOOL success)
     Shell_NotifyIconW(NIM_MODIFY, &icon);
 }
 
+static void provider_notify(void)
+{
+    WCHAR title[64], body[256];
+    BOOL warn = FALSE;
+    if (!icon_added || !providers_pop_notification(title, ARRAYSIZE(title), body, ARRAYSIZE(body), &warn))
+        return;
+    icon.uFlags = NIF_INFO;
+    icon.dwInfoFlags = warn ? NIIF_WARNING : NIIF_INFO;
+    StringCchCopyW(icon.szInfoTitle, ARRAYSIZE(icon.szInfoTitle), title);
+    StringCchCopyW(icon.szInfo, ARRAYSIZE(icon.szInfo), body);
+    Shell_NotifyIconW(NIM_MODIFY, &icon);
+}
+
 static void show_menu(HWND window)
 {
     static BOOL tracking;
@@ -104,6 +117,9 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         return 0;
     case PROVIDER_RESULT:
         provider_result((BOOL)wparam);
+        return 0;
+    case PROVIDER_NOTIFY:
+        provider_notify();
         return 0;
     case WM_DESTROY:
         capture_stop();
