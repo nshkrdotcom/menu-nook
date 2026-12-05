@@ -1,4 +1,5 @@
 #include "app.h"
+#include "capture.h"
 #include "providers.h"
 #include "../res/resource.h"
 #include <shellapi.h>
@@ -63,6 +64,7 @@ static void show_menu(HWND window)
         return;
 
     if (AppendMenuW(menu, MF_STRING, MENU_OPEN, L"Launch")) {
+        capture_add_menu(menu);
         providers_add_menu(menu);
     }
     if (AppendMenuW(menu, MF_SEPARATOR, 0, NULL) &&
@@ -79,7 +81,7 @@ static void show_menu(HWND window)
                 L"Menu Nook", MB_OK | MB_ICONERROR);
         else if (command == MENU_EXIT)
             PostMessageW(window, WM_CLOSE, 0, 0);
-        else if (command && command != MENU_OPEN)
+        else if (command && command != MENU_OPEN && !capture_command(window, command))
             providers_command(window, command);
     }
     DestroyMenu(menu);
@@ -104,6 +106,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         provider_result((BOOL)wparam);
         return 0;
     case WM_DESTROY:
+        capture_stop();
         providers_stop(window);
         if (icon_added)
             Shell_NotifyIconW(NIM_DELETE, &icon);
@@ -182,6 +185,7 @@ static int run_tray(HINSTANCE instance)
     update_tooltip(watcher != INVALID_HANDLE_VALUE);
     add_icon();
 
+    capture_start(instance, window);
     providers_start(window, settings.ini);
     int result = run_loop(watcher);
     if (IsWindow(window))
