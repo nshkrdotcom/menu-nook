@@ -122,7 +122,9 @@ defmodule NookDesktop.CaptureStore do
     }
 
     active_app =
-      if event.type == "FOCUS" && event.app != "?", do: event.app, else: stats.active_app
+      if event.app != "?" and (event.type == "FOCUS" or is_nil(stats.active_app)),
+        do: event.app,
+        else: stats.active_app
 
     %{
       stats

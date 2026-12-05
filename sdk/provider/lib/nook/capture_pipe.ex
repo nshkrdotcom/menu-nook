@@ -6,6 +6,8 @@ defmodule Nook.CapturePipe do
   """
   use GenServer
   @default_pipe ~c"\\\\.\\pipe\\menu-nook-capture"
+  @frame_marker ~s({"bytes":)
+  @max_frame 16_384
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
   def connected?(server), do: GenServer.call(server, :connected?)
@@ -61,7 +63,7 @@ defmodule Nook.CapturePipe do
             send(parent, {:pipe_connected, self()})
 
             try do
-              read_loop(fd, "", handler)
+              read_stream(fd, handler)
             after
               :file.close(fd)
             end
@@ -74,13 +76,39 @@ defmodule Nook.CapturePipe do
     %{state | reader: reader}
   end
 
-  defp read_loop(fd, acc, handler) do
-    case :file.read(fd, 8_192) do
-      {:ok, chunk} ->
-        acc = process_lines(acc <> chunk, handler)
-        read_loop(fd, acc, handler)
+  defp read_stream(fd, handler) do
+    case :file.read(fd, byte_size(@frame_marker)) do
+      {:ok, @frame_marker} -> read_frame(fd, handler)
+      {:ok, prefix} when prefix != "" -> read_legacy(fd, prefix, handler)
+      result -> result
+    end
+  end
 
-      :eof ->
+  # A raw Windows pipe read can wait for every requested byte. Reading the
+  # advertised length delivers short batches even when the desktop goes idle.
+  defp read_frame(fd, handler) do
+    with {:ok, <<"\"", digits::binary-size(5), "\",">>} <- :file.read(fd, 8),
+         {size, ""} when size > 0 and size <= @max_frame <- Integer.parse(digits),
+         {:ok, payload} when byte_size(payload) == size <- :file.read(fd, size),
+         true <- :binary.last(payload) == ?\n do
+      dispatch_line("{" <> payload, handler)
+
+      case :file.read(fd, byte_size(@frame_marker)) do
+        {:ok, @frame_marker} -> read_frame(fd, handler)
+        result -> result
+      end
+    else
+      _ -> {:error, :invalid_frame}
+    end
+  end
+
+  defp read_legacy(fd, acc, handler) do
+    case :file.read(fd, 8_192) do
+      {:ok, chunk} when chunk != "" ->
+        acc = process_lines(acc <> chunk, handler)
+        read_legacy(fd, acc, handler)
+
+      eof when eof in [:eof, {:ok, ""}] ->
         :eof
 
       {:error, reason} ->

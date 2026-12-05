@@ -24,6 +24,7 @@ defmodule NookDesktop.CaptureStoreTest do
     assert hd(rows).seq == 2
     assert stats.types == %{"KEY" => 2_001}
     assert stats.apps["Demo.exe"].counts == %{"KEY" => 2_001}
+    assert stats.active_app == "Demo.exe"
   end
 
   test "clear removes rows across subscribers and keeps cumulative counters" do

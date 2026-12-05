@@ -4,7 +4,7 @@
 #include <strsafe.h>
 
 #define CAPTURE_RING_CAP 4096
-#define CAPTURE_CTX_CAP 128
+#define CAPTURE_CTX_CAP CAPTURE_RING_CAP
 #define CAPTURE_MOVE_COALESCE_MS 50
 #define CAPTURE_LOC_COALESCE_MS 100
 
@@ -31,11 +31,7 @@ enum {
 };
 
 typedef struct {
-    uint32_t id;
-    DWORD pid;
-    HWND hwnd;
-    RECT win_rect;
-    RECT mon_rect;
+    uint64_t id;
     WCHAR exe[MAX_PATH];
     WCHAR title[128];
 } CaptureContext;
@@ -43,9 +39,10 @@ typedef struct {
 typedef struct {
     uint64_t seq;
     uint64_t ts_ms;
+    uint64_t utc_ms;
     uint16_t type;
     uint16_t flags;
-    uint32_t ctx_id;
+    uint64_t ctx_id;
     int32_t a;
     int32_t b;
     int32_t c;
@@ -58,14 +55,15 @@ static SRWLOCK g_lock = SRWLOCK_INIT;
 
 static CaptureEvent g_ring[CAPTURE_RING_CAP];
 static uint64_t g_total_events;
+static uint64_t g_cleared_seq;
 static uint32_t g_ring_head;
 static uint32_t g_ring_count;
 
 static CaptureContext g_ctxs[CAPTURE_CTX_CAP];
-static uint32_t g_ctx_next_id = 1;
-static uint32_t g_ctx_head;
+static uint64_t g_ctx_next_id = 1;
 static uint32_t g_ctx_count;
-static uint32_t g_current_ctx_id;
+static uint64_t g_current_ctx_id;
+static HANDLE g_capture_wake;
 
 static HANDLE g_thread;
 static DWORD g_thread_id;
@@ -83,65 +81,30 @@ static ULONGLONG g_last_move_ms;
 static ULONGLONG g_last_loc_ms;
 static HWND g_last_fg_hwnd;
 
-static uint32_t push_context_locked(HWND hwnd)
+static const CaptureContext *find_context_locked(uint64_t id)
 {
-    CaptureContext ctx;
-    ZeroMemory(&ctx, sizeof(ctx));
-    ctx.id = g_ctx_next_id++;
-    ctx.hwnd = hwnd;
-
-    if (hwnd && IsWindow(hwnd)) {
-        GetWindowThreadProcessId(hwnd, &ctx.pid);
-        GetWindowRect(hwnd, &ctx.win_rect);
-        GetWindowTextW(hwnd, ctx.title, ARRAYSIZE(ctx.title));
-
-        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        if (mon) {
-            MONITORINFO mi;
-            mi.cbSize = sizeof(mi);
-            if (GetMonitorInfoW(mon, &mi))
-                ctx.mon_rect = mi.rcMonitor;
-        }
-
-        if (ctx.pid) {
-            HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, ctx.pid);
-            if (proc) {
-                DWORD len = ARRAYSIZE(ctx.exe);
-                if (!QueryFullProcessImageNameW(proc, 0, ctx.exe, &len))
-                    ctx.exe[0] = L'\0';
-                CloseHandle(proc);
-            }
-        }
-    }
-
-    g_ctxs[g_ctx_head] = ctx;
-    g_ctx_head = (g_ctx_head + 1) % CAPTURE_CTX_CAP;
-    if (g_ctx_count < CAPTURE_CTX_CAP)
-        g_ctx_count++;
-    g_current_ctx_id = ctx.id;
-    return ctx.id;
+    const CaptureContext *ctx = &g_ctxs[id % CAPTURE_CTX_CAP];
+    return id && ctx->id == id ? ctx : NULL;
 }
 
-static const CaptureContext *find_context_locked(uint32_t id)
+static uint64_t capture_utc_ms(void)
 {
-    for (uint32_t i = 0; i < g_ctx_count; ++i) {
-        if (g_ctxs[i].id == id)
-            return &g_ctxs[i];
-    }
-    return NULL;
+    FILETIME time;
+    GetSystemTimePreciseAsFileTime(&time);
+    ULARGE_INTEGER ticks = {.LowPart = time.dwLowDateTime, .HighPart = time.dwHighDateTime};
+    return (ticks.QuadPart - 116444736000000000ULL) / 10000ULL;
 }
 
-static void push_event(uint16_t type, uint16_t flags, uint32_t ctx_id,
+static void push_event_locked(uint16_t type, uint16_t flags,
     int32_t a, int32_t b, int32_t c, int32_t d)
 {
-    ULONGLONG now = GetTickCount64();
-    AcquireSRWLockExclusive(&g_lock);
     CaptureEvent *ev = &g_ring[g_ring_head];
     ev->seq = ++g_total_events;
-    ev->ts_ms = now;
+    ev->ts_ms = GetTickCount64();
+    ev->utc_ms = capture_utc_ms();
     ev->type = type;
     ev->flags = flags;
-    ev->ctx_id = ctx_id ? ctx_id : g_current_ctx_id;
+    ev->ctx_id = g_current_ctx_id;
     ev->a = a;
     ev->b = b;
     ev->c = c;
@@ -149,6 +112,15 @@ static void push_event(uint16_t type, uint16_t flags, uint32_t ctx_id,
     g_ring_head = (g_ring_head + 1) % CAPTURE_RING_CAP;
     if (g_ring_count < CAPTURE_RING_CAP)
         g_ring_count++;
+    if (g_capture_wake)
+        SetEvent(g_capture_wake);
+}
+
+static void push_event(uint16_t type, uint16_t flags,
+    int32_t a, int32_t b, int32_t c, int32_t d)
+{
+    AcquireSRWLockExclusive(&g_lock);
+    push_event_locked(type, flags, a, b, c, d);
     ReleaseSRWLockExclusive(&g_lock);
 }
 
@@ -158,16 +130,33 @@ static void record_foreground(HWND hwnd, uint16_t ev_type)
         hwnd = GetForegroundWindow();
     g_last_fg_hwnd = hwnd;
 
-    AcquireSRWLockExclusive(&g_lock);
-    uint32_t ctx_id = push_context_locked(hwnd);
-    const CaptureContext *ctx = find_context_locked(ctx_id);
-    int32_t w = ctx ? (ctx->win_rect.right - ctx->win_rect.left) : 0;
-    int32_t h = ctx ? (ctx->win_rect.bottom - ctx->win_rect.top) : 0;
-    int32_t x = ctx ? ctx->win_rect.left : 0;
-    int32_t y = ctx ? ctx->win_rect.top : 0;
-    ReleaseSRWLockExclusive(&g_lock);
+    CaptureContext ctx = {0};
+    RECT rect = {0};
+    if (hwnd && IsWindow(hwnd)) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        GetWindowRect(hwnd, &rect);
+        GetWindowTextW(hwnd, ctx.title, ARRAYSIZE(ctx.title));
+        if (pid) {
+            HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (proc) {
+                DWORD len = ARRAYSIZE(ctx.exe);
+                if (!QueryFullProcessImageNameW(proc, 0, ctx.exe, &len))
+                    ctx.exe[0] = L'\0';
+                CloseHandle(proc);
+            }
+        }
+    }
 
-    push_event(ev_type, 0, ctx_id, x, y, w, h);
+    AcquireSRWLockExclusive(&g_lock);
+    ctx.id = g_ctx_next_id++;
+    g_ctxs[ctx.id % CAPTURE_CTX_CAP] = ctx;
+    g_current_ctx_id = ctx.id;
+    if (g_ctx_count < CAPTURE_CTX_CAP)
+        g_ctx_count++;
+    push_event_locked(ev_type, 0, rect.left, rect.top,
+        rect.right - rect.left, rect.bottom - rect.top);
+    ReleaseSRWLockExclusive(&g_lock);
 }
 
 static void CALLBACK win_event_proc(HWINEVENTHOOK hook, DWORD event, HWND hwnd,
@@ -212,7 +201,7 @@ static void handle_raw_input(LPARAM lparam)
     if (ri->header.dwType == RIM_TYPEKEYBOARD) {
         const RAWKEYBOARD *kb = &ri->data.keyboard;
         uint16_t flags = (uint16_t)(kb->Flags & 0xFFFF);
-        push_event(EV_KEY, flags, 0, (int32_t)kb->VKey, (int32_t)kb->MakeCode,
+        push_event(EV_KEY, flags, (int32_t)kb->VKey, (int32_t)kb->MakeCode,
             (int32_t)kb->Message, 0);
     } else if (ri->header.dwType == RIM_TYPEMOUSE) {
         const RAWMOUSE *m = &ri->data.mouse;
@@ -224,17 +213,17 @@ static void handle_raw_input(LPARAM lparam)
             RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_UP |
             RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_4_UP |
             RI_MOUSE_BUTTON_5_DOWN | RI_MOUSE_BUTTON_5_UP)) {
-            push_event(EV_MOUSE_BTN, m->usButtonFlags, 0, pt.x, pt.y, 0, 0);
+            push_event(EV_MOUSE_BTN, m->usButtonFlags, pt.x, pt.y, 0, 0);
         }
         if (m->usButtonFlags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)) {
             SHORT delta = (SHORT)m->usButtonData;
-            push_event(EV_MOUSE_WHEEL, m->usButtonFlags, 0, pt.x, pt.y, (int32_t)delta, 0);
+            push_event(EV_MOUSE_WHEEL, m->usButtonFlags, pt.x, pt.y, (int32_t)delta, 0);
         }
         if (m->lLastX != 0 || m->lLastY != 0) {
             ULONGLONG now = GetTickCount64();
             if (now - g_last_move_ms >= CAPTURE_MOVE_COALESCE_MS) {
                 g_last_move_ms = now;
-                push_event(EV_MOUSE_MOVE, m->usFlags, 0, pt.x, pt.y, m->lLastX, m->lLastY);
+                push_event(EV_MOUSE_MOVE, m->usFlags, pt.x, pt.y, m->lLastX, m->lLastY);
             }
         }
     }
@@ -247,13 +236,13 @@ static LRESULT CALLBACK capture_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPA
         handle_raw_input(lparam);
         return 0;
     case WM_WTSSESSION_CHANGE:
-        push_event(EV_SESSION, (uint16_t)wparam, 0, (int32_t)lparam, 0, 0, 0);
+        push_event(EV_SESSION, (uint16_t)wparam, (int32_t)lparam, 0, 0, 0);
         return 0;
     case WM_POWERBROADCAST:
-        push_event(EV_POWER, (uint16_t)wparam, 0, 0, 0, 0, 0);
+        push_event(EV_POWER, (uint16_t)wparam, 0, 0, 0, 0);
         return TRUE;
     case WM_DISPLAYCHANGE:
-        push_event(EV_DISPLAY, (uint16_t)wparam, 0, LOWORD(lparam), HIWORD(lparam), 0, 0);
+        push_event(EV_DISPLAY, (uint16_t)wparam, LOWORD(lparam), HIWORD(lparam), 0, 0);
         return 0;
     case WM_DESTROY:
         PostQuitMessage(0);
@@ -361,7 +350,7 @@ static void update_inspector_view(void)
 
     WCHAR stats[256];
     AcquireSRWLockShared(&g_lock);
-    uint64_t total = g_total_events;
+    uint64_t total = g_total_events - g_cleared_seq;
     uint32_t count = g_ring_count;
     uint32_t ctx_count = g_ctx_count;
     size_t mem_kb = (sizeof(g_ring) + sizeof(g_ctxs)) / 1024;
@@ -458,10 +447,8 @@ static void clear_capture_buffer(void)
     AcquireSRWLockExclusive(&g_lock);
     g_ring_head = 0;
     g_ring_count = 0;
-    g_total_events = 0;
-    g_ctx_head = 0;
-    g_ctx_count = 0;
-    g_current_ctx_id = 0;
+    g_cleared_seq = g_total_events;
+    g_ctx_count = g_current_ctx_id ? 1 : 0;
     ReleaseSRWLockExclusive(&g_lock);
     update_inspector_view();
 }
@@ -609,7 +596,7 @@ void capture_add_menu(HMENU menu)
 
     BOOL running = InterlockedCompareExchange(&g_running, 0, 0) != 0;
     AcquireSRWLockShared(&g_lock);
-    uint64_t total = g_total_events;
+    uint64_t total = g_total_events - g_cleared_seq;
     uint32_t count = g_ring_count;
     ReleaseSRWLockShared(&g_lock);
 
@@ -715,9 +702,17 @@ uint64_t capture_current_seq(void)
     return seq;
 }
 
-UINT capture_read_batch_json(uint64_t *cursor, uint32_t mask, char *json_out, size_t cap, UINT max_events)
+void capture_set_wake_event(HANDLE event)
 {
-    if (!cursor || !mask || !json_out || cap < 64 || !max_events)
+    AcquireSRWLockExclusive(&g_lock);
+    g_capture_wake = event;
+    ReleaseSRWLockExclusive(&g_lock);
+}
+
+size_t capture_read_batch_json(uint64_t *cursor, uint32_t mask, const char *source,
+    char *json_out, size_t cap, UINT max_events)
+{
+    if (!cursor || !mask || !source || !json_out || !cap || !max_events)
         return 0;
 
     AcquireSRWLockShared(&g_lock);
@@ -728,7 +723,9 @@ UINT capture_read_batch_json(uint64_t *cursor, uint32_t mask, char *json_out, si
 
     uint32_t oldest_idx = (g_ring_head + CAPTURE_RING_CAP - g_ring_count) % CAPTURE_RING_CAP;
     size_t pos = 0;
-    int n = _snprintf_s(json_out, cap, _TRUNCATE, "{\"type\":\"capture_batch\",\"events\":[");
+    int n = _snprintf_s(json_out, cap, _TRUNCATE,
+        "{\"type\":\"capture_batch\",\"source\":\"%s\",\"after_seq\":%llu,\"events\":[",
+        source, (unsigned long long)*cursor);
     if (n <= 0) {
         ReleaseSRWLockShared(&g_lock);
         return 0;
@@ -737,36 +734,46 @@ UINT capture_read_batch_json(uint64_t *cursor, uint32_t mask, char *json_out, si
 
     UINT emitted = 0;
     uint64_t new_cursor = *cursor;
-    for (uint32_t i = 0; i < g_ring_count && emitted < max_events; ++i) {
+    uint64_t first_seq = g_total_events - g_ring_count + 1;
+    uint32_t start = *cursor >= first_seq ? (uint32_t)(*cursor - first_seq + 1) : 0;
+    for (uint32_t i = start; i < g_ring_count && emitted < max_events; ++i) {
         uint32_t idx = (oldest_idx + i) % CAPTURE_RING_CAP;
         const CaptureEvent *ev = &g_ring[idx];
-        if (ev->seq <= *cursor)
+        if (!capture_filter_event(ev, mask)) {
+            new_cursor = ev->seq;
             continue;
-        new_cursor = ev->seq;
-        if (!capture_filter_event(ev, mask))
-            continue;
-
-        const CaptureContext *ctx = find_context_locked(ev->ctx_id);
-        char app_utf8[96] = "?";
-        char app_esc[128] = "?";
-        if (ctx && ctx->exe[0]) {
-            const WCHAR *base = exe_basename(ctx->exe);
-            WideCharToMultiByte(CP_UTF8, 0, base, -1, app_utf8, sizeof(app_utf8), NULL, NULL);
-            json_escape_str(app_utf8, app_esc, sizeof(app_esc));
         }
 
-        char item[256];
+        const CaptureContext *ctx = find_context_locked(ev->ctx_id);
+        char app_utf8[MAX_PATH * 3];
+        char app_esc[MAX_PATH * 6] = "?";
+        if (ctx && ctx->exe[0]) {
+            const WCHAR *base = exe_basename(ctx->exe);
+            if (WideCharToMultiByte(CP_UTF8, 0, base, -1, app_utf8, sizeof(app_utf8), NULL, NULL))
+                json_escape_str(app_utf8, app_esc, sizeof(app_esc));
+        }
+
+        char title_utf8[ARRAYSIZE(g_ctxs[0].title) * 3];
+        char title_esc[sizeof(title_utf8) * 2] = "";
+        BOOL has_title = ctx && (ev->type == EV_FOCUS || ev->type == EV_WIN_TITLE || ev->type == EV_WIN_GEOM);
+        if (has_title && WideCharToMultiByte(CP_UTF8, 0, ctx->title, -1, title_utf8, sizeof(title_utf8), NULL, NULL))
+            json_escape_str(title_utf8, title_esc, sizeof(title_esc));
+
+        char item[sizeof(app_esc) + sizeof(title_esc) + 256];
         int m = _snprintf_s(item, sizeof(item), _TRUNCATE,
-            "%s{\"seq\":%llu,\"ts\":%llu,\"t\":\"%s\",\"f\":%u,\"a\":%d,\"b\":%d,\"c\":%d,\"d\":%d,\"app\":\"%s\"}",
-            emitted ? "," : "",
-            (unsigned long long)ev->seq, (unsigned long long)ev->ts_ms,
+            "%s{\"seq\":%llu,\"ts\":%llu,\"utc_ms\":%llu,\"t\":\"%s\",\"f\":%u,"
+            "\"a\":%d,\"b\":%d,\"c\":%d,\"d\":%d,\"app\":\"%s\"%s%s%s}",
+            emitted ? "," : "", (unsigned long long)ev->seq,
+            (unsigned long long)ev->ts_ms, (unsigned long long)ev->utc_ms,
             event_type_name(ev->type), (unsigned)ev->flags,
-            ev->a, ev->b, ev->c, ev->d, app_esc);
-        if (m <= 0 || pos + (size_t)m + 4 >= cap)
+            ev->a, ev->b, ev->c, ev->d, app_esc,
+            has_title ? ",\"title\":\"" : "", title_esc, has_title ? "\"" : "");
+        if (m <= 0 || pos + (size_t)m + 3 > cap)
             break;
         memcpy(json_out + pos, item, (size_t)m);
         pos += (size_t)m;
         emitted++;
+        new_cursor = ev->seq;
     }
     ReleaseSRWLockShared(&g_lock);
 
@@ -776,5 +783,5 @@ UINT capture_read_batch_json(uint64_t *cursor, uint32_t mask, char *json_out, si
     json_out[pos++] = ']';
     json_out[pos++] = '}';
     json_out[pos] = '\0';
-    return emitted;
+    return pos;
 }
