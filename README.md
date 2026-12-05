@@ -1,3 +1,12 @@
+<p align="center">
+  <img src="assets/banner.jpg" alt="Menu Nook Banner" width="100%" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/nshkrdotcom/menu-nook"><img src="https://img.shields.io/badge/GitHub-nshkrdotcom%2Fmenu--nook-181717?style=flat-square&logo=github" alt="GitHub Repository" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
+</p>
+
 # Menu Nook
 
 A native x64 Windows tray launcher and folder watcher. The tray runs on one
@@ -77,3 +86,13 @@ desktop example's process, port, or state.
 
 Both example releases disable Erlang distribution. The desktop demo binds
 only to `127.0.0.1`. Installation creates no Windows Firewall rules.
+
+To work in the live provider from IEx, run
+`.\scripts\desktop-iex.ps1 -ReplaceDemo` in PowerShell from the repository.
+This explicitly replaces the packaged demo, resetting its in-memory state,
+and starts the development provider on the same enrolled endpoint. In Nook
+choose **Refresh integrations**, then use `NookDesktop.snapshot()` or
+`recompile()` in IEx. Changes to the provider do not require a native rebuild.
+Closing that IEx session stops the development provider. To return to the
+packaged demo, run `.\scripts\install.ps1 -Demo` and restart Nook if desired;
+the installer with `-Start` starts it for you.
