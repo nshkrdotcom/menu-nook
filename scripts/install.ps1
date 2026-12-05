@@ -86,9 +86,11 @@ if ($Demo) {
     if ($running.instance -ne 'desktop-example' -or $running.version -ne 1) {
         throw 'The demo endpoint did not start. Check out\desktop-provider-errors.log and whether the port is occupied.'
     }
+    $iexScript = Join-Path $root 'scripts\desktop-iex.ps1'
     @{
         instance='desktop-example'; name='Desktop Lab (Elixir)'; port=$port
         token=$token; desktop_context='1'; desktop_hotkey='1'
+        console_cmd="powershell.exe -NoExit -ExecutionPolicy Bypass -File `"$iexScript`" -ReplaceDemo"
     }.GetEnumerator() | ForEach-Object {
         if (![NookInstall]::WritePrivateProfileString($section, $_.Key, $_.Value, $config)) {
             throw 'Could not write the demo enrollment.'

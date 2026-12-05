@@ -16,6 +16,7 @@ typedef struct {
 typedef struct {
     WCHAR name[96];
     WCHAR token[96];
+    WCHAR console_cmd[512];
     char instance[64];
     INTERNET_PORT port;
     BOOL hotkey;
@@ -25,6 +26,7 @@ typedef struct {
 typedef struct {
     char boot[64];
     WCHAR status[128];
+    WCHAR runtime[128];
     Action actions[MAX_ACTIONS];
     UINT count;
 } View;
@@ -91,6 +93,7 @@ static BOOL parse_view(const Profile *profile, const char *body, size_t length, 
         text_field(out->status, ARRAYSIZE(out->status), field(root, "status"));
 
     if (ok) {
+        text_field(out->runtime, ARRAYSIZE(out->runtime), field(root, "runtime"));
         strcpy_s(out->boot, sizeof(out->boot), boot);
         size_t i, max;
         yyjson_val *item;
@@ -260,6 +263,7 @@ void providers_start(HWND window, const WCHAR *ini)
         GetPrivateProfileStringW(section, L"instance", L"", instance, ARRAYSIZE(instance), ini);
         GetPrivateProfileStringW(section, L"token", L"", profile.token, ARRAYSIZE(profile.token), ini);
         GetPrivateProfileStringW(section, L"name", instance, profile.name, ARRAYSIZE(profile.name), ini);
+        GetPrivateProfileStringW(section, L"console_cmd", L"", profile.console_cmd, ARRAYSIZE(profile.console_cmd), ini);
         char token[96];
         if (!WideCharToMultiByte(CP_UTF8, 0, instance, -1, profile.instance, sizeof(profile.instance), NULL, NULL) ||
             !WideCharToMultiByte(CP_UTF8, 0, profile.token, -1, token, sizeof(token), NULL, NULL) ||
@@ -345,8 +349,14 @@ void providers_add_menu(HMENU menu)
             continue;
         View *view = &menu_views[i];
         AppendMenuW(group, MF_STRING | MF_GRAYED, 0, view->status);
+        if (view->runtime[0])
+            AppendMenuW(group, MF_STRING | MF_GRAYED, 0, view->runtime);
         for (UINT j = 0; j < view->count; ++j)
             AppendMenuW(group, MF_STRING, PROVIDER_COMMAND + i * MAX_ACTIONS + j, view->actions[j].label);
+        if (profiles[i].console_cmd[0]) {
+            AppendMenuW(group, MF_SEPARATOR, 0, NULL);
+            AppendMenuW(group, MF_STRING, PROVIDER_COMMAND + MAX_PROVIDERS * MAX_ACTIONS + i, L"Open Console...");
+        }
         if (!AppendMenuW(menu, MF_POPUP, (UINT_PTR)group, profiles[i].name))
             DestroyMenu(group);
     }
@@ -391,6 +401,20 @@ BOOL providers_command(HWND window, UINT command)
         strcpy_s(job.boot, sizeof(job.boot), view->boot);
         strcpy_s(job.action, sizeof(job.action), view->actions[item].id);
         job.desktop = view->actions[item].desktop;
+    } else if (command >= PROVIDER_COMMAND + MAX_PROVIDERS * MAX_ACTIONS &&
+               command < PROVIDER_COMMAND + MAX_PROVIDERS * MAX_ACTIONS + profile_count) {
+        UINT idx = command - (PROVIDER_COMMAND + MAX_PROVIDERS * MAX_ACTIONS);
+        if (profiles[idx].console_cmd[0]) {
+            WCHAR cmdline[512];
+            StringCchCopyW(cmdline, ARRAYSIZE(cmdline), profiles[idx].console_cmd);
+            STARTUPINFOW si = {.cb = sizeof(si)};
+            PROCESS_INFORMATION pi = {0};
+            if (CreateProcessW(NULL, cmdline, NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, NULL, &si, &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+        }
+        return TRUE;
     } else {
         return FALSE;
     }

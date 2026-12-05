@@ -32,6 +32,7 @@ defmodule Nook.Provider.Router do
       instance: config.instance,
       boot: config.boot,
       status: status,
+      runtime: runtime_summary(),
       actions: actions
     })
   end
@@ -88,6 +89,18 @@ defmodule Nook.Provider.Router do
   end
 
   defp valid_context?(_, _), do: false
+
+  defp runtime_summary do
+    {uptime_ms, _} = :erlang.statistics(:wall_clock)
+    uptime = format_uptime(div(uptime_ms, 1_000))
+    procs = :erlang.system_info(:process_count)
+    mem_mb = div(:erlang.memory(:total), 1_048_576)
+    "BEAM PID #{System.pid()} | Up #{uptime} | #{procs} procs | #{mem_mb} MB"
+  end
+
+  defp format_uptime(s) when s < 60, do: "#{s}s"
+  defp format_uptime(s) when s < 3_600, do: "#{div(s, 60)}m #{rem(s, 60)}s"
+  defp format_uptime(s), do: "#{div(s, 3_600)}h #{div(rem(s, 3_600), 60)}m"
 
   defp reply(conn, status, payload) do
     body = JSON.encode!(payload)
