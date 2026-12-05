@@ -14,6 +14,13 @@ defmodule NookDesktop.DashboardEndpoint do
   )
 
   plug(:require_loopback_host)
+
+  plug(Plug.Static,
+    at: "/",
+    from: :nook_desktop,
+    only: ~w(favicon.ico favicon.svg apple-touch-icon.png)
+  )
+
   plug(Plug.Static, at: "/assets", from: :phoenix, only: ~w(phoenix.js))
   plug(Plug.Static, at: "/assets", from: :phoenix_live_view, only: ~w(phoenix_live_view.js))
   plug(Plug.Static, at: "/assets", from: :nook_desktop, only: ~w(dashboard.css dashboard.js))

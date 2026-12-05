@@ -11,6 +11,9 @@ defmodule NookDesktop.DashboardLayout do
         <meta name="csrf-token" content={Plug.CSRFProtection.get_csrf_token()} />
         <title>Desktop Capture · Menu Nook</title>
         <link rel="stylesheet" href="/assets/dashboard.css" />
+        <link rel="icon" href="/favicon.ico" />
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any" />
+        <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
         <script defer src="/assets/phoenix.js"></script>
         <script defer src="/assets/phoenix_live_view.js"></script>
         <script defer src="/assets/dashboard.js"></script>

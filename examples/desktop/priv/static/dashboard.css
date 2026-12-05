@@ -1,22 +1,18 @@
 :root {
   color-scheme: dark;
-  --canvas: #050809;
-  --surface: #090f11;
-  --raised: #101a1d;
-  --line: #243438;
-  --row-line: #142226;
-  --stripe: #0c1416;
-  --hover: #132126;
-  --selected: #0b2926;
-  --muted: #90a3a7;
-  --text: #c4d2d4;
-  --strong: #edf6f5;
-  --accent: #00dfbd;
-  --blue: #689ffc;
-  --amber: #ffb020;
-  --green: #55e36d;
-  --purple: #c682ff;
-  --red: #ff6479;
+  --canvas: #070707;
+  --surface: #101010;
+  --raised: #1b1b1b;
+  --line: #343434;
+  --row-line: #232323;
+  --stripe: #141414;
+  --hover: #242424;
+  --selected: #292929;
+  --muted: #a1a1a1;
+  --text: #cecece;
+  --strong: #ededed;
+  --accent: #91adc8;
+  --warning: #c8a574;
   background: var(--canvas);
   color: var(--text);
   font: 12px/1.4 "Cascadia Mono", "IBM Plex Mono", Consolas, ui-monospace, monospace;
@@ -57,7 +53,7 @@ h2 { font-size: 12px; }
   border-radius: 3px;
   padding: 2px 6px;
   background: var(--surface);
-  color: var(--amber);
+  color: var(--warning);
   font-size: 11px;
   white-space: nowrap;
 }
@@ -68,7 +64,7 @@ h2 { font-size: 12px; }
   border-radius: 1px;
   background: currentColor;
 }
-.connection[data-connected="true"] { color: var(--green); }
+.connection[data-connected="true"] { color: var(--accent); }
 .feed-state[data-state="live"] { color: var(--accent); }
 .feed-state[data-state="waiting"] { color: var(--muted); }
 [data-phx-main].phx-disconnected .feed-state { display: none; }
@@ -96,11 +92,11 @@ h2 { font-size: 12px; }
 .metrics dt { color: var(--muted); font-size: 11px; }
 .metrics dd { color: var(--strong); font-size: 13px; font-weight: 650; white-space: nowrap; }
 #active-app { overflow: hidden; text-overflow: ellipsis; color: var(--accent); }
-#missed-events:not([data-missed="0"]) { color: var(--amber); }
+#missed-events[data-missed]:not([data-missed="0"]) { color: var(--warning); }
 .capture-warning {
-  color: var(--amber);
-  background: #21180a;
-  border-inline-start: 2px solid var(--amber);
+  color: var(--warning);
+  background: var(--raised);
+  border-inline-start: 2px solid var(--warning);
   padding: 4px 8px;
 }
 
@@ -118,7 +114,7 @@ button, select {
   font: inherit;
 }
 button { cursor: pointer; }
-button:hover, select:hover { border-color: var(--blue); color: var(--strong); }
+button:hover, select:hover { border-color: var(--accent); color: var(--strong); }
 button[aria-disabled="true"] { cursor: default; color: var(--muted); border-color: var(--line); }
 button:focus-visible, select:focus-visible, [tabindex]:focus-visible {
   outline: 2px solid var(--accent);
@@ -131,7 +127,7 @@ select { width: clamp(112px, 13vw, 174px); }
   background: var(--selected);
   color: var(--strong);
 }
-#clear:hover { border-color: var(--red); color: var(--red); }
+#clear:hover { border-color: var(--warning); color: var(--warning); }
 
 .panels {
   display: grid;
@@ -167,7 +163,7 @@ select { width: clamp(112px, 13vw, 174px); }
 .table-wrap {
   min-height: 90px;
   overflow: auto;
-  scrollbar-color: #426065 var(--surface);
+  scrollbar-color: #555555 var(--surface);
   scrollbar-width: thin;
 }
 .table-wrap:focus-visible { outline-offset: -2px; }
@@ -209,11 +205,8 @@ tbody tr:hover { background: var(--hover); }
 td.muted, .empty { color: var(--muted); }
 .numeric { text-align: end; }
 .category { color: var(--kind, var(--text)); font-weight: 650; }
-[data-type="KEY"], [data-kind="KEY"] { --kind: var(--purple); }
-[data-type="CLICK"], [data-type="WHEEL"], [data-kind="CLICK"], [data-kind="WHEEL"] { --kind: var(--amber); }
-[data-type="MOVE"], [data-kind="MOVE"] { --kind: var(--blue); }
+[data-type="MOVE"], [data-kind="MOVE"] { --kind: var(--muted); }
 [data-type="FOCUS"], [data-type="TITLE"], [data-kind="FOCUS"], [data-kind="TITLE"] { --kind: var(--accent); }
-[data-type="SESS"], [data-type="POWER"], [data-type="DISP"], [data-kind="SYSTEM"] { --kind: var(--red); }
 .app-button {
   display: block;
   width: 100%;
