@@ -1,4 +1,5 @@
 #include "app.h"
+#include "../res/resource.h"
 #include <shellapi.h>
 #include <strsafe.h>
 
@@ -14,9 +15,9 @@ static void update_tooltip(BOOL watching)
 {
     if (watching)
         StringCchPrintfW(icon.szTip, ARRAYSIZE(icon.szTip),
-            L"Win32 Tray - folder notifications: %lu", change_count);
+            L"Menu Nook - folder notifications: %lu", change_count);
     else
-        StringCchCopyW(icon.szTip, ARRAYSIZE(icon.szTip), L"Win32 Tray - watcher unavailable");
+        StringCchCopyW(icon.szTip, ARRAYSIZE(icon.szTip), L"Menu Nook - watcher unavailable");
 
     if (icon_added) {
         icon.uFlags = NIF_TIP | NIF_SHOWTIP;
@@ -53,7 +54,7 @@ static void show_menu(HWND window)
         PostMessageW(window, WM_NULL, 0, 0);
         if (command == MENU_OPEN && !launch_target(window, &settings))
             MessageBoxW(window, L"Could not open the target configured in tray.ini.",
-                L"Win32 Tray", MB_OK | MB_ICONERROR);
+                L"Menu Nook", MB_OK | MB_ICONERROR);
         else if (command == MENU_EXIT)
             PostMessageW(window, WM_CLOSE, 0, 0);
     }
@@ -121,7 +122,7 @@ done:
 static int run_tray(HINSTANCE instance)
 {
     if (!load_settings(&settings)) {
-        MessageBoxW(NULL, L"Could not load launcher settings.", L"Win32 Tray", MB_OK | MB_ICONERROR);
+        MessageBoxW(NULL, L"Could not load launcher settings.", L"Menu Nook", MB_OK | MB_ICONERROR);
         return 1;
     }
 
@@ -129,11 +130,11 @@ static int run_tray(HINSTANCE instance)
     WNDCLASSW type = {0};
     type.lpfnWndProc = window_proc;
     type.hInstance = instance;
-    type.lpszClassName = L"Win32TrayWindow";
+    type.lpszClassName = L"MenuNookWindow";
     if (!taskbar_created || !RegisterClassW(&type))
         return 1;
 
-    HWND window = CreateWindowExW(0, type.lpszClassName, L"Win32 Tray", WS_OVERLAPPED,
+    HWND window = CreateWindowExW(0, type.lpszClassName, L"Menu Nook", WS_OVERLAPPED,
         0, 0, 0, 0, NULL, NULL, instance, NULL);
     if (!window)
         return 1;
@@ -144,7 +145,7 @@ static int run_tray(HINSTANCE instance)
     icon.hWnd = window;
     icon.uID = TRAY_ID;
     icon.uCallbackMessage = TRAY_CALLBACK;
-    icon.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+    icon.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_MENU_NOOK));
     update_tooltip(watcher != INVALID_HANDLE_VALUE);
     add_icon();
 
@@ -160,7 +161,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command, int s
     (void)command;
     (void)show;
 
-    HANDLE mutex = CreateMutexW(NULL, FALSE, L"Local\\Win32Tray.36d5ac08-a0ce-4fe7-9fe3-8e489e38afa3");
+    HANDLE mutex = CreateMutexW(NULL, FALSE, L"Local\\MenuNook.36d5ac08-a0ce-4fe7-9fe3-8e489e38afa3");
     DWORD status = GetLastError();
     if (!mutex)
         return 1;

@@ -1,0 +1,2 @@
+#include "resource.h"
+IDI_MENU_NOOK ICON "menu-nook.ico"

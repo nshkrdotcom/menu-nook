@@ -1,4 +1,4 @@
-# Win32 Tray
+# Menu Nook
 
 A native x64 Windows tray launcher and folder watcher. The tray runs on one
 thread and waits for Windows messages and filesystem notifications.
@@ -10,7 +10,7 @@ and a Windows SDK installed. The script locates the compiler with vswhere.
 
 ```powershell
 .\build.ps1
-.\out\win32-tray.exe
+.\out\menu-nook.exe
 ```
 
 Right-click the notification icon (look in the taskbar overflow if needed).

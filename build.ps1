@@ -15,7 +15,7 @@ if (!(Test-Path -LiteralPath $vcvars)) {
 Push-Location $PSScriptRoot
 try {
     New-Item -ItemType Directory -Path out -Force | Out-Null
-    $compile = 'cl /nologo /TC /std:c17 /W4 /WX /O1 /GL /MT /DUNICODE /D_UNICODE /Foout\\ /Feout\win32-tray.exe src\tray.c src\settings.c /link /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF user32.lib shell32.lib /MANIFEST:EMBED /MANIFESTINPUT:app.manifest'
+    $compile = 'rc /nologo /fo out\menu-nook.res res\menu-nook.rc && cl /nologo /TC /std:c17 /W4 /WX /O1 /GL /MT /DUNICODE /D_UNICODE /Foout\\ /Feout\menu-nook.exe src\tray.c src\settings.c /link out\menu-nook.res /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF user32.lib shell32.lib /MANIFEST:EMBED /MANIFESTINPUT:app.manifest'
     & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $compile)
     if ($LASTEXITCODE -ne 0) {
         throw "Build failed with exit code $LASTEXITCODE."
@@ -23,7 +23,7 @@ try {
     if (!(Test-Path -LiteralPath out\tray.ini)) {
         Copy-Item -LiteralPath tray.ini -Destination out\tray.ini
     }
-    Get-Item -LiteralPath out\win32-tray.exe
+    Get-Item -LiteralPath out\menu-nook.exe
 } finally {
     Pop-Location
 }
