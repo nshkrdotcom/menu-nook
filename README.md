@@ -125,6 +125,8 @@ Open **Menu Nook Control** from Windows Start after installing Desktop Lab with 
 - **Start tray** and **Stop tray** control the capture source. The dashboard stays available when the tray stops.
 - **Start dashboard** and **Stop dashboard** control the packaged provider. Click the displayed dashboard URL or use **Open dashboard**, which starts the provider if needed.
 
+Click an app in the dashboard's **Top apps** panel to filter the event stream. **Reset filters** restores the full view.
+
 Closing the control window leaves both processes in their current state. After signing in again, use **Start both**. The installer recreates both Start Menu shortcuts from the repo. Keep the packaged release in `out/desktop-provider` and rerun the installer if you move the checkout.
 
 ### Live IEx Development Loop

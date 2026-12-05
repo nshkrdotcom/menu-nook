@@ -4,6 +4,7 @@ defmodule NookDesktop.DashboardLive do
 
   @categories ~w(ALL KEY CLICK WHEEL MOVE FOCUS TITLE GEOM SESS/POWER/DISP)
   @system_types ~w(SESS POWER DISP)
+  @event_types ~w(KEY CLICK WHEEL MOVE FOCUS TITLE GEOM) ++ @system_types
   @row_limit 200
 
   @impl true
@@ -19,6 +20,8 @@ defmodule NookDesktop.DashboardLive do
       socket
       |> assign(
         categories: @categories,
+        event_types: @event_types,
+        row_limit: @row_limit,
         category: "ALL",
         app: "",
         paused_rows: nil,
@@ -40,6 +43,10 @@ defmodule NookDesktop.DashboardLive do
 
   def handle_event("app", %{"app" => app}, socket) do
     {:noreply, socket |> assign(:app, app) |> reload_rows()}
+  end
+
+  def handle_event("reset_filters", _params, socket) do
+    {:noreply, socket |> assign(category: "ALL", app: "") |> reload_rows()}
   end
 
   def handle_event("toggle_pause", _params, %{assigns: %{paused_rows: nil}} = socket) do
@@ -148,17 +155,19 @@ defmodule NookDesktop.DashboardLive do
     Enum.sort_by(apps, fn {name, app} -> {-app.total, name} end) |> Enum.take(10)
   end
 
-  defp timestamp(utc_ms, boot_ms) when is_integer(utc_ms) do
+  defp timestamp(utc_ms, boot_ms, format \\ "%Y-%m-%d %H:%M:%S")
+
+  defp timestamp(utc_ms, boot_ms, format) when is_integer(utc_ms) do
     case DateTime.from_unix(utc_ms, :millisecond) do
-      {:ok, time} -> Calendar.strftime(time, "%Y-%m-%d %H:%M:%S") <> "." <> milliseconds(utc_ms)
-      {:error, _} -> timestamp(nil, boot_ms)
+      {:ok, time} -> Calendar.strftime(time, format) <> "." <> milliseconds(utc_ms)
+      {:error, _} -> timestamp(nil, boot_ms, format)
     end
   end
 
-  defp timestamp(_, boot_ms) when is_integer(boot_ms),
+  defp timestamp(_, boot_ms, _) when is_integer(boot_ms),
     do: "Boot + " <> :erlang.float_to_binary(boot_ms / 1_000, decimals: 3) <> " s"
 
-  defp timestamp(_, _), do: "—"
+  defp timestamp(_, _, _), do: "—"
 
   defp milliseconds(ms),
     do: ms |> Integer.mod(1_000) |> Integer.to_string() |> String.pad_leading(3, "0")
@@ -168,22 +177,28 @@ defmodule NookDesktop.DashboardLive do
     ~H"""
     <main>
       <header class="heading">
-        <div>
+        <div class="identity">
+          <span class="brand">Menu Nook</span>
           <h1>Desktop capture</h1>
-          <p class="runtime">
-            nook_desktop · PID {@runtime.pid} · {@runtime.uptime}s uptime ·
-            {@runtime.processes} processes · {:erlang.float_to_binary(@runtime.memory, decimals: 1)} MiB
-          </p>
         </div>
-        <p id="pipe-status" class="connection" data-connected={to_string(@runtime.connected)}>
-          ● Named pipe {if @runtime.connected, do: "connected", else: "disconnected"}
+        <p class="runtime" aria-label="BEAM runtime">
+          <span>PID <b>{@runtime.pid}</b></span>
+          <span>Uptime <b>{@runtime.uptime}s</b></span>
+          <span>Procs <b>{@runtime.processes}</b></span>
+          <span>RAM <b>{:erlang.float_to_binary(@runtime.memory, decimals: 1)} MiB</b></span>
         </p>
+        <div class="health">
+          <span id="pipe-status" class="connection" data-connected={to_string(@runtime.connected)}>
+            {if @runtime.connected, do: "Pipe connected", else: "Pipe disconnected"}
+          </span>
+          <span class="connection reconnect">Reconnecting</span>
+        </div>
       </header>
 
       <dl class="metrics">
         <div><dt>Events / sec</dt><dd id="event-rate">{:erlang.float_to_binary(@rate, decimals: 1)}</dd></div>
         <div><dt>Total captured</dt><dd id="event-total">{@stats.total}</dd></div>
-        <div><dt>Active app</dt><dd id="active-app">{@stats.active_app || "—"}</dd></div>
+        <div><dt>Active app</dt><dd id="active-app" title={@stats.active_app}>{@stats.active_app || "—"}</dd></div>
         <div>
           <dt>Missed events</dt>
           <dd id="missed-events" data-missed={@stats.missed}>
@@ -205,9 +220,11 @@ defmodule NookDesktop.DashboardLive do
             type="button"
             phx-click="category"
             phx-value-type={type}
+            data-kind={if type == "SESS/POWER/DISP", do: "SYSTEM", else: type}
+            aria-label={if type == "SESS/POWER/DISP", do: "System events: session, power, display", else: type}
             aria-pressed={to_string(type == @category)}
           >
-            {type}
+            <span class="category">{if type == "SESS/POWER/DISP", do: "System", else: type}</span>
           </button>
         </div>
         <div class="actions">
@@ -220,7 +237,16 @@ defmodule NookDesktop.DashboardLive do
               </option>
             </select>
           </form>
-          <button id="pause" type="button" phx-click="toggle_pause">
+          <button
+            id="reset-filters"
+            type="button"
+            aria-label="Reset filters"
+            aria-disabled={to_string(@category == "ALL" and @app == "")}
+            phx-click={if @category != "ALL" or @app != "", do: "reset_filters"}
+          >
+            Reset
+          </button>
+          <button id="pause" type="button" phx-click="toggle_pause" data-paused={to_string(!is_nil(@paused_rows))}>
             {if is_nil(@paused_rows), do: "Pause", else: "Resume"}
           </button>
           <button id="clear" type="button" phx-click="clear">Clear buffer</button>
@@ -228,52 +254,113 @@ defmodule NookDesktop.DashboardLive do
       </div>
 
       <div class="panels">
-        <section class="panel" aria-labelledby="events-heading">
+        <section class="panel events-panel" aria-labelledby="events-heading">
           <div class="panel-heading">
-            <h2 id="events-heading">Event stream</h2>
-            <span class="hint">Latest 200 matching events</span>
+            <div class="identity">
+              <h2 id="events-heading">Event stream</h2>
+              <span :if={@paused_rows} class="feed-state" data-state="paused">Paused</span>
+              <span :if={!@paused_rows} class="feed-state" data-state={if @runtime.connected, do: "live", else: "waiting"}>
+                {if @runtime.connected, do: "Live", else: "Waiting"}
+              </span>
+            </div>
+            <span class="hint">Latest {@row_limit} matching</span>
           </div>
           <div class="table-wrap" role="region" aria-label="Captured events" tabindex="0">
-            <table>
-              <thead><tr><th>Captured (UTC)</th><th>Seq</th><th>Type</th><th>App</th><th>Details</th></tr></thead>
+            <table class="events-table">
+              <colgroup>
+                <col class="event-time" /><col class="event-seq" /><col class="event-type" />
+                <col class="event-app" /><col />
+              </colgroup>
+              <thead><tr><th scope="col">Captured (UTC)</th><th scope="col" class="numeric">Seq</th><th scope="col">Type</th><th scope="col">App</th><th scope="col">Details</th></tr></thead>
               <tbody id="events" phx-update="stream">
                 <tr :for={{id, event} <- @streams.events} id={id} data-type={event.type}>
-                  <td>{timestamp(event.utc_ms, event.timestamp)}</td>
-                  <td>{event.seq}</td>
+                  <td class="muted">{timestamp(event.utc_ms, event.timestamp)}</td>
+                  <td class="numeric muted">{event.seq}</td>
                   <td class="category">{event.type}</td>
-                  <td>{event.app}</td>
-                  <td>{event.detail}</td>
+                  <td title={event.app}>{event.app}</td>
+                  <td title={event.detail}>{event.detail}</td>
                 </tr>
               </tbody>
-              <tbody class="empty-events"><tr><td class="empty" colspan="5">No matching events</td></tr></tbody>
+              <tbody class="empty-events">
+                <tr>
+                  <td class="empty" colspan="5">
+                    {cond do
+                      @category != "ALL" or @app != "" -> "No events match the current filters."
+                      @paused_rows -> "The stream is paused. Resume to see incoming events."
+                      @runtime.connected -> "Waiting for captured events."
+                      true -> "Start the Menu Nook tray to connect capture."
+                    end}
+                  </td>
+                </tr>
+              </tbody>
             </table>
           </div>
         </section>
 
+        <aside class="rail" aria-label="Session breakdown">
         <section class="panel" aria-labelledby="apps-heading">
           <div class="panel-heading">
             <h2 id="apps-heading">Top apps</h2>
             <span class="hint">Session totals</span>
           </div>
           <div class="table-wrap" role="region" aria-label="App summary" tabindex="0">
-            <table>
+            <table class="apps-table">
+              <colgroup>
+                <col /><col class="app-total" /><col class="app-count" span="3" /><col class="app-time" />
+              </colgroup>
               <thead>
-                <tr><th>App</th><th>Total</th><th>Keys</th><th>Clicks</th><th>Focus</th><th>Last seen (UTC)</th></tr>
+                <tr>
+                  <th scope="col">App</th>
+                  <th scope="col" class="numeric">Total</th>
+                  <th scope="col" class="numeric" title="Keyboard events">Key</th>
+                  <th scope="col" class="numeric" title="Mouse click events">Clk</th>
+                  <th scope="col" class="numeric" title="Focus changes">Foc</th>
+                  <th scope="col" class="numeric">Last UTC</th>
+                </tr>
               </thead>
               <tbody>
-                <tr :for={{name, app} <- top_apps(@stats.apps)}>
-                  <td>{name}</td>
-                  <td>{app.total}</td>
-                  <td>{Map.get(app.counts, "KEY", 0)}</td>
-                  <td>{Map.get(app.counts, "CLICK", 0)}</td>
-                  <td>{Map.get(app.counts, "FOCUS", 0)}</td>
-                  <td>{timestamp(app.last_seen, app.last_seen_boot)}</td>
+                <tr :for={{name, app} <- top_apps(@stats.apps)} id={"app-" <> Base.url_encode64(name, padding: false)}>
+                  <td>
+                    <button
+                      class="app-button"
+                      type="button"
+                      phx-click="app"
+                      phx-value-app={if @app == name, do: "", else: name}
+                      aria-pressed={to_string(@app == name)}
+                      title={name}
+                    >
+                      {name}
+                    </button>
+                  </td>
+                  <td class="numeric" title={app.total}>{app.total}</td>
+                  <td class="numeric" title={Map.get(app.counts, "KEY", 0)}>{Map.get(app.counts, "KEY", 0)}</td>
+                  <td class="numeric" title={Map.get(app.counts, "CLICK", 0)}>{Map.get(app.counts, "CLICK", 0)}</td>
+                  <td class="numeric" title={Map.get(app.counts, "FOCUS", 0)}>{Map.get(app.counts, "FOCUS", 0)}</td>
+                  <td class="numeric muted" title={timestamp(app.last_seen, app.last_seen_boot)}>
+                    {timestamp(app.last_seen, app.last_seen_boot, "%H:%M:%S")}
+                  </td>
                 </tr>
                 <tr :if={map_size(@stats.apps) == 0}><td class="empty" colspan="6">No apps captured</td></tr>
               </tbody>
             </table>
           </div>
         </section>
+        <section :if={@stats.total > 0} class="panel" aria-labelledby="mix-heading">
+          <div class="panel-heading">
+            <h2 id="mix-heading">Event mix</h2>
+            <span class="hint">Session totals</span>
+          </div>
+          <dl class="mix">
+            <div :for={type <- @event_types} data-type={type}>
+              <dt class="category">{type}</dt>
+              <dd>
+                <meter aria-label={"#{type} share of captured events"} max={@stats.total} value={Map.get(@stats.types, type, 0)} />
+                <span>{Map.get(@stats.types, type, 0)}</span>
+              </dd>
+            </div>
+          </dl>
+        </section>
+        </aside>
       </div>
     </main>
     """

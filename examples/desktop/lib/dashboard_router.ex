@@ -10,7 +10,7 @@ defmodule NookDesktop.DashboardRouter do
     plug(:put_secure_browser_headers, %{
       "cache-control" => "no-store",
       "content-security-policy" =>
-        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; " <>
+        "default-src 'none'; script-src 'self'; style-src 'self'; " <>
           "connect-src 'self' ws://127.0.0.1:*; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     })
 
