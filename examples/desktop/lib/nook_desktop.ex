@@ -24,10 +24,24 @@ defmodule NookDesktop do
         {Phoenix.PubSub, name: NookDesktop.PubSub},
         CaptureStore,
         {Nook.Provider, handler: __MODULE__, token: token, port: port, instance: instance},
-        {Nook.CapturePipe, handler: __MODULE__, name: NookDesktop.CapturePipe}
+        {Nook.CapturePipe, handler: __MODULE__, name: NookDesktop.CapturePipe},
+        Supervisor.child_spec(NookDesktop.DashboardEndpoint,
+          start: {__MODULE__, :start_dashboard, []}
+        )
       ],
       strategy: :one_for_one
     )
+  end
+
+  def start_dashboard do
+    case NookDesktop.DashboardEndpoint.start_link() do
+      {:error, _reason} ->
+        Logger.warning("Desktop LiveView dashboard could not start")
+        :ignore
+
+      result ->
+        result
+    end
   end
 
   @impl Nook.Provider
@@ -52,7 +66,7 @@ defmodule NookDesktop do
         end
 
       %{
-        status: status,
+        status: "#{dashboard_status()} | #{status}",
         actions: [
           %{id: "counter.increment", label: "Increment Elixir counter"},
           %{id: "desktop.snapshot", label: "Send desktop snapshot", context: "desktop"},
@@ -60,6 +74,14 @@ defmodule NookDesktop do
         ]
       }
     end)
+  end
+
+  defp dashboard_status do
+    if Process.whereis(NookDesktop.DashboardEndpoint) do
+      "LiveView: #{NookDesktop.DashboardEndpoint.url()}/"
+    else
+      "LiveView unavailable"
+    end
   end
 
   @impl Nook.Provider

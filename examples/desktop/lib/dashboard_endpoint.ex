@@ -1,0 +1,25 @@
+defmodule NookDesktop.DashboardEndpoint do
+  use Phoenix.Endpoint, otp_app: :nook_desktop
+
+  @session [
+    store: :cookie,
+    key: "_nook_desktop",
+    signing_salt: "desktop-cookie",
+    same_site: "Strict"
+  ]
+
+  socket("/live", Phoenix.LiveView.Socket,
+    websocket: [connect_info: [session: @session]],
+    longpoll: false
+  )
+
+  plug(:require_loopback_host)
+  plug(Plug.Static, at: "/assets", from: :phoenix, only: ~w(phoenix.js))
+  plug(Plug.Static, at: "/assets", from: :phoenix_live_view, only: ~w(phoenix_live_view.js))
+  plug(Plug.Static, at: "/assets", from: :nook_desktop, only: ~w(dashboard.js))
+  plug(Plug.Session, @session)
+  plug(NookDesktop.DashboardRouter)
+
+  defp require_loopback_host(%{host: "127.0.0.1"} = conn, _opts), do: conn
+  defp require_loopback_host(conn, _opts), do: conn |> send_resp(400, "Invalid host") |> halt()
+end

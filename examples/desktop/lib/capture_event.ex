@@ -54,19 +54,24 @@ defmodule NookDesktop.CaptureEvent do
 
   @buttons ~w(Left Right Middle X1 X2)
 
-  def normalize(raw, id) do
-    type = Map.get(raw, "t", "?")
+  def normalize(%{"seq" => seq, "ts" => timestamp, "t" => type, "app" => app} = raw)
+      when is_integer(seq) and is_integer(timestamp) and is_binary(type) and is_binary(app) do
     flags = Map.get(raw, "f", 0)
     a = Map.get(raw, "a", 0)
     b = Map.get(raw, "b", 0)
     c = Map.get(raw, "c", 0)
     d = Map.get(raw, "d", 0)
 
-    Map.merge(
-      %{id: id, seq: raw["seq"], timestamp: raw["ts"], type: type, app: raw["app"] || "?"},
-      details(type, flags, a, b, c, d)
-    )
+    if Enum.all?([flags, a, b, c, d], &is_integer/1) do
+      id = System.unique_integer([:monotonic, :positive])
+      event = %{id: id, seq: seq, timestamp: timestamp, type: type, app: app}
+      [Map.merge(event, details(type, flags, a, b, c, d))]
+    else
+      []
+    end
   end
+
+  def normalize(_), do: []
 
   defp details("KEY", flags, vk, scan, _, _) do
     key = key_name(vk)
