@@ -6,6 +6,7 @@
 typedef struct {
     WCHAR target[4096];
     WCHAR folder[MAX_PATH];
+    WCHAR ini[MAX_PATH];
 } Settings;
 
 BOOL load_settings(Settings *settings);

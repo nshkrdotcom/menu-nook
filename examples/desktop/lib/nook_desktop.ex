@@ -1,0 +1,65 @@
+defmodule NookDesktop do
+  use Application
+  @behaviour Nook.Provider
+  require Logger
+
+  @impl Application
+  def start(_type, _args) do
+    token = System.get_env("NOOK_EXAMPLE_TOKEN")
+    port = String.to_integer(System.get_env("NOOK_EXAMPLE_PORT", "43127"))
+    instance = System.get_env("NOOK_EXAMPLE_INSTANCE", "desktop-example")
+
+    Supervisor.start_link(
+      [
+        %{
+          id: __MODULE__,
+          start: {Agent, :start_link, [fn -> %{count: 0, desktop: nil} end, [name: __MODULE__]]}
+        },
+        {Nook.Provider, handler: __MODULE__, token: token, port: port, instance: instance}
+      ],
+      strategy: :one_for_one
+    )
+  end
+
+  @impl Nook.Provider
+  def snapshot do
+    Agent.get(__MODULE__, fn %{count: count, desktop: desktop} ->
+      status =
+        case desktop do
+          nil ->
+            "Count: #{count} | No desktop snapshot yet"
+
+          %{
+            "x" => x,
+            "y" => y,
+            "window_width" => w,
+            "window_height" => h,
+            "monitor_width" => mw,
+            "monitor_height" => mh
+          } ->
+            "Count: #{count} | Pointer #{x},#{y} | Window #{w}x#{h} | Monitor #{mw}x#{mh}"
+        end
+
+      %{
+        status: status,
+        actions: [
+          %{id: "counter.increment", label: "Increment Elixir counter"},
+          %{id: "desktop.snapshot", label: "Send desktop snapshot", context: "desktop"}
+        ]
+      }
+    end)
+  end
+
+  @impl Nook.Provider
+  def invoke("counter.increment", nil) do
+    Agent.update(__MODULE__, &Map.update!(&1, :count, fn count -> count + 1 end))
+  end
+
+  def invoke("desktop.snapshot", desktop) do
+    Agent.update(__MODULE__, &Map.put(&1, :desktop, desktop))
+    Logger.info("Desktop snapshot received: #{inspect(desktop)}")
+    :ok
+  end
+
+  def invoke(_, _), do: {:error, :unknown_action}
+end

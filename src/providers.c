@@ -1,0 +1,408 @@
+#include "providers.h"
+#include "../vendor/yyjson/yyjson.h"
+#include <winhttp.h>
+#include <strsafe.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { MAX_PROVIDERS = 8, MAX_ACTIONS = 12, MAX_BODY = 16384 };
+
+typedef struct {
+    char id[64];
+    WCHAR label[96];
+    BOOL desktop;
+} Action;
+
+typedef struct {
+    WCHAR name[96];
+    WCHAR token[96];
+    char instance[64];
+    INTERNET_PORT port;
+    BOOL hotkey;
+    BOOL desktop;
+} Profile;
+
+typedef struct {
+    char boot[64];
+    WCHAR status[128];
+    Action actions[MAX_ACTIONS];
+    UINT count;
+} View;
+
+typedef struct {
+    UINT provider;
+    char action[64];
+    char boot[64];
+    BOOL refresh;
+    BOOL desktop;
+    POINT pointer;
+    RECT foreground;
+    RECT monitor;
+} Request;
+
+static Profile profiles[MAX_PROVIDERS];
+static View views[MAX_PROVIDERS];
+static UINT profile_count;
+static BOOL busy;
+static BOOL registered_hotkey;
+static BOOL stopping;
+static Request request;
+static SRWLOCK gate = SRWLOCK_INIT;
+static HANDLE wake, worker;
+static HWND surface;
+
+static BOOL identifier(const char *value)
+{
+    if (!value || !*value || strlen(value) >= 64)
+        return FALSE;
+    return strspn(value, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") ==
+        strlen(value);
+}
+
+static const char *field(yyjson_val *object, const char *name)
+{
+    yyjson_val *value = yyjson_obj_get(object, name);
+    const char *string = yyjson_get_str(value);
+    return string && strlen(string) == yyjson_get_len(value) ? string : NULL;
+}
+
+static BOOL text_field(WCHAR *out, int capacity, const char *value)
+{
+    if (!value || !*value ||
+        !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value, -1, out, capacity))
+        return FALSE;
+    for (WCHAR *p = out; *p; ++p) {
+        if (*p < 32 || *p == L'&')
+            *p = L' ';
+    }
+    return TRUE;
+}
+
+static BOOL parse_view(const Profile *profile, const char *body, size_t length, View *out)
+{
+    yyjson_doc *doc = yyjson_read(body, length, 0);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    const char *instance = field(root, "instance");
+    const char *boot = field(root, "boot");
+    yyjson_val *items = yyjson_obj_get(root, "actions");
+    BOOL ok = yyjson_get_int(yyjson_obj_get(root, "version")) == 1 &&
+        instance && !strcmp(instance, profile->instance) &&
+        identifier(boot) && yyjson_is_arr(items) && yyjson_arr_size(items) <= MAX_ACTIONS &&
+        text_field(out->status, ARRAYSIZE(out->status), field(root, "status"));
+
+    if (ok) {
+        strcpy_s(out->boot, sizeof(out->boot), boot);
+        size_t i, max;
+        yyjson_val *item;
+        yyjson_arr_foreach(items, i, max, item) {
+            const char *id = field(item, "id");
+            const char *context = field(item, "context");
+            Action *action = &out->actions[out->count];
+            if (!identifier(id) || (context && strcmp(context, "desktop")) ||
+                !text_field(action->label, ARRAYSIZE(action->label), field(item, "label"))) {
+                ok = FALSE;
+                break;
+            }
+            for (UINT j = 0; j < out->count; ++j)
+                if (!strcmp(out->actions[j].id, id))
+                    ok = FALSE;
+            strcpy_s(action->id, sizeof(action->id), id);
+            action->desktop = context != NULL;
+            if (action->desktop && !profile->desktop)
+                continue;
+            ++out->count;
+        }
+    }
+    yyjson_doc_free(doc);
+    return ok;
+}
+
+static BOOL exchange(HINTERNET session, const Profile *profile, const char *payload,
+    char *body, size_t *length)
+{
+    *length = 0;
+    HINTERNET connection = WinHttpConnect(session, L"127.0.0.1", profile->port, 0);
+    if (!connection)
+        return FALSE;
+    HINTERNET handle = WinHttpOpenRequest(connection, payload ? L"POST" : L"GET",
+        payload ? L"/nook/v1/actions" : L"/nook/v1/views", NULL,
+        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
+    BOOL ok = FALSE;
+    if (handle) {
+        DWORD disabled = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+        WCHAR headers[180];
+        StringCchPrintfW(headers, ARRAYSIZE(headers),
+            L"Authorization: Bearer %s\r\nContent-Type: application/json\r\n", profile->token);
+        DWORD size = payload ? (DWORD)strlen(payload) : 0;
+        DWORD status = 0, status_size = sizeof(status);
+        if (WinHttpSetOption(handle, WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled)) &&
+            WinHttpSendRequest(handle, headers, (DWORD)-1, (LPVOID)payload, size, size, 0) &&
+            WinHttpReceiveResponse(handle, NULL) &&
+            WinHttpQueryHeaders(handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size, WINHTTP_NO_HEADER_INDEX) &&
+            status == 200) {
+            ULONGLONG deadline = GetTickCount64() + 2500;
+            while (*length <= MAX_BODY && GetTickCount64() < deadline) {
+                DWORD read = 0;
+                if (!WinHttpReadData(handle, body + *length, (DWORD)(MAX_BODY + 1 - *length), &read))
+                    break;
+                if (!read) {
+                    ok = TRUE;
+                    break;
+                }
+                *length += read;
+            }
+        }
+        WinHttpCloseHandle(handle);
+    }
+    WinHttpCloseHandle(connection);
+    return ok;
+}
+
+static BOOL invoke(HINTERNET session, const Request *job)
+{
+    static unsigned long sequence;
+    char payload[512], id[64], context[230] = "null", body[MAX_BODY + 1];
+    size_t length;
+    sprintf_s(id, sizeof(id), "%lu-%llu-%lu", GetCurrentProcessId(), GetTickCount64(), ++sequence);
+    if (job->desktop)
+        sprintf_s(context, sizeof(context),
+            "{\"x\":%ld,\"y\":%ld,\"window_width\":%ld,\"window_height\":%ld,"
+            "\"monitor_width\":%ld,\"monitor_height\":%ld}", job->pointer.x, job->pointer.y,
+            job->foreground.right - job->foreground.left, job->foreground.bottom - job->foreground.top,
+            job->monitor.right - job->monitor.left, job->monitor.bottom - job->monitor.top);
+    sprintf_s(payload, sizeof(payload),
+        "{\"boot\":\"%s\",\"action\":\"%s\",\"request_id\":\"%s\",\"desktop\":%s}",
+        job->boot, job->action, id, context);
+    if (!exchange(session, &profiles[job->provider], payload, body, &length))
+        return FALSE;
+    yyjson_doc *doc = yyjson_read(body, length, 0);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    const char *correlation = field(root, "request_id");
+    BOOL ok = correlation && !strcmp(id, correlation) && yyjson_is_true(yyjson_obj_get(root, "ok"));
+    yyjson_doc_free(doc);
+    return ok;
+}
+
+static BOOL canceled(void)
+{
+    AcquireSRWLockShared(&gate);
+    BOOL result = stopping;
+    ReleaseSRWLockShared(&gate);
+    return result;
+}
+
+static DWORD WINAPI run_worker(void *unused)
+{
+    (void)unused;
+    HINTERNET session = WinHttpOpen(L"Menu Nook/1", WINHTTP_ACCESS_TYPE_NO_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (session)
+        WinHttpSetTimeouts(session, 1000, 1000, 1000, 1000);
+
+    while (WaitForSingleObject(wake, INFINITE) == WAIT_OBJECT_0 && !canceled()) {
+        AcquireSRWLockShared(&gate);
+        Request job = request;
+        ReleaseSRWLockShared(&gate);
+
+        BOOL success = job.refresh || (session && invoke(session, &job));
+        UINT first = job.refresh ? 0 : job.provider;
+        UINT end = job.refresh ? profile_count : job.provider + 1;
+        for (UINT i = first; i < end && !canceled(); ++i) {
+            char body[MAX_BODY + 1];
+            size_t length;
+            View fetched = {0};
+            if (!session || !exchange(session, &profiles[i], NULL, body, &length) ||
+                !parse_view(&profiles[i], body, length, &fetched)) {
+                ZeroMemory(&fetched, sizeof(fetched));
+                StringCchCopyW(fetched.status, ARRAYSIZE(fetched.status), L"Unavailable");
+            }
+            AcquireSRWLockExclusive(&gate);
+            views[i] = fetched;
+            ReleaseSRWLockExclusive(&gate);
+        }
+
+        if (!job.refresh)
+            PostMessageW(surface, PROVIDER_RESULT, (WPARAM)success, 0);
+        AcquireSRWLockExclusive(&gate);
+        busy = FALSE;
+        ReleaseSRWLockExclusive(&gate);
+    }
+    if (session)
+        WinHttpCloseHandle(session);
+    return 0;
+}
+
+static BOOL enqueue(const Request *job)
+{
+    AcquireSRWLockExclusive(&gate);
+    BOOL accepted = worker && !busy && !stopping;
+    if (accepted) {
+        request = *job;
+        busy = TRUE;
+        SetEvent(wake);
+    }
+    ReleaseSRWLockExclusive(&gate);
+    return accepted;
+}
+
+void providers_start(HWND window, const WCHAR *ini)
+{
+    surface = window;
+    for (UINT i = 1; i <= MAX_PROVIDERS; ++i) {
+        WCHAR section[20], instance[64];
+        Profile profile = {0};
+        StringCchPrintfW(section, ARRAYSIZE(section), L"provider%u", i);
+        UINT port = GetPrivateProfileIntW(section, L"port", 0, ini);
+        if (!port || port > 65535)
+            continue;
+        profile.port = (INTERNET_PORT)port;
+        GetPrivateProfileStringW(section, L"instance", L"", instance, ARRAYSIZE(instance), ini);
+        GetPrivateProfileStringW(section, L"token", L"", profile.token, ARRAYSIZE(profile.token), ini);
+        GetPrivateProfileStringW(section, L"name", instance, profile.name, ARRAYSIZE(profile.name), ini);
+        char token[96];
+        if (!WideCharToMultiByte(CP_UTF8, 0, instance, -1, profile.instance, sizeof(profile.instance), NULL, NULL) ||
+            !WideCharToMultiByte(CP_UTF8, 0, profile.token, -1, token, sizeof(token), NULL, NULL) ||
+            !identifier(profile.instance) || strlen(token) < 32 || !identifier(token))
+            continue;
+        profile.desktop = GetPrivateProfileIntW(section, L"desktop_context", 0, ini) != 0;
+        profile.hotkey = profile.desktop &&
+            GetPrivateProfileIntW(section, L"desktop_hotkey", 0, ini) != 0;
+        profiles[profile_count] = profile;
+        StringCchCopyW(views[profile_count].status, ARRAYSIZE(views[profile_count].status), L"Connecting...");
+        ++profile_count;
+    }
+    if (!profile_count)
+        return;
+    wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (wake)
+        worker = CreateThread(NULL, 0, run_worker, NULL, 0, NULL);
+    for (UINT i = 0; worker && i < profile_count; ++i) {
+        if (profiles[i].hotkey) {
+            registered_hotkey = RegisterHotKey(window, PROVIDER_HOTKEY, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'N');
+            break;
+        }
+    }
+    Request initial = {.refresh = TRUE};
+    if (!enqueue(&initial)) {
+        for (UINT i = 0; i < profile_count; ++i)
+            StringCchCopyW(views[i].status, ARRAYSIZE(views[i].status), L"Unavailable");
+    }
+}
+
+void providers_stop(HWND window)
+{
+    if (registered_hotkey)
+        UnregisterHotKey(window, PROVIDER_HOTKEY);
+    if (worker) {
+        AcquireSRWLockExclusive(&gate);
+        stopping = TRUE;
+        SetEvent(wake);
+        ReleaseSRWLockExclusive(&gate);
+        WaitForSingleObject(worker, INFINITE);
+        CloseHandle(worker);
+    }
+    if (wake)
+        CloseHandle(wake);
+}
+
+static View menu_views[MAX_PROVIDERS];
+static Request menu_context;
+
+static void capture_desktop(Request *job)
+{
+    HWND foreground = GetForegroundWindow();
+    GetCursorPos(&job->pointer);
+    if (foreground)
+        GetWindowRect(foreground, &job->foreground);
+    MONITORINFO monitor = {.cbSize = sizeof(monitor)};
+    if (GetMonitorInfoW(MonitorFromPoint(job->pointer, MONITOR_DEFAULTTONEAREST), &monitor))
+        job->monitor = monitor.rcMonitor;
+}
+
+void providers_prepare_menu(void)
+{
+    ZeroMemory(&menu_context, sizeof(menu_context));
+    for (UINT i = 0; i < profile_count; ++i) {
+        if (profiles[i].desktop) {
+            capture_desktop(&menu_context);
+            return;
+        }
+    }
+}
+
+void providers_add_menu(HMENU menu)
+{
+    if (!profile_count)
+        return;
+    AcquireSRWLockShared(&gate);
+    memcpy(menu_views, views, sizeof(menu_views));
+    ReleaseSRWLockShared(&gate);
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    for (UINT i = 0; i < profile_count; ++i) {
+        HMENU group = CreatePopupMenu();
+        if (!group)
+            continue;
+        View *view = &menu_views[i];
+        AppendMenuW(group, MF_STRING | MF_GRAYED, 0, view->status);
+        for (UINT j = 0; j < view->count; ++j)
+            AppendMenuW(group, MF_STRING, PROVIDER_COMMAND + i * MAX_ACTIONS + j, view->actions[j].label);
+        if (!AppendMenuW(menu, MF_POPUP, (UINT_PTR)group, profiles[i].name))
+            DestroyMenu(group);
+    }
+    AppendMenuW(menu, MF_STRING, PROVIDER_REFRESH, L"Refresh integrations");
+}
+
+BOOL providers_command(HWND window, UINT command)
+{
+    Request job = {0};
+    if (command == PROVIDER_REFRESH) {
+        job.refresh = TRUE;
+    } else if (command == PROVIDER_HOTKEY) {
+        BOOL found = FALSE;
+        AcquireSRWLockShared(&gate);
+        for (UINT i = 0; i < profile_count && !found; ++i) {
+            if (!profiles[i].hotkey)
+                continue;
+            for (UINT j = 0; j < views[i].count; ++j) {
+                const Action *action = &views[i].actions[j];
+                if (action->desktop && !strcmp(action->id, "desktop.snapshot")) {
+                    job.provider = i;
+                    job.desktop = TRUE;
+                    strcpy_s(job.boot, sizeof(job.boot), views[i].boot);
+                    strcpy_s(job.action, sizeof(job.action), action->id);
+                    found = TRUE;
+                    break;
+                }
+            }
+        }
+        ReleaseSRWLockShared(&gate);
+        if (!found) {
+            PostMessageW(window, PROVIDER_RESULT, FALSE, 0);
+            return TRUE;
+        }
+    } else if (command >= PROVIDER_COMMAND && command < PROVIDER_COMMAND + profile_count * MAX_ACTIONS) {
+        UINT index = command - PROVIDER_COMMAND;
+        job.provider = index / MAX_ACTIONS;
+        const View *view = &menu_views[job.provider];
+        UINT item = index % MAX_ACTIONS;
+        if (item >= view->count)
+            return TRUE;
+        strcpy_s(job.boot, sizeof(job.boot), view->boot);
+        strcpy_s(job.action, sizeof(job.action), view->actions[item].id);
+        job.desktop = view->actions[item].desktop;
+    } else {
+        return FALSE;
+    }
+
+    if (job.desktop && command == PROVIDER_HOTKEY) {
+        capture_desktop(&job);
+    } else if (job.desktop) {
+        job.pointer = menu_context.pointer;
+        job.foreground = menu_context.foreground;
+        job.monitor = menu_context.monitor;
+    }
+    if (!enqueue(&job))
+        PostMessageW(window, PROVIDER_RESULT, FALSE, 0);
+    return TRUE;
+}

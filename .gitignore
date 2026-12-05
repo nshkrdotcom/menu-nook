@@ -1,1 +1,5 @@
 /out/
+/examples/*/_build/
+/examples/*/deps/
+/sdk/*/_build/
+/sdk/*/deps/

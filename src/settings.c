@@ -4,9 +4,9 @@
 
 BOOL load_settings(Settings *settings)
 {
-    WCHAR ini[MAX_PATH];
-    DWORD length = GetModuleFileNameW(NULL, ini, ARRAYSIZE(ini));
-    if (!length || length >= ARRAYSIZE(ini))
+    WCHAR *ini = settings->ini;
+    DWORD length = GetModuleFileNameW(NULL, ini, ARRAYSIZE(settings->ini));
+    if (!length || length >= ARRAYSIZE(settings->ini))
         return FALSE;
 
     WCHAR *name = wcsrchr(ini, L'\\');
@@ -17,7 +17,7 @@ BOOL load_settings(Settings *settings)
     if (wcscpy_s(settings->folder, ARRAYSIZE(settings->folder), ini))
         return FALSE;
     settings->folder[prefix] = L'\0';
-    if (wcscpy_s(name + 1, ARRAYSIZE(ini) - prefix, L"tray.ini"))
+    if (wcscpy_s(name + 1, ARRAYSIZE(settings->ini) - prefix, L"tray.ini"))
         return FALSE;
 
     DWORD copied = GetPrivateProfileStringW(L"launcher", L"target", L"notepad.exe",

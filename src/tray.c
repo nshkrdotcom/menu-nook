@@ -1,4 +1,5 @@
 #include "app.h"
+#include "providers.h"
 #include "../res/resource.h"
 #include <shellapi.h>
 #include <strsafe.h>
@@ -35,8 +36,24 @@ static void add_icon(void)
     }
 }
 
+static void provider_result(BOOL success)
+{
+    if (!icon_added)
+        return;
+    icon.uFlags = NIF_INFO;
+    icon.dwInfoFlags = success ? NIIF_INFO : NIIF_WARNING;
+    StringCchCopyW(icon.szInfoTitle, ARRAYSIZE(icon.szInfoTitle), L"Menu Nook");
+    StringCchCopyW(icon.szInfo, ARRAYSIZE(icon.szInfo), success ?
+        L"Provider action completed. Reopen the menu to see its latest state." :
+        L"No confirmation from the provider. The action was not retried.");
+    Shell_NotifyIconW(NIM_MODIFY, &icon);
+}
+
 static void show_menu(HWND window)
 {
+    static BOOL tracking;
+    if (tracking)
+        return;
     POINT point;
     if (!GetCursorPos(&point))
         return;
@@ -45,18 +62,25 @@ static void show_menu(HWND window)
     if (!menu)
         return;
 
-    if (AppendMenuW(menu, MF_STRING, MENU_OPEN, L"Launch") &&
-        AppendMenuW(menu, MF_SEPARATOR, 0, NULL) &&
+    if (AppendMenuW(menu, MF_STRING, MENU_OPEN, L"Launch")) {
+        providers_add_menu(menu);
+    }
+    if (AppendMenuW(menu, MF_SEPARATOR, 0, NULL) &&
         AppendMenuW(menu, MF_STRING, MENU_EXIT, L"Exit")) {
+        providers_prepare_menu();
+        tracking = TRUE;
         SetForegroundWindow(window);
         UINT command = (UINT)TrackPopupMenuEx(menu,
             TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, point.x, point.y, window, NULL);
+        tracking = FALSE;
         PostMessageW(window, WM_NULL, 0, 0);
         if (command == MENU_OPEN && !launch_target(window, &settings))
             MessageBoxW(window, L"Could not open the target configured in tray.ini.",
                 L"Menu Nook", MB_OK | MB_ICONERROR);
         else if (command == MENU_EXIT)
             PostMessageW(window, WM_CLOSE, 0, 0);
+        else if (command && command != MENU_OPEN)
+            providers_command(window, command);
     }
     DestroyMenu(menu);
 }
@@ -72,7 +96,15 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         if (LOWORD(lparam) == WM_CONTEXTMENU || LOWORD(lparam) == WM_RBUTTONUP)
             show_menu(window);
         return 0;
+    case WM_HOTKEY:
+        if (wparam == PROVIDER_HOTKEY)
+            providers_command(window, PROVIDER_HOTKEY);
+        return 0;
+    case PROVIDER_RESULT:
+        provider_result((BOOL)wparam);
+        return 0;
     case WM_DESTROY:
+        providers_stop(window);
         if (icon_added)
             Shell_NotifyIconW(NIM_DELETE, &icon);
         PostQuitMessage(0);
@@ -150,6 +182,7 @@ static int run_tray(HINSTANCE instance)
     update_tooltip(watcher != INVALID_HANDLE_VALUE);
     add_icon();
 
+    providers_start(window, settings.ini);
     int result = run_loop(watcher);
     if (IsWindow(window))
         DestroyWindow(window);
