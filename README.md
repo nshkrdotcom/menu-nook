@@ -9,49 +9,93 @@
 
 # Menu Nook
 
-A native x64 Windows tray launcher and folder watcher. The tray runs on one
-thread and waits for Windows messages and filesystem notifications.
+A lightweight, native x64 Windows system tray client for independent local applications — with built-in folder watching, local in-memory desktop capture, and a language-neutral HTTP provider protocol (shipping with an Elixir/OTP SDK).
 
-## Build and run
+- **Tiny native footprint**: Pure C17 / Win32 (`~250 KB` `.exe`, `~2.8 MB` private RAM, zero Electron/Qt/WebView2).
+- **100% decoupled**: Menu Nook never spawns, supervises, or kills your background apps. Close or restart Nook and your providers keep running untouched.
+- **Zero-cruft extensibility**: Providers expose views, runtime health, and named actions over `127.0.0.1` HTTP/JSON — update or restart a provider without rebuilding Nook.
 
-Use PowerShell with Visual Studio 2022 Build Tools, the MSVC x64 C/C++ tools,
-and a Windows SDK installed. The script locates the compiler with vswhere.
+---
+
+## Quick Start
+
+### Prerequisites
+- Windows 11 / 10 (x64)
+- Visual Studio 2022 Build Tools (MSVC x64 C/C++ tools + Windows SDK)
+- *(Optional, for Elixir providers)* Elixir 1.18+ and OTP 27+
+
+### Build & Run (Native Tray Only)
+
+No BEAM or Elixir installation is required to build or run Menu Nook.
 
 ```powershell
 .\build.ps1
+.\scripts\install.ps1 -Start
+```
+
+Or run directly from `out\`:
+
+```powershell
 .\out\menu-nook.exe
 ```
 
-Right-click the notification icon (look in the taskbar overflow if needed).
-**Launch** opens the configured target and **Exit** closes the app. Hover over
-the icon to see the number of folder notifications received. Windows can group
-multiple changes into one notification.
+Right-click the **Menu Nook** icon in your system tray (check the `^` overflow chevron if Windows hides it):
+- **Launch** — opens the target configured in `tray.ini` (defaults to Notepad).
+- **Capture (Local RAM)** — live in-memory desktop event capture and debug inspector.
+- **Exit** — cleanly shuts down the tray.
 
-Edit `out/tray.ini` and restart to apply changes. The default launcher opens
-Notepad and the default watcher monitors the executable's folder. Set
-`watcher.folder` to an absolute directory to watch a different folder.
+Hover over the tray icon to see the live count of folder notifications received (Windows may coalesce rapid filesystem changes).
 
-The tray host and launcher settings are separate C source files. This version
-uses raw Win32 as a baseline for future toolkit comparisons. Networking is
-deferred until its requirements are defined.
+---
 
-## Provider framework
+## Local In-Memory Capture
 
-The Windows build and installation need no BEAM. Build `build.ps1` and run
-`scripts/install.ps1 -Start` to install the tray. The provider worker is enabled
-only when at least one provider is enrolled in the installed `tray.ini`.
+Menu Nook includes an event-driven desktop capture module (`src/capture.c`) backed by a fixed-size in-memory ring buffer (`4,096` events + `128` deduplicated app/window/monitor contexts, zero hot-path heap allocations):
 
-The [local provider protocol](protocol/provider-v1.md) is language-neutral.
-Elixir developers can add the [Mix adapter](sdk/provider) to an independent
-release. Implement `snapshot/0` to return status and registered action IDs, and
-`invoke/2` to route the selected action to application code. Add
-`{Nook.Provider, handler: YourApp, instance: "...", port: ..., token: ...}` as
-an optional child. Mounting the Plug in an existing server is also possible
-using the documented SDK config in the source.
+- **Raw Input (`RIDEV_INPUTSINK`)**: System-wide keyboard and mouse events (buttons, wheel, and 50 ms coalesced movement).
+- **Window & App Context (`SetWinEventHook`)**: Active foreground app switches, exe path, window titles, and geometry/monitor bounds.
+- **System Events**: Session lock/unlock (`WM_WTSSESSION_CHANGE`), power suspend/resume, and display changes.
 
-### Desktop Lab example
+Right-click the tray → **Capture (Local RAM)** → **Inspect Memory Buffer...** to open the live debug inspector, pause/resume capture, or clear the buffer. Nothing leaves local RAM.
 
-With Elixir 1.18+ and OTP 27+ on PATH, use PowerShell from this repository:
+---
+
+## Provider Framework
+
+The [local provider protocol](protocol/provider-v1.md) is language-neutral HTTP/JSON over loopback (`127.0.0.1`). Nook's WinHTTP worker is only started when at least one provider is enrolled in `tray.ini`.
+
+### Enrollment (`tray.ini`)
+
+Configure up to 8 independent providers using `[provider1]` through `[provider8]` in your installed `tray.ini` (`%LOCALAPPDATA%\Programs\Menu Nook\tray.ini`):
+
+| Key | Required | Description |
+|---|---|---|
+| `name` | No | Display name in the tray menu (defaults to `instance`). |
+| `instance` | Yes | Stable provider identifier (e.g. `desktop-example`). |
+| `port` | Yes | Local IPv4 loopback port (`127.0.0.1:<port>`). |
+| `token` | Yes | Bearer token (`32–63` chars, `[A-Za-z0-9_.-]`). |
+| `desktop_context` | No | Set to `1` to allow user-triggered desktop snapshots. |
+| `desktop_hotkey` | No | Set to `1` to bind `Ctrl+Alt+N` to the first eligible provider. |
+| `console_cmd` | No | Command line launched by **Open Console...** in the provider's submenu. |
+
+Other `[launcher]` / `[watcher]` settings in `tray.ini`:
+- `watcher.folder` — absolute path to watch (defaults to the executable's directory).
+
+Restart Nook to reload `tray.ini`, or click **Refresh integrations** to re-fetch provider views at any time.
+
+---
+
+## Elixir / OTP SDK & Examples
+
+Add the reusable Mix adapter from [`sdk/provider`](sdk/provider) to any Elixir application:
+
+1. Implement the `Nook.Provider` behaviour (`snapshot/0` and `invoke/2`).
+2. Add `{Nook.Provider, handler: YourApp, instance: "...", port: ..., token: ...}` to your supervision tree (or mount `Nook.Provider.Router` in an existing Plug/Bandit server).
+3. `Nook.Provider.Router` automatically reports a live `runtime` health line (`BEAM PID | Uptime | Process count | Memory MB`) in the tray submenu.
+
+### Desktop Lab Example
+
+Build the standalone Elixir release and install it alongside Menu Nook:
 
 ```powershell
 Set-Location examples/desktop
@@ -59,40 +103,42 @@ $env:MIX_ENV = 'prod'
 mix deps.get
 mix release --overwrite --path ../../out/desktop-provider
 Set-Location ../..
+
 .\build.ps1
 .\scripts\install.ps1 -Demo -Start
 ```
 
-The explicit `-Demo` option enrolls and starts an independent example release.
-It is never bundled with Nook or launched by the tray. Right-click Nook and
-open **Desktop Lab (Elixir)**. Try **Increment Elixir counter** or
-**Send desktop snapshot**. The demo also enables **Ctrl+Alt+N** for that
-snapshot. Look in the submenu or `out/desktop-provider.log` for the result.
-Exit Nook and relaunch it from Start. The example stays running and restores
-its current counter and last snapshot to the menu.
+`-Demo` enrolls and starts the independent `desktop-example` release (detached, loopback-only, Erlang distribution disabled, no Windows Firewall rules). Right-click **Menu Nook** → **Desktop Lab (Elixir)** to:
+- View live BEAM PID, uptime, process count, and memory usage.
+- Run **Increment Elixir counter** or **Send desktop snapshot** (or press `Ctrl+Alt+N`).
+- Click **Open Console...** to launch a live PowerShell + IEx session.
+- Exit and relaunch Nook — the BEAM stays running and keeps its state.
 
-For another provider, use a free `[provider1]` through `[provider8]` section in
-the installed configuration. Provide `name`, `instance`, `port`, and `token`.
-`desktop_context=1` allows user-triggered desktop snapshots.
-`desktop_hotkey=1` additionally enables the hotkey for the first eligible
-provider. Restart Nook to reload enrollment. Use **Refresh integrations** to
-fetch current provider views after starting a provider or changing its code.
+### Live IEx Development Loop
 
-For the separate read-only example, start a shell in `examples/status`. Set
-`NOOK_EXAMPLE_TOKEN` to your own random credential, then run `mix deps.get` and
-`mix run --no-halt`. Enroll instance `status-example` on port `43128` with that
-credential in a free provider section. It publishes uptime without using the
-desktop example's process, port, or state.
+To develop interactively in the same BEAM that Nook talks to (without rebuilding Nook):
 
-Both example releases disable Erlang distribution. The desktop demo binds
-only to `127.0.0.1`. Installation creates no Windows Firewall rules.
+```powershell
+.\scripts\desktop-iex.ps1 -ReplaceDemo
+```
 
-To work in the live provider from IEx, run
-`.\scripts\desktop-iex.ps1 -ReplaceDemo` in PowerShell from the repository.
-This explicitly replaces the packaged demo, resetting its in-memory state,
-and starts the development provider on the same enrolled endpoint. In Nook
-choose **Refresh integrations**, then use `NookDesktop.snapshot()` or
-`recompile()` in IEx. Changes to the provider do not require a native rebuild.
-Closing that IEx session stops the development provider. To return to the
-packaged demo, run `.\scripts\install.ps1 -Demo` and restart Nook if desired;
-the installer with `-Start` starts it for you.
+This stops the packaged demo, starts `examples/desktop` in foreground `iex -S mix` on the enrolled port, and lets you call `NookDesktop.snapshot()` or `recompile()` live. Click **Refresh integrations** in Nook after IEx boots. To return to the packaged background release, run `.\scripts\install.ps1 -Demo`.
+
+### Status Example (Multi-Provider)
+
+To run a second, completely independent read-only provider alongside Desktop Lab:
+
+```powershell
+Set-Location examples/status
+$env:NOOK_EXAMPLE_TOKEN = "<your-32+-char-random-token>"
+mix deps.get
+mix run --no-halt
+```
+
+Enroll `instance=status-example` on `port=43128` with the same token in a free `[providerN]` section in `tray.ini`.
+
+---
+
+## License
+
+[MIT](LICENSE) © 2026 nshkrdotcom
