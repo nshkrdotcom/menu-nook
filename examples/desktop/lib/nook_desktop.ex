@@ -85,15 +85,18 @@ defmodule NookDesktop do
   end
 
   @impl Nook.Provider
-  def handle_capture(%{"events" => events}) when is_list(events) and events != [] do
-    last = List.last(events)
-    last_type = Map.get(last, "t", "?")
+  def handle_capture(%{"events" => events} = batch) when is_list(events) do
+    case List.last(events) do
+      %{"t" => last_type} ->
+        Agent.update(__MODULE__, fn s ->
+          %{s | capture_count: s.capture_count + length(events), last_ev: last_type}
+        end)
 
-    Agent.update(__MODULE__, fn s ->
-      %{s | capture_count: s.capture_count + length(events), last_ev: last_type}
-    end)
+      _ ->
+        :ok
+    end
 
-    CaptureStore.ingest(events)
+    CaptureStore.ingest(batch)
     :ok
   end
 

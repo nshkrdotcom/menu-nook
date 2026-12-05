@@ -39,7 +39,7 @@ defmodule NookDesktop.DashboardLayout do
           .connection { color: #ffce82; font: 13px/1.5 var(--mono); }
           .connection[data-connected=true] { color: var(--accent); }
           .metrics {
-            display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+            display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
             gap: 1px; margin: 27px 0 18px; border: 1px solid var(--line);
             border-radius: 12px; overflow: hidden; background: var(--line);
           }
@@ -48,6 +48,8 @@ defmodule NookDesktop.DashboardLayout do
           .metrics dd {
             overflow-wrap: anywhere; margin: 3px 0 0; font: 600 clamp(16px, 2.4vw, 25px)/1.25 var(--mono);
           }
+          .capture-warning { color: #ffce82; }
+          #missed-events:not([data-missed="0"]) { color: #ffce82; }
           .controls { justify-content: space-between; margin-block: 17px; }
           .filters, .actions { gap: 6px; }
           button, select {
@@ -80,7 +82,10 @@ defmodule NookDesktop.DashboardLayout do
           [data-type=SESS] .category, [data-type=POWER] .category, [data-type=DISP] .category { color: #ff9eac; }
           #events:has(> tr) + .empty-events { display: none; }
           @media (max-width: 1040px) { .panels { grid-template-columns: minmax(0, 1fr); } }
-          @media (max-width: 550px) { .metrics div { padding: 10px; } }
+          @media (max-width: 550px) {
+            .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .metrics div { padding: 10px; }
+          }
         </style>
       </head>
       <body>{@inner_content}</body>

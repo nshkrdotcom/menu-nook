@@ -64,8 +64,24 @@ defmodule NookDesktop.CaptureEvent do
 
     if Enum.all?([flags, a, b, c, d], &is_integer/1) do
       id = System.unique_integer([:monotonic, :positive])
-      event = %{id: id, seq: seq, timestamp: timestamp, type: type, app: app}
-      [Map.merge(event, details(type, flags, a, b, c, d))]
+
+      title =
+        case raw["title"] do
+          value when is_binary(value) and value != "" -> value
+          _ -> nil
+        end
+
+      event = %{
+        id: id,
+        seq: seq,
+        timestamp: timestamp,
+        utc_ms: raw["utc_ms"],
+        type: type,
+        app: app,
+        title: title
+      }
+
+      [Map.merge(event, details(type, flags, a, b, c, d, title))]
     else
       []
     end
@@ -73,13 +89,13 @@ defmodule NookDesktop.CaptureEvent do
 
   def normalize(_), do: []
 
-  defp details("KEY", flags, vk, scan, _, _) do
+  defp details("KEY", flags, vk, scan, _, _, _) do
     key = key_name(vk)
     direction = if (flags &&& 1) == 0, do: "down", else: "up"
     %{key: key, direction: direction, detail: "#{key} #{direction} · scan #{hex(scan)}"}
   end
 
-  defp details("CLICK", flags, x, y, _, _) do
+  defp details("CLICK", flags, x, y, _, _, _) do
     buttons =
       for {button, index} <- Enum.with_index(@buttons),
           {direction, offset} <- [{"down", 0}, {"up", 1}],
@@ -89,23 +105,25 @@ defmodule NookDesktop.CaptureEvent do
     %{buttons: buttons, x: x, y: y, detail: "#{Enum.join(buttons, ", ")} @ (#{x}, #{y})"}
   end
 
-  defp details("WHEEL", flags, x, y, delta, _) do
+  defp details("WHEEL", flags, x, y, delta, _, _) do
     axis = if (flags &&& 0x0800) == 0, do: "Vertical", else: "Horizontal"
     %{delta: delta, x: x, y: y, detail: "#{axis} #{delta} @ (#{x}, #{y})"}
   end
 
-  defp details("MOVE", _, x, y, dx, dy), do: %{detail: "(#{x}, #{y}) · Δ (#{dx}, #{dy})"}
-  defp details("TITLE", _, _, _, _, _), do: %{detail: "Window title changed"}
+  defp details("MOVE", _, x, y, dx, dy, _), do: %{detail: "(#{x}, #{y}) · Δ (#{dx}, #{dy})"}
+  defp details("TITLE", _, _, _, _, _, title), do: %{detail: title || "Window title changed"}
 
-  defp details(type, _, x, y, w, h) when type in ["FOCUS", "GEOM"],
-    do: %{detail: "#{w} × #{h} @ (#{x}, #{y})"}
+  defp details(type, _, x, y, w, h, title) when type in ["FOCUS", "GEOM"] do
+    geometry = "#{w} × #{h} @ (#{x}, #{y})"
+    %{detail: if(title, do: "#{title} · #{geometry}", else: geometry)}
+  end
 
-  defp details("SESS", flags, session, _, _, _),
+  defp details("SESS", flags, session, _, _, _, _),
     do: %{detail: "Event #{flags} · session #{session}"}
 
-  defp details("POWER", flags, _, _, _, _), do: %{detail: "Event #{hex(flags)}"}
-  defp details("DISP", bpp, w, h, _, _), do: %{detail: "#{w} × #{h} · #{bpp} bpp"}
-  defp details(_, flags, a, b, c, d), do: %{detail: "#{hex(flags)} · #{a}, #{b}, #{c}, #{d}"}
+  defp details("POWER", flags, _, _, _, _, _), do: %{detail: "Event #{hex(flags)}"}
+  defp details("DISP", bpp, w, h, _, _, _), do: %{detail: "#{w} × #{h} · #{bpp} bpp"}
+  defp details(_, flags, a, b, c, d, _), do: %{detail: "#{hex(flags)} · #{a}, #{b}, #{c}, #{d}"}
 
   defp key_name(vk) when vk in ?0..?9 or vk in ?A..?Z, do: <<vk>>
   defp key_name(vk) when vk in 96..105, do: "Numpad #{vk - 96}"

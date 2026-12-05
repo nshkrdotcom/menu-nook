@@ -40,4 +40,35 @@ defmodule NookDesktop.CaptureStoreTest do
     assert :ok = CaptureStore.ingest([invalid, valid])
     assert {[%{seq: 2, direction: "down"}], %{total: 1}} = CaptureStore.snapshot()
   end
+
+  test "counts missing sequences across batches and reconnects without treating a tray restart as loss" do
+    event = fn seq ->
+      %{
+        "seq" => seq,
+        "ts" => 123,
+        "utc_ms" => 1_765_000_000_123,
+        "t" => "TITLE",
+        "title" => "Example document",
+        "app" => "Demo.exe"
+      }
+    end
+
+    CaptureStore.ingest(%{"source" => "first", "after_seq" => 100, "events" => []})
+
+    CaptureStore.ingest(%{
+      "source" => "first",
+      "after_seq" => 100,
+      "events" => [event.(103), event.(104)]
+    })
+
+    CaptureStore.ingest(%{"source" => "first", "after_seq" => 110, "events" => []})
+    CaptureStore.ingest(%{"source" => "second", "after_seq" => 0, "events" => [event.(1)]})
+
+    {rows, stats} = CaptureStore.snapshot()
+    assert [%{detail: "Example document", utc_ms: 1_765_000_000_123} | _] = rows
+    assert stats.missed == 8
+    assert stats.tray_restarts == 1
+    assert stats.total == 3
+    assert stats.apps["Demo.exe"].last_seen == 1_765_000_000_123
+  end
 end

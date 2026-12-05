@@ -7,9 +7,15 @@ defmodule NookDesktop.CaptureStore do
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
 
-  def ingest(events) do
+  def ingest(events) when is_list(events), do: ingest(%{"events" => events})
+
+  def ingest(%{"events" => events} = batch) when is_list(events) do
     rows = Enum.flat_map(events, &CaptureEvent.normalize/1)
-    if rows != [], do: GenServer.call(__MODULE__, {:ingest, rows}), else: :ok
+    position = source_position(batch)
+
+    if position || rows != [],
+      do: GenServer.call(__MODULE__, {:ingest, position, rows}),
+      else: :ok
   end
 
   def snapshot, do: GenServer.call(__MODULE__, :snapshot)
@@ -25,12 +31,15 @@ defmodule NookDesktop.CaptureStore do
       types: %{},
       apps: %{},
       active_app: nil,
+      missed: 0,
+      tray_restarts: 0,
+      source_tracked: false,
       generation: generation,
       revision: generation
     }
 
     broadcast({:capture_clear, stats})
-    {:ok, %{rows: :queue.new(), size: 0, stats: stats}}
+    {:ok, %{rows: :queue.new(), size: 0, stats: stats, position: nil}}
   end
 
   @impl true
@@ -43,9 +52,10 @@ defmodule NookDesktop.CaptureStore do
     {:reply, :ok, %{state | rows: :queue.new(), size: 0, stats: stats}}
   end
 
-  def handle_call({:ingest, rows}, _from, state) do
+  def handle_call({:ingest, position, rows}, _from, state) do
     state =
-      Enum.reduce(rows, state, fn event, state ->
+      Enum.reduce(rows, track_source(state, position), fn event, state ->
+        state = track_sequence(state, event.seq)
         stats = count(state.stats, event)
         queue = :queue.in(event, state.rows)
 
@@ -60,18 +70,55 @@ defmodule NookDesktop.CaptureStore do
     {:reply, :ok, %{state | stats: stats}}
   end
 
+  defp source_position(%{"source" => source, "after_seq" => cursor})
+       when is_binary(source) and byte_size(source) in 1..64 and is_integer(cursor) and
+              cursor >= 0,
+       do: {source, cursor}
+
+  defp source_position(_), do: nil
+
+  defp track_source(state, nil) do
+    %{state | position: nil, stats: %{state.stats | source_tracked: false}}
+  end
+
+  defp track_source(%{position: {source, _}} = state, {source, cursor}) do
+    track_sequence(state, cursor, 0)
+  end
+
+  defp track_source(state, position) do
+    stats = %{state.stats | source_tracked: true, active_app: nil}
+    stats = if state.position, do: %{stats | tray_restarts: stats.tray_restarts + 1}, else: stats
+    %{state | position: position, stats: stats}
+  end
+
+  defp track_sequence(state, seq, delivered \\ 1)
+
+  defp track_sequence(%{position: {source, previous}} = state, seq, delivered)
+       when seq > previous do
+    missed = seq - previous - delivered
+
+    %{
+      state
+      | position: {source, seq},
+        stats: %{state.stats | missed: state.stats.missed + missed}
+    }
+  end
+
+  defp track_sequence(state, _seq, _delivered), do: state
+
   @impl true
   def format_status(status) do
     Map.merge(status, %{state: :redacted, message: :redacted, log: []})
   end
 
   defp count(stats, event) do
-    app = Map.get(stats.apps, event.app, %{counts: %{}, total: 0, last_seen: nil})
+    app = Map.get(stats.apps, event.app, %{counts: %{}, total: 0})
 
     app = %{
       counts: increment(app.counts, event.type),
       total: app.total + 1,
-      last_seen: event.timestamp
+      last_seen: event.utc_ms,
+      last_seen_boot: event.timestamp
     }
 
     active_app =

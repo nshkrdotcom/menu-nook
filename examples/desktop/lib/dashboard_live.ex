@@ -148,8 +148,20 @@ defmodule NookDesktop.DashboardLive do
     Enum.sort_by(apps, fn {name, app} -> {-app.total, name} end) |> Enum.take(10)
   end
 
-  defp timestamp(nil), do: "—"
-  defp timestamp(ms), do: :erlang.float_to_binary(ms / 1_000, decimals: 3)
+  defp timestamp(utc_ms, boot_ms) when is_integer(utc_ms) do
+    case DateTime.from_unix(utc_ms, :millisecond) do
+      {:ok, time} -> Calendar.strftime(time, "%Y-%m-%d %H:%M:%S") <> "." <> milliseconds(utc_ms)
+      {:error, _} -> timestamp(nil, boot_ms)
+    end
+  end
+
+  defp timestamp(_, boot_ms) when is_integer(boot_ms),
+    do: "Boot + " <> :erlang.float_to_binary(boot_ms / 1_000, decimals: 3) <> " s"
+
+  defp timestamp(_, _), do: "—"
+
+  defp milliseconds(ms),
+    do: ms |> Integer.mod(1_000) |> Integer.to_string() |> String.pad_leading(3, "0")
 
   @impl true
   def render(assigns) do
@@ -172,7 +184,19 @@ defmodule NookDesktop.DashboardLive do
         <div><dt>Events / sec</dt><dd id="event-rate">{:erlang.float_to_binary(@rate, decimals: 1)}</dd></div>
         <div><dt>Total captured</dt><dd id="event-total">{@stats.total}</dd></div>
         <div><dt>Active app</dt><dd id="active-app">{@stats.active_app || "—"}</dd></div>
+        <div>
+          <dt>Missed events</dt>
+          <dd id="missed-events" data-missed={@stats.missed}>
+            {if @stats.source_tracked or @stats.missed > 0, do: @stats.missed, else: "—"}
+          </dd>
+        </div>
       </dl>
+      <p :if={@stats.missed > 0} class="capture-warning" role="status">
+        {@stats.missed} events were skipped before reaching the dashboard.
+      </p>
+      <p :if={@stats.tray_restarts > 0} class="hint" id="tray-restarts">
+        Tray restarts detected: {@stats.tray_restarts}. Event sequences restart with the tray.
+      </p>
 
       <div class="controls">
         <div class="filters" role="group" aria-label="Event category">
@@ -207,14 +231,14 @@ defmodule NookDesktop.DashboardLive do
         <section class="panel" aria-labelledby="events-heading">
           <div class="panel-heading">
             <h2 id="events-heading">Event stream</h2>
-            <span class="hint">Latest 200 matching · seconds since Windows boot</span>
+            <span class="hint">Latest 200 matching events</span>
           </div>
           <div class="table-wrap" role="region" aria-label="Captured events" tabindex="0">
             <table>
-              <thead><tr><th>Time (s)</th><th>Seq</th><th>Type</th><th>App</th><th>Details</th></tr></thead>
+              <thead><tr><th>Captured (UTC)</th><th>Seq</th><th>Type</th><th>App</th><th>Details</th></tr></thead>
               <tbody id="events" phx-update="stream">
                 <tr :for={{id, event} <- @streams.events} id={id} data-type={event.type}>
-                  <td>{timestamp(event.timestamp)}</td>
+                  <td>{timestamp(event.utc_ms, event.timestamp)}</td>
                   <td>{event.seq}</td>
                   <td class="category">{event.type}</td>
                   <td>{event.app}</td>
@@ -234,7 +258,7 @@ defmodule NookDesktop.DashboardLive do
           <div class="table-wrap" role="region" aria-label="App summary" tabindex="0">
             <table>
               <thead>
-                <tr><th>App</th><th>Total</th><th>Keys</th><th>Clicks</th><th>Focus</th><th>Last (s)</th></tr>
+                <tr><th>App</th><th>Total</th><th>Keys</th><th>Clicks</th><th>Focus</th><th>Last seen (UTC)</th></tr>
               </thead>
               <tbody>
                 <tr :for={{name, app} <- top_apps(@stats.apps)}>
@@ -243,7 +267,7 @@ defmodule NookDesktop.DashboardLive do
                   <td>{Map.get(app.counts, "KEY", 0)}</td>
                   <td>{Map.get(app.counts, "CLICK", 0)}</td>
                   <td>{Map.get(app.counts, "FOCUS", 0)}</td>
-                  <td>{timestamp(app.last_seen)}</td>
+                  <td>{timestamp(app.last_seen, app.last_seen_boot)}</td>
                 </tr>
                 <tr :if={map_size(@stats.apps) == 0}><td class="empty" colspan="6">No apps captured</td></tr>
               </tbody>
