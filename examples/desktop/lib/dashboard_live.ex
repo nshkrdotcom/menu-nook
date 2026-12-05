@@ -271,10 +271,18 @@ defmodule NookDesktop.DashboardLive do
                 <col class="event-time" /><col class="event-seq" /><col class="event-type" />
                 <col class="event-app" /><col />
               </colgroup>
-              <thead><tr><th scope="col">Captured (UTC)</th><th scope="col" class="numeric">Seq</th><th scope="col">Type</th><th scope="col">App</th><th scope="col">Details</th></tr></thead>
+              <thead><tr><th scope="col">Time</th><th scope="col" class="numeric">Seq</th><th scope="col">Type</th><th scope="col">App</th><th scope="col">Details</th></tr></thead>
               <tbody id="events" phx-update="stream">
                 <tr :for={{id, event} <- @streams.events} id={id} data-type={event.type}>
-                  <td class="muted">{timestamp(event.utc_ms, event.timestamp)}</td>
+                  <td
+                    id={"#{id}-time"}
+                    class="muted"
+                    phx-hook="LocalTime"
+                    data-utc-ms={event.utc_ms}
+                    title={if is_integer(event.utc_ms), do: "UTC"}
+                  >
+                    {timestamp(event.utc_ms, event.timestamp)}
+                  </td>
                   <td class="numeric muted">{event.seq}</td>
                   <td class="category">{event.type}</td>
                   <td title={event.app}>{event.app}</td>
@@ -315,7 +323,7 @@ defmodule NookDesktop.DashboardLive do
                   <th scope="col" class="numeric" title="Keyboard events">Key</th>
                   <th scope="col" class="numeric" title="Mouse click events">Clk</th>
                   <th scope="col" class="numeric" title="Focus changes">Foc</th>
-                  <th scope="col" class="numeric">Last UTC</th>
+                  <th scope="col" class="numeric">Last seen</th>
                 </tr>
               </thead>
               <tbody>
@@ -336,7 +344,14 @@ defmodule NookDesktop.DashboardLive do
                   <td class="numeric" title={Map.get(app.counts, "KEY", 0)}>{Map.get(app.counts, "KEY", 0)}</td>
                   <td class="numeric" title={Map.get(app.counts, "CLICK", 0)}>{Map.get(app.counts, "CLICK", 0)}</td>
                   <td class="numeric" title={Map.get(app.counts, "FOCUS", 0)}>{Map.get(app.counts, "FOCUS", 0)}</td>
-                  <td class="numeric muted" title={timestamp(app.last_seen, app.last_seen_boot)}>
+                  <td
+                    id={"app-time-" <> Base.url_encode64(name, padding: false)}
+                    class="numeric muted"
+                    phx-hook="LocalTime"
+                    data-utc-ms={app.last_seen}
+                    data-compact
+                    title={if is_integer(app.last_seen), do: "#{timestamp(app.last_seen, app.last_seen_boot)} UTC"}
+                  >
                     {timestamp(app.last_seen, app.last_seen_boot, "%H:%M:%S")}
                   </td>
                 </tr>
