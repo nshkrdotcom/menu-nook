@@ -1,5 +1,6 @@
 #include "app.h"
 #include "capture.h"
+#include "capture_pipe.h"
 #include "providers.h"
 #include "../res/resource.h"
 #include <shellapi.h>
@@ -122,6 +123,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         provider_notify();
         return 0;
     case WM_DESTROY:
+        capture_pipe_stop();
         capture_stop();
         providers_stop(window);
         if (icon_added)
@@ -202,6 +204,7 @@ static int run_tray(HINSTANCE instance)
     add_icon();
 
     capture_start(instance, window);
+    capture_pipe_start();
     providers_start(window, settings.ini);
     int result = run_loop(watcher);
     if (IsWindow(window))

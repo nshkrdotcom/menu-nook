@@ -15,7 +15,8 @@ defmodule NookDesktop do
           id: __MODULE__,
           start: {Agent, :start_link, [fn -> %{count: 0, desktop: nil, capture_count: 0, last_ev: nil} end, [name: __MODULE__]]}
         },
-        {Nook.Provider, handler: __MODULE__, token: token, port: port, instance: instance}
+        {Nook.Provider, handler: __MODULE__, token: token, port: port, instance: instance},
+        {Nook.CapturePipe, handler: __MODULE__}
       ],
       strategy: :one_for_one
     )

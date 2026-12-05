@@ -1,5 +1,4 @@
 #include "providers.h"
-#include "capture.h"
 #include "../vendor/yyjson/yyjson.h"
 #include <winhttp.h>
 #include <strsafe.h>
@@ -23,8 +22,6 @@ typedef struct {
     BOOL hotkey;
     BOOL desktop;
     BOOL stream;
-    BOOL capture_stream;
-    uint32_t capture_mask;
 } Profile;
 
 typedef struct {
@@ -60,10 +57,7 @@ static HWND surface;
 typedef struct {
     UINT index;
     HANDLE thread;
-    HANDLE sender;
-    HANDLE ws_stop;
     HINTERNET ws;
-    uint64_t capture_cursor;
 } StreamSlot;
 
 static StreamSlot streams[MAX_PROVIDERS];
@@ -299,25 +293,6 @@ static BOOL enqueue(const Request *job)
     return accepted;
 }
 
-static DWORD WINAPI run_stream_sender(void *param)
-{
-    StreamSlot *slot = (StreamSlot *)param;
-    const Profile *profile = &profiles[slot->index];
-    char batch[16384];
-    while (WaitForSingleObject(slot->ws_stop, 300) == WAIT_TIMEOUT && !canceled()) {
-        UINT count = capture_read_batch_json(&slot->capture_cursor, profile->capture_mask,
-            batch, sizeof(batch), 48);
-        if (count > 0) {
-            DWORD len = (DWORD)strlen(batch);
-            DWORD err = WinHttpWebSocketSend(slot->ws,
-                WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, batch, len);
-            if (err != ERROR_SUCCESS)
-                break;
-        }
-    }
-    return 0;
-}
-
 static void handle_stream_message(const char *buf, DWORD len)
 {
     yyjson_doc *doc = yyjson_read(buf, len, 0);
@@ -342,7 +317,6 @@ static DWORD WINAPI run_stream_worker(void *param)
 {
     StreamSlot *slot = (StreamSlot *)param;
     const Profile *profile = &profiles[slot->index];
-    slot->capture_cursor = capture_current_seq();
 
     HINTERNET session = WinHttpOpen(L"Menu Nook/1", WINHTTP_ACCESS_TYPE_NO_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -375,10 +349,6 @@ static DWORD WINAPI run_stream_worker(void *param)
             slot->ws = ws;
             ReleaseSRWLockExclusive(&gate);
 
-            slot->ws_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
-            if (profile->capture_stream && profile->capture_mask && slot->ws_stop)
-                slot->sender = CreateThread(NULL, 0, run_stream_sender, slot, 0, NULL);
-
             char msg[8192];
             DWORD msg_len = 0;
             while (!canceled()) {
@@ -396,18 +366,6 @@ static DWORD WINAPI run_stream_worker(void *param)
                 } else if (msg_len >= sizeof(msg) - 1) {
                     msg_len = 0;
                 }
-            }
-
-            if (slot->ws_stop)
-                SetEvent(slot->ws_stop);
-            if (slot->sender) {
-                WaitForSingleObject(slot->sender, 2000);
-                CloseHandle(slot->sender);
-                slot->sender = NULL;
-            }
-            if (slot->ws_stop) {
-                CloseHandle(slot->ws_stop);
-                slot->ws_stop = NULL;
             }
 
             AcquireSRWLockExclusive(&gate);
@@ -455,16 +413,6 @@ void providers_start(HWND window, const WCHAR *ini)
         profile.hotkey = profile.desktop &&
             GetPrivateProfileIntW(section, L"desktop_hotkey", 0, ini) != 0;
         profile.stream = GetPrivateProfileIntW(section, L"stream", 0, ini) != 0;
-        profile.capture_stream = GetPrivateProfileIntW(section, L"capture_stream", 0, ini) != 0;
-        profile.capture_mask = 0;
-        if (GetPrivateProfileIntW(section, L"capture_keys", 0, ini) != 0)
-            profile.capture_mask |= CAPTURE_MASK_KEYS;
-        if (GetPrivateProfileIntW(section, L"capture_mouse", 0, ini) != 0)
-            profile.capture_mask |= CAPTURE_MASK_MOUSE;
-        if (GetPrivateProfileIntW(section, L"capture_windows", 0, ini) != 0)
-            profile.capture_mask |= CAPTURE_MASK_WINDOWS;
-        if (GetPrivateProfileIntW(section, L"capture_system", 0, ini) != 0)
-            profile.capture_mask |= CAPTURE_MASK_SYSTEM;
         profiles[profile_count] = profile;
         StringCchCopyW(views[profile_count].status, ARRAYSIZE(views[profile_count].status), L"Connecting...");
         ++profile_count;
@@ -487,7 +435,7 @@ void providers_start(HWND window, const WCHAR *ini)
     }
     stream_stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
     for (UINT i = 0; stream_stop_event && i < profile_count; ++i) {
-        if (profiles[i].stream || profiles[i].capture_stream) {
+        if (profiles[i].stream) {
             streams[i].index = i;
             streams[i].thread = CreateThread(NULL, 0, run_stream_worker, &streams[i], 0, NULL);
         }
