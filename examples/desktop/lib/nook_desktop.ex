@@ -2,6 +2,7 @@ defmodule NookDesktop do
   use Application
   @behaviour Nook.Provider
   require Logger
+  alias NookDesktop.CaptureStore
 
   @impl Application
   def start(_type, _args) do
@@ -13,10 +14,17 @@ defmodule NookDesktop do
       [
         %{
           id: __MODULE__,
-          start: {Agent, :start_link, [fn -> %{count: 0, desktop: nil, capture_count: 0, last_ev: nil} end, [name: __MODULE__]]}
+          start:
+            {Agent, :start_link,
+             [
+               fn -> %{count: 0, desktop: nil, capture_count: 0, last_ev: nil} end,
+               [name: __MODULE__]
+             ]}
         },
+        {Phoenix.PubSub, name: NookDesktop.PubSub},
+        CaptureStore,
         {Nook.Provider, handler: __MODULE__, token: token, port: port, instance: instance},
-        {Nook.CapturePipe, handler: __MODULE__}
+        {Nook.CapturePipe, handler: __MODULE__, name: NookDesktop.CapturePipe}
       ],
       strategy: :one_for_one
     )
@@ -63,6 +71,7 @@ defmodule NookDesktop do
       %{s | capture_count: s.capture_count + length(events), last_ev: last_type}
     end)
 
+    CaptureStore.ingest(events)
     :ok
   end
 

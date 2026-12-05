@@ -5,17 +5,16 @@ defmodule Nook.CapturePipe do
   decoded `capture_batch` maps to `handler.handle_capture/1`.
   """
   use GenServer
-  require Logger
-
   @default_pipe ~c"\\\\.\\pipe\\menu-nook-capture"
 
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
+  def connected?(server), do: GenServer.call(server, :connected?)
 
   @impl true
   def init(opts) do
     handler = Keyword.fetch!(opts, :handler)
     pipe = Keyword.get(opts, :pipe, @default_pipe)
-    state = %{handler: handler, pipe: pipe, reader: nil}
+    state = %{handler: handler, pipe: pipe, reader: nil, connected?: false}
     {:ok, state, {:continue, :connect}}
   end
 
@@ -25,9 +24,16 @@ defmodule Nook.CapturePipe do
   end
 
   @impl true
-  def handle_info({:reader_exit, _reason}, state) do
+  def handle_call(:connected?, _from, state), do: {:reply, state.connected?, state}
+
+  @impl true
+  def handle_info({:pipe_connected, pid}, %{reader: {pid, _ref}} = state) do
+    {:noreply, %{state | connected?: true}}
+  end
+
+  def handle_info({:DOWN, ref, :process, pid, _reason}, %{reader: {pid, ref}} = state) do
     Process.send_after(self(), :reconnect, 1_500)
-    {:noreply, %{state | reader: nil}}
+    {:noreply, %{state | reader: nil, connected?: false}}
   end
 
   def handle_info(:reconnect, %{reader: nil} = state) do
@@ -39,25 +45,24 @@ defmodule Nook.CapturePipe do
   defp spawn_reader(%{handler: handler, pipe: pipe} = state) do
     parent = self()
 
-    pid =
-      spawn(fn ->
-        reason =
-          case :file.open(pipe, [:read, :raw, :binary]) do
-            {:ok, fd} ->
-              try do
-                read_loop(fd, "", handler)
-              after
-                :file.close(fd)
-              end
+    reader =
+      spawn_monitor(fn ->
+        case :file.open(pipe, [:read, :raw, :binary]) do
+          {:ok, fd} ->
+            send(parent, {:pipe_connected, self()})
 
-            {:error, err} ->
-              err
-          end
+            try do
+              read_loop(fd, "", handler)
+            after
+              :file.close(fd)
+            end
 
-        send(parent, {:reader_exit, reason})
+          {:error, _reason} ->
+            :ok
+        end
       end)
 
-    %{state | reader: pid}
+    %{state | reader: reader}
   end
 
   defp read_loop(fd, acc, handler) do
