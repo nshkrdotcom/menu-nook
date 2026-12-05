@@ -99,10 +99,16 @@ function Add-ControlButton([string]$Text, [string]$Command, [int]$X, [int]$Y, [i
 $trayStatus = Add-ControlLabel 'Menu Nook tray' 20 18
 $trayStart = Add-ControlButton 'Start tray' 'StartTray' 20 47
 $trayStop = Add-ControlButton 'Stop tray' 'StopTray' 169 47
-$dashboardStatus = Add-ControlLabel 'Dashboard provider' 20 99
+$dashboardPrefix = 'Dashboard: '
+$dashboardStatus = [Windows.Forms.LinkLabel]::new()
+$dashboardStatus.AutoSize = $true
+$dashboardStatus.Location = [Drawing.Point]::new(20, 99)
+$dashboardStatus.TabStop = $false
+$form.Controls.Add($dashboardStatus)
 $dashboardStart = Add-ControlButton 'Start dashboard' 'StartDashboard' 20 128
 $dashboardStop = Add-ControlButton 'Stop dashboard' 'StopDashboard' 169 128
 $dashboardOpen = Add-ControlButton 'Open dashboard' 'OpenDashboard' 318 128 155
+$dashboardStatus.Add_LinkClicked({ $dashboardOpen.PerformClick() })
 $startBoth = Add-ControlButton 'Start both' 'StartBoth' 20 187
 [void](Add-ControlButton 'Refresh' 'Status' 363 187 110)
 
@@ -111,6 +117,8 @@ function Update-ControlWindow {
     $trayStatus.Text = if ($trayRunning) { 'Menu Nook tray: running' } else { 'Menu Nook tray: stopped' }
     $trayStart.Enabled = !$trayRunning
     $trayStop.Enabled = $trayRunning
+    $dashboardStatus.Links.Clear()
+    $dashboardStatus.TabStop = $false
 
     try {
         $enrollment = Get-NookDemoEnrollment $nook
@@ -123,12 +131,16 @@ function Update-ControlWindow {
                 $managed = Test-NookPackagedDemo $nook (Get-Process -Id $owners[0] -ErrorAction SilentlyContinue)
             }
         }
-        $dashboardStatus.Text = if ($url) { "Dashboard: $url" }
+        $dashboardStatus.Text = if ($url) { "$dashboardPrefix$url" }
         elseif ($view) { 'Dashboard: provider running, page unavailable' }
         elseif ($enrollment) { 'Dashboard: stopped or unreachable' }
         else { 'Dashboard: Desktop Lab is not installed' }
         $dashboardStart.Enabled = [bool]$enrollment -and !$view
         if ($view -and !$managed) { $dashboardStatus.Text += ' (started elsewhere)' }
+        if ($url) {
+            [void]$dashboardStatus.Links.Add($dashboardPrefix.Length, $url.Length)
+            $dashboardStatus.TabStop = $true
+        }
         $dashboardStop.Enabled = $managed
         $dashboardOpen.Enabled = [bool]$enrollment -and (!$view -or [bool]$url)
         $startBoth.Enabled = [bool]$enrollment -and (!$trayRunning -or !$view)

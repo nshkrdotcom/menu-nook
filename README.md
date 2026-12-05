@@ -123,7 +123,7 @@ Open **Menu Nook Control** from Windows Start after installing Desktop Lab with 
 
 - **Start both** starts the tray and dashboard provider for live capture.
 - **Start tray** and **Stop tray** control the capture source. The dashboard stays available when the tray stops.
-- **Start dashboard** and **Stop dashboard** control the packaged provider. **Open dashboard** starts the provider if needed and launches the page in your browser.
+- **Start dashboard** and **Stop dashboard** control the packaged provider. Click the displayed dashboard URL or use **Open dashboard**, which starts the provider if needed.
 
 Closing the control window leaves both processes in their current state. After signing in again, use **Start both**. The installer recreates both Start Menu shortcuts from the repo. Keep the packaged release in `out/desktop-provider` and rerun the installer if you move the checkout.
 
