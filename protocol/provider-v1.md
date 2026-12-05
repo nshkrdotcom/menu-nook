@@ -25,6 +25,10 @@ whose enrollment explicitly enables desktop context. Use `desktop.snapshot` for
 the optional Ctrl+Alt+N binding. The UI caches the last complete response in
 memory and retains a stable menu mapping until the menu closes.
 
+A provider may include an integer `dashboard_port` from 1 to 65535. Nook
+uses it to offer **Open LiveView Dashboard...** in that provider's submenu.
+The menu opens `http://127.0.0.1:<dashboard_port>/` in the default browser.
+
 ## POST /nook/v1/actions
 
 ```json

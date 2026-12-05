@@ -1,11 +1,16 @@
 #include "providers.h"
 #include "../vendor/yyjson/yyjson.h"
 #include <winhttp.h>
+#include <shellapi.h>
 #include <strsafe.h>
 #include <stdlib.h>
 #include <string.h>
 
 enum { MAX_PROVIDERS = 8, MAX_ACTIONS = 12, MAX_BODY = 16384 };
+enum {
+    PROVIDER_CONSOLE = PROVIDER_COMMAND + MAX_PROVIDERS * MAX_ACTIONS,
+    PROVIDER_DASHBOARD = PROVIDER_CONSOLE + MAX_PROVIDERS
+};
 
 typedef struct {
     char id[64];
@@ -28,6 +33,7 @@ typedef struct {
     char boot[64];
     WCHAR status[128];
     WCHAR runtime[128];
+    INTERNET_PORT dashboard_port;
     Action actions[MAX_ACTIONS];
     UINT count;
 } View;
@@ -138,6 +144,9 @@ static BOOL parse_view(const Profile *profile, const char *body, size_t length, 
 
     if (ok) {
         text_field(out->runtime, ARRAYSIZE(out->runtime), field(root, "runtime"));
+        uint64_t dashboard_port = yyjson_get_uint(yyjson_obj_get(root, "dashboard_port"));
+        if (dashboard_port > 0 && dashboard_port <= 65535)
+            out->dashboard_port = (INTERNET_PORT)dashboard_port;
         strcpy_s(out->boot, sizeof(out->boot), boot);
         size_t i, max;
         yyjson_val *item;
@@ -545,8 +554,10 @@ void providers_add_menu(HMENU menu)
             AppendMenuW(group, MF_STRING, PROVIDER_COMMAND + i * MAX_ACTIONS + j, view->actions[j].label);
         if (profiles[i].console_cmd[0]) {
             AppendMenuW(group, MF_SEPARATOR, 0, NULL);
-            AppendMenuW(group, MF_STRING, PROVIDER_COMMAND + MAX_PROVIDERS * MAX_ACTIONS + i, L"Open Console...");
+            AppendMenuW(group, MF_STRING, PROVIDER_CONSOLE + i, L"Open Console...");
         }
+        if (is_live && view->dashboard_port)
+            AppendMenuW(group, MF_STRING, PROVIDER_DASHBOARD + i, L"Open LiveView Dashboard...");
         WCHAR label[140];
         if (is_live)
             StringCchPrintfW(label, ARRAYSIZE(label), L"\x25CF %s (:%u)", profiles[i].name, (unsigned)profiles[i].port);
@@ -596,9 +607,8 @@ BOOL providers_command(HWND window, UINT command)
         strcpy_s(job.boot, sizeof(job.boot), view->boot);
         strcpy_s(job.action, sizeof(job.action), view->actions[item].id);
         job.desktop = view->actions[item].desktop;
-    } else if (command >= PROVIDER_COMMAND + MAX_PROVIDERS * MAX_ACTIONS &&
-               command < PROVIDER_COMMAND + MAX_PROVIDERS * MAX_ACTIONS + profile_count) {
-        UINT idx = command - (PROVIDER_COMMAND + MAX_PROVIDERS * MAX_ACTIONS);
+    } else if (command >= PROVIDER_CONSOLE && command < PROVIDER_CONSOLE + profile_count) {
+        UINT idx = command - PROVIDER_CONSOLE;
         if (profiles[idx].console_cmd[0]) {
             WCHAR cmdline[512];
             StringCchCopyW(cmdline, ARRAYSIZE(cmdline), profiles[idx].console_cmd);
@@ -608,6 +618,15 @@ BOOL providers_command(HWND window, UINT command)
                 CloseHandle(pi.hThread);
                 CloseHandle(pi.hProcess);
             }
+        }
+        return TRUE;
+    } else if (command >= PROVIDER_DASHBOARD && command < PROVIDER_DASHBOARD + profile_count) {
+        const View *view = &menu_views[command - PROVIDER_DASHBOARD];
+        if (view->boot[0] && view->dashboard_port) {
+            WCHAR url[32];
+            StringCchPrintfW(url, ARRAYSIZE(url), L"http://127.0.0.1:%u/", (unsigned)view->dashboard_port);
+            if ((INT_PTR)ShellExecuteW(window, L"open", url, NULL, NULL, SW_SHOWNORMAL) <= 32)
+                PostMessageW(window, PROVIDER_RESULT, FALSE, 0);
         }
         return TRUE;
     } else {

@@ -11,7 +11,7 @@
 
 A lightweight, native x64 Windows system tray client for independent local applications — with built-in folder watching, local in-memory desktop capture, and a language-neutral HTTP provider protocol (shipping with an Elixir/OTP SDK).
 
-- **Tiny native footprint**: Pure C17 / Win32 (`~250 KB` `.exe`, `~2.8 MB` private RAM, zero Electron/Qt/WebView2).
+- **Tiny native footprint**: Pure C17 / Win32 (`~250 KB` `.exe`, zero Electron/Qt/WebView2).
 - **100% decoupled**: Menu Nook never spawns, supervises, or kills your background apps. Close or restart Nook and your providers keep running untouched.
 - **Zero-cruft extensibility**: Providers expose views, runtime health, and named actions over `127.0.0.1` HTTP/JSON — update or restart a provider without rebuilding Nook.
 
@@ -50,10 +50,10 @@ Hover over the tray icon to see the live count of folder notifications received 
 
 ## Local In-Memory Capture
 
-Menu Nook includes an event-driven desktop capture module (`src/capture.c`) backed by a fixed-size in-memory ring buffer (`4,096` events + `128` deduplicated app/window/monitor contexts, zero hot-path heap allocations):
+Menu Nook includes an event-driven desktop capture module (`src/capture.c`) backed by a fixed-size in-memory ring of 4,096 events and their app/window contexts, with zero hot-path heap allocations.
 
 - **Raw Input (`RIDEV_INPUTSINK`)**: System-wide keyboard and mouse events (buttons, wheel, and 50 ms coalesced movement).
-- **Window & App Context (`SetWinEventHook`)**: Active foreground app switches, exe path, window titles, and geometry/monitor bounds.
+- **Window & App Context (`SetWinEventHook`)**: Active foreground app switches, exe path, window titles, and window geometry.
 - **System Events**: Session lock/unlock (`WM_WTSSESSION_CHANGE`), power suspend/resume, and display changes.
 
 Right-click the tray → **Capture (Local RAM)** → **Inspect Memory Buffer...** to open the live debug inspector, pause/resume capture, or clear the buffer. Nothing leaves local RAM.
@@ -111,6 +111,7 @@ Set-Location ../..
 `-Demo` enrolls and starts the independent `desktop-example` release (detached, loopback-only, Erlang distribution disabled, no Windows Firewall rules). Right-click **Menu Nook** → **Desktop Lab (Elixir)** to:
 - View live BEAM PID, uptime, process count, and memory usage.
 - Run **Increment Elixir counter** or **Send desktop snapshot** (or press `Ctrl+Alt+N`).
+- Click **Open LiveView Dashboard...** to see capture events, UTC timestamps, window titles, and gaps in delivery. The default address is `http://127.0.0.1:47291/`. Set `NOOK_LIVEVIEW_PORT` when starting the provider to change the port.
 - Click **Open Console...** to launch a live PowerShell + IEx session.
 - Exit and relaunch Nook — the BEAM stays running and keeps its state.
 

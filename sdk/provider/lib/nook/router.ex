@@ -25,14 +25,14 @@ defmodule Nook.Provider.Router do
   end
 
   defp dispatch(%{method: "GET", path_info: ["nook", "v1", "views"]} = conn, config) do
-    %{status: status, actions: actions} = config.handler.snapshot()
+    %{status: status, actions: actions} = snapshot = config.handler.snapshot()
 
     capabilities =
       if function_exported?(config.handler, :handle_capture, 1),
         do: ["stream", "capture_sink"],
         else: ["stream"]
 
-    reply(conn, 200, %{
+    view = %{
       version: 1,
       instance: config.instance,
       boot: config.boot,
@@ -40,7 +40,15 @@ defmodule Nook.Provider.Router do
       runtime: runtime_summary(config.handler),
       capabilities: capabilities,
       actions: actions
-    })
+    }
+
+    view =
+      case snapshot do
+        %{dashboard_port: port} when port in 1..65_535 -> Map.put(view, :dashboard_port, port)
+        _ -> view
+      end
+
+    reply(conn, 200, view)
   end
 
   defp dispatch(%{method: "GET", path_info: ["nook", "v1", "stream"]} = conn, config) do

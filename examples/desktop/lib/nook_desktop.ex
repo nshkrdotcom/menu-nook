@@ -46,6 +46,8 @@ defmodule NookDesktop do
 
   @impl Nook.Provider
   def snapshot do
+    dashboard_port = dashboard_port()
+
     Agent.get(__MODULE__, fn %{count: count, desktop: desktop, capture_count: cap, last_ev: last} ->
       cap_part = if cap > 0, do: " | Cap: #{cap} (#{last})", else: ""
 
@@ -66,7 +68,8 @@ defmodule NookDesktop do
         end
 
       %{
-        status: "#{dashboard_status()} | #{status}",
+        status: "#{dashboard_status(dashboard_port)} | #{status}",
+        dashboard_port: dashboard_port,
         actions: [
           %{id: "counter.increment", label: "Increment Elixir counter"},
           %{id: "desktop.snapshot", label: "Send desktop snapshot", context: "desktop"},
@@ -76,13 +79,14 @@ defmodule NookDesktop do
     end)
   end
 
-  defp dashboard_status do
+  defp dashboard_port do
     if Process.whereis(NookDesktop.DashboardEndpoint) do
-      "LiveView: #{NookDesktop.DashboardEndpoint.url()}/"
-    else
-      "LiveView unavailable"
+      NookDesktop.DashboardEndpoint.config(:url)[:port]
     end
   end
+
+  defp dashboard_status(nil), do: "LiveView unavailable"
+  defp dashboard_status(port), do: "LiveView: http://127.0.0.1:#{port}/"
 
   @impl Nook.Provider
   def handle_capture(%{"events" => events} = batch) when is_list(events) do

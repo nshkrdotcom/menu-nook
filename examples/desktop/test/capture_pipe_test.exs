@@ -10,6 +10,7 @@ defmodule NookDesktop.CapturePipeTest do
     tmp_dir: dir
   } do
     path = Path.join(dir, "framed.ndjson")
+    on_exit(fn -> File.rm(path) end)
 
     frame = fn rest ->
       bytes = rest |> byte_size() |> Integer.to_string() |> String.pad_leading(5, "0")
@@ -31,6 +32,7 @@ defmodule NookDesktop.CapturePipeTest do
   @tag :tmp_dir
   test "still reads the legacy unframed stream", %{tmp_dir: dir} do
     path = Path.join(dir, "legacy.ndjson")
+    on_exit(fn -> File.rm(path) end)
     File.write!(path, ~s({"type":"capture_batch","events":[{"seq":7}]}\n))
     Process.register(self(), Handler)
     start_supervised!({Nook.CapturePipe, handler: Handler, pipe: String.to_charlist(path)})
