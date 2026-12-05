@@ -1,0 +1,206 @@
+if (-not ('NookLifecycle' -as [type])) {
+    Add-Type @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class NookLifecycle {
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    public static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")]
+    public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+    public static extern uint GetPrivateProfileString(string section, string key, string fallback,
+        StringBuilder value, uint size, string path);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+    public static extern bool WritePrivateProfileString(string section, string key, string value, string path);
+}
+'@
+}
+
+function New-NookContext([string]$RepositoryRoot) {
+    $root = [IO.Path]::GetFullPath($RepositoryRoot)
+    $install = Join-Path $env:LOCALAPPDATA 'Programs\Menu Nook'
+    [pscustomobject]@{
+        Root = $root
+        Install = $install
+        Tray = Join-Path $install 'menu-nook.exe'
+        Ini = Join-Path $install 'tray.ini'
+        Release = Join-Path $root 'out\desktop-provider'
+    }
+}
+
+function Get-NookSetting($Nook, [string]$Section, [string]$Key) {
+    $value = [Text.StringBuilder]::new(256)
+    [void][NookLifecycle]::GetPrivateProfileString($Section, $Key, '', $value, $value.Capacity, $Nook.Ini)
+    $value.ToString()
+}
+
+function Get-NookDemoSection($Nook) {
+    1..8 | ForEach-Object { "provider$_" } | Where-Object {
+        (Get-NookSetting $Nook $_ 'instance') -eq 'desktop-example'
+    } | Select-Object -First 1
+}
+
+function Get-NookDemoEnrollment($Nook) {
+    $section = Get-NookDemoSection $Nook
+    if (!$section) { return }
+    $port = 0
+    $portText = Get-NookSetting $Nook $section 'port'
+    $token = Get-NookSetting $Nook $section 'token'
+    if (![int]::TryParse($portText, [ref]$port) -or $port -notin 1..65535 -or
+        $token -notmatch '^[A-Za-z0-9_.-]{32,63}$') {
+        throw 'The Desktop Lab enrollment has an invalid port or credential. Reinstall with -Demo.'
+    }
+    [pscustomobject]@{ Port = $port; Token = $token }
+}
+
+function Get-NookDemoView($Enrollment) {
+    if (!$Enrollment) { return }
+    try {
+        $request = @{
+            Uri = "http://127.0.0.1:$($Enrollment.Port)/nook/v1/views"
+            Headers = @{ Authorization = "Bearer $($Enrollment.Token)" }
+            TimeoutSec = 1
+            MaximumRedirection = 0
+        }
+        $view = Invoke-RestMethod @request
+        if ($view.version -eq 1 -and $view.instance -eq 'desktop-example') { $view }
+    } catch {
+        return
+    }
+}
+
+function Get-NookDashboardUrl($View) {
+    $port = 0
+    if ($View -and [int]::TryParse([string]$View.dashboard_port, [ref]$port) -and $port -in 1..65535) {
+        "http://127.0.0.1:$port/"
+    }
+}
+
+function Get-NookDemoListener($Enrollment) {
+    @(Get-NetTCPConnection -State Listen -LocalPort $Enrollment.Port -ErrorAction SilentlyContinue |
+        Select-Object -ExpandProperty OwningProcess -Unique)
+}
+
+function Test-NookPackagedDemo($Nook, $Process) {
+    if (!$Process -or $Process.ProcessName -ne 'erl' -or !$Process.Path) { return $false }
+    $runtime = Split-Path (Split-Path $Process.Path)
+    (Split-Path $runtime) -eq $Nook.Release -and
+        (Split-Path $runtime -Leaf) -like 'erts-*' -and
+        $Process.Path -eq (Join-Path $runtime 'bin\erl.exe')
+}
+
+function Get-NookTrayWindow {
+    [NookLifecycle]::FindWindow('MenuNookWindow', 'Menu Nook')
+}
+
+function Get-NookTrayProcess([IntPtr]$Window) {
+    if ($Window -eq [IntPtr]::Zero) { return }
+    $owner = [uint32]0
+    [void][NookLifecycle]::GetWindowThreadProcessId($Window, [ref]$owner)
+    if ($owner) { Get-Process -Id $owner -ErrorAction SilentlyContinue }
+}
+
+function Start-NookTray($Nook) {
+    if (Get-NookTrayProcess (Get-NookTrayWindow)) { return }
+    if (!(Test-Path -LiteralPath $Nook.Tray -PathType Leaf)) { throw 'Install Menu Nook first.' }
+    $launch = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+        CommandLine = ('"{0}"' -f $Nook.Tray)
+        CurrentDirectory = $Nook.Install
+    }
+    if ($launch.ReturnValue -ne 0) { throw "Could not start Menu Nook (Windows error $($launch.ReturnValue))." }
+    for ($i = 0; $i -lt 30; $i++) {
+        if (Get-NookTrayProcess (Get-NookTrayWindow)) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw 'Menu Nook did not open its tray window.'
+}
+
+function Stop-NookTray($Nook) {
+    $window = Get-NookTrayWindow
+    $process = Get-NookTrayProcess $window
+    if (!$process) { return }
+    if ($process.Path -ne $Nook.Tray) { throw 'The active tray belongs to a different Menu Nook installation.' }
+    if (![NookLifecycle]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) -or
+        !$process.WaitForExit(6000)) { throw 'Could not close the installed Menu Nook tray.' }
+}
+
+function Invoke-NookDemoLifecycle([scriptblock]$Operation) {
+    $mutex = [Threading.Mutex]::new($false, 'Local\MenuNookDesktopLabLifecycle')
+    try {
+        try { $acquired = $mutex.WaitOne(10000) }
+        catch [Threading.AbandonedMutexException] { $acquired = $true }
+        if (!$acquired) { throw 'Desktop Lab is busy starting or stopping. Try again in a moment.' }
+        try { & $Operation }
+        finally { $mutex.ReleaseMutex() }
+    } finally {
+        $mutex.Dispose()
+    }
+}
+
+function Start-NookDemo($Nook, $Enrollment) {
+    if (!$Enrollment) { throw 'Desktop Lab is not enrolled. Install the desktop example with -Demo first.' }
+    Invoke-NookDemoLifecycle {
+        $view = Get-NookDemoView $Enrollment
+        if ($view) { return $view }
+        if (Get-NookDemoListener $Enrollment) {
+            throw "Provider port $($Enrollment.Port) is occupied. Close the application using that port first."
+        }
+
+        $release = Join-Path $Nook.Release 'bin\nook_desktop.bat'
+        if (!(Test-Path -LiteralPath $release -PathType Leaf)) { throw 'Build the Desktop Lab release in out\desktop-provider first.' }
+        $output = Join-Path $Nook.Root 'out\desktop-provider.log'
+        $errors = Join-Path $Nook.Root 'out\desktop-provider-errors.log'
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = $env:ComSpec
+        $start.Arguments = '/d /s /v:off /c ""%MENU_NOOK_RELEASE%" start 1>"%MENU_NOOK_OUTPUT%" 2>"%MENU_NOOK_ERRORS%""'
+        $start.WorkingDirectory = $Nook.Root
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.EnvironmentVariables['MENU_NOOK_RELEASE'] = $release
+        $start.EnvironmentVariables['MENU_NOOK_OUTPUT'] = $output
+        $start.EnvironmentVariables['MENU_NOOK_ERRORS'] = $errors
+        $start.EnvironmentVariables['RELEASE_DISTRIBUTION'] = 'none'
+        $start.EnvironmentVariables['NOOK_EXAMPLE_TOKEN'] = $Enrollment.Token
+        $start.EnvironmentVariables['NOOK_EXAMPLE_PORT'] = [string]$Enrollment.Port
+        $start.EnvironmentVariables['NOOK_EXAMPLE_INSTANCE'] = 'desktop-example'
+        $start.EnvironmentVariables['ERL_AFLAGS'] = '+S 2:2 +SDcpu 1 +SDio 1'
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            for ($i = 0; $i -lt 25; $i++) {
+                $view = Get-NookDemoView $Enrollment
+                if ($view) { return $view }
+                if ($process.HasExited) { break }
+                Start-Sleep -Milliseconds 200
+            }
+            if (!$process.HasExited) {
+                # Roll back only the command process and descendants from this failed launch.
+                $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+                & $taskkill /PID $process.Id /T /F 2>$null | Out-Null
+            }
+        } finally {
+            $process.Dispose()
+        }
+        throw "Desktop Lab did not start. Check $errors."
+    }
+}
+
+function Stop-NookDemo($Nook, $Enrollment) {
+    if (!$Enrollment) { return }
+    Invoke-NookDemoLifecycle {
+        $owners = @(Get-NookDemoListener $Enrollment)
+        if (!$owners) { return }
+        if ($owners.Count -ne 1 -or !(Get-NookDemoView $Enrollment)) {
+            throw 'The provider port is occupied by an unrecognized process. It was left running.'
+        }
+        $process = Get-Process -Id $owners[0] -ErrorAction SilentlyContinue
+        if (!$process) { return }
+        if (!(Test-NookPackagedDemo $Nook $process)) {
+            throw 'The running provider is not this packaged Desktop Lab. Close it from the console that launched it.'
+        }
+        Stop-Process -InputObject $process
+        if (!$process.WaitForExit(5000)) { throw 'The packaged Desktop Lab did not stop.' }
+    }
+}

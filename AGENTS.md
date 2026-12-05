@@ -1,0 +1,7 @@
+# Menu Nook
+
+- Build the native tray with `./build.ps1`. Build Desktop Lab from `examples/desktop` with `MIX_ENV=prod` and `mix release --overwrite --path ../../out/desktop-provider`. Use the portable toolchain in `out/dev-runtime` when available.
+- Run `./scripts/install.ps1 -Demo -Start` to enroll Desktop Lab and install the **Menu Nook** and **Menu Nook Control** Start Menu shortcuts. Keep the checkout and packaged release in place, or rerun the installer after moving them.
+- **Menu Nook** starts the native tray. **Menu Nook Control** starts or stops the tray and packaged dashboard provider independently, or starts both together. Closing the control window leaves both processes in their current state.
+- Keep the native tray and Phoenix provider decoupled. Live capture needs the tray running. The provider API defaults to IPv4 loopback port 43127 and LiveView to 47291. Keep capture data in memory.
+- Keep shortcut creation in `scripts/install.ps1` and share startup behavior through `scripts/nook-lifecycle.ps1`. Verify the shortcuts and lifecycle actions when changing installation or process management. Update the README when the user-facing workflow changes.

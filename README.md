@@ -33,6 +33,8 @@ No BEAM or Elixir installation is required to build or run Menu Nook.
 .\scripts\install.ps1 -Start
 ```
 
+After installation, search **Menu Nook** in Windows Start to reopen the tray icon after choosing **Exit**. You can pin the shortcut for quicker access.
+
 Or run directly from `out\`:
 
 ```powershell
@@ -114,6 +116,16 @@ Set-Location ../..
 - Click **Open LiveView Dashboard...** to see capture events, UTC timestamps, window titles, and gaps in delivery. The default address is `http://127.0.0.1:47291/`. Set `NOOK_LIVEVIEW_PORT` when starting the provider to change the port.
 - Click **Open Console...** to launch a live PowerShell + IEx session.
 - Exit and relaunch Nook — the BEAM stays running and keeps its state.
+
+### Start and stop Menu Nook without a terminal
+
+Open **Menu Nook Control** from Windows Start after installing Desktop Lab with `-Demo`.
+
+- **Start both** starts the tray and dashboard provider for live capture.
+- **Start tray** and **Stop tray** control the capture source. The dashboard stays available when the tray stops.
+- **Start dashboard** and **Stop dashboard** control the packaged provider. **Open dashboard** starts the provider if needed and launches the page in your browser.
+
+Closing the control window leaves both processes in their current state. After signing in again, use **Start both**. The installer recreates both Start Menu shortcuts from the repo. Keep the packaged release in `out/desktop-provider` and rerun the installer if you move the checkout.
 
 ### Live IEx Development Loop
 
