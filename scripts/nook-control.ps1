@@ -49,6 +49,8 @@ if ($Action -ne 'Window') {
     return
 }
 
+# Opt this UI thread into per-monitor DPI awareness before creating any windows.
+$previousDpiContext = [NookLifecycle]::SetThreadDpiAwarenessContext([IntPtr](-4))
 Add-Type -AssemblyName System.Windows.Forms
 [Windows.Forms.Application]::EnableVisualStyles()
 
@@ -56,29 +58,65 @@ $form = [Windows.Forms.Form]::new()
 $form.Text = 'Menu Nook Control'
 $form.Font = [Drawing.Font]::new('Segoe UI', 10)
 $form.AutoScaleMode = 'Font'
-$form.ClientSize = [Drawing.Size]::new(494, 242)
+$form.AutoSize = $true
+$form.AutoSizeMode = 'GrowAndShrink'
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false
-if (Test-Path -LiteralPath $nook.Tray) {
-    $form.Icon = [Drawing.Icon]::ExtractAssociatedIcon($nook.Tray)
+$layout = [Windows.Forms.TableLayoutPanel]::new()
+$layout.AutoSize = $true
+$layout.AutoSizeMode = 'GrowAndShrink'
+$layout.Dock = 'Fill'
+$layout.Padding = [Windows.Forms.Padding]::new(14, 12, 14, 12)
+$layout.ColumnCount = 3
+$layout.RowCount = 5
+foreach ($column in 1..3) {
+    [void]$layout.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('AutoSize'))
+}
+foreach ($row in 1..5) {
+    [void]$layout.RowStyles.Add([Windows.Forms.RowStyle]::new('AutoSize'))
+}
+$form.Controls.Add($layout)
+$iconPath = Join-Path $nook.Install 'menu-nook.ico'
+$controlIcons = @([IntPtr]::Zero, [IntPtr]::Zero)
+
+function Update-ControlIcon {
+    if (!(Test-Path -LiteralPath $iconPath -PathType Leaf)) { return }
+    $window = $form.Handle
+    $dpi = [NookLifecycle]::GetDpiForWindow($window)
+
+    # Set the small title-bar icon and large taskbar icon independently.
+    $metrics = @(49, 11) # SM_CXSMICON, SM_CXICON
+    foreach ($kind in 0, 1) {
+        $size = [NookLifecycle]::GetSystemMetricsForDpi($metrics[$kind], $dpi)
+        $icon = [NookLifecycle]::LoadImage([IntPtr]::Zero, $iconPath, 1, $size, $size, 16) # IMAGE_ICON, LR_LOADFROMFILE
+        if ($icon -eq [IntPtr]::Zero) { continue }
+        [void][NookLifecycle]::SendMessageW($window, 0x80, [IntPtr]$kind, $icon) # WM_SETICON
+        if ($controlIcons[$kind] -ne [IntPtr]::Zero) { [void][NookLifecycle]::DestroyIcon($controlIcons[$kind]) }
+        $controlIcons[$kind] = $icon
+    }
 }
 
-function Add-ControlLabel([string]$Text, [int]$X, [int]$Y) {
+function Add-ControlLabel([string]$Text, [int]$Row) {
     $label = [Windows.Forms.Label]::new()
     $label.Text = $Text
     $label.AutoSize = $true
-    $label.Location = [Drawing.Point]::new($X, $Y)
-    $form.Controls.Add($label)
+    $label.Margin = [Windows.Forms.Padding]::new(0, 0, 0, 6)
+    $layout.Controls.Add($label, 0, $Row)
+    $layout.SetColumnSpan($label, 3)
     $label
 }
 
-function Add-ControlButton([string]$Text, [string]$Command, [int]$X, [int]$Y, [int]$Width = 140) {
+function Add-ControlButton([string]$Text, [string]$Command, [int]$Column, [int]$Row, [int]$TopMargin = 0) {
     $button = [Windows.Forms.Button]::new()
     $button.Text = $Text
     $button.Tag = $Command
-    $button.Location = [Drawing.Point]::new($X, $Y)
-    $button.Size = [Drawing.Size]::new($Width, 34)
+    $button.AutoSize = $true
+    $button.AutoSizeMode = 'GrowAndShrink'
+    $button.Padding = [Windows.Forms.Padding]::new(9, 3, 9, 3)
+    $rightMargin = if ($Column -eq 2) { 0 } else { 7 }
+    $button.Margin = [Windows.Forms.Padding]::new(0, $TopMargin, $rightMargin, 0)
+    $button.Anchor = 'Left, Right'
     $button.Add_Click({
         param($sender, $eventArgs)
         $form.UseWaitCursor = $true
@@ -92,25 +130,26 @@ function Add-ControlButton([string]$Text, [string]$Command, [int]$X, [int]$Y, [i
             $form.UseWaitCursor = $false
         }
     })
-    $form.Controls.Add($button)
+    $layout.Controls.Add($button, $Column, $Row)
     $button
 }
 
-$trayStatus = Add-ControlLabel 'Menu Nook tray' 20 18
-$trayStart = Add-ControlButton 'Start tray' 'StartTray' 20 47
-$trayStop = Add-ControlButton 'Stop tray' 'StopTray' 169 47
+$trayStatus = Add-ControlLabel 'Menu Nook tray' 0
+$trayStart = Add-ControlButton 'Start tray' 'StartTray' 0 1
+$trayStop = Add-ControlButton 'Stop tray' 'StopTray' 1 1
 $dashboardPrefix = 'Dashboard: '
 $dashboardStatus = [Windows.Forms.LinkLabel]::new()
 $dashboardStatus.AutoSize = $true
-$dashboardStatus.Location = [Drawing.Point]::new(20, 99)
+$dashboardStatus.Margin = [Windows.Forms.Padding]::new(0, 12, 0, 6)
 $dashboardStatus.TabStop = $false
-$form.Controls.Add($dashboardStatus)
-$dashboardStart = Add-ControlButton 'Start dashboard' 'StartDashboard' 20 128
-$dashboardStop = Add-ControlButton 'Stop dashboard' 'StopDashboard' 169 128
-$dashboardOpen = Add-ControlButton 'Open dashboard' 'OpenDashboard' 318 128 155
+$layout.Controls.Add($dashboardStatus, 0, 2)
+$layout.SetColumnSpan($dashboardStatus, 3)
+$dashboardStart = Add-ControlButton 'Start dashboard' 'StartDashboard' 0 3
+$dashboardStop = Add-ControlButton 'Stop dashboard' 'StopDashboard' 1 3
+$dashboardOpen = Add-ControlButton 'Open dashboard' 'OpenDashboard' 2 3
 $dashboardStatus.Add_LinkClicked({ $dashboardOpen.PerformClick() })
-$startBoth = Add-ControlButton 'Start both' 'StartBoth' 20 187
-[void](Add-ControlButton 'Refresh' 'Status' 363 187 110)
+$startBoth = Add-ControlButton 'Start both' 'StartBoth' 0 4 12
+[void](Add-ControlButton 'Refresh' 'Status' 2 4 12)
 
 function Update-ControlWindow {
     $trayRunning = [bool](Get-NookTrayProcess (Get-NookTrayWindow))
@@ -150,10 +189,17 @@ function Update-ControlWindow {
     }
 }
 
-$form.Add_Shown({ Update-ControlWindow })
+$form.Add_Shown({ Update-ControlIcon; Update-ControlWindow })
+$form.Add_DpiChanged({ Update-ControlIcon })
 $form.Add_Activated({ Update-ControlWindow })
 try {
     [void]$form.ShowDialog()
 } finally {
     $form.Dispose()
+    foreach ($icon in $controlIcons) {
+        if ($icon -ne [IntPtr]::Zero) { [void][NookLifecycle]::DestroyIcon($icon) }
+    }
+    if ($previousDpiContext -ne [IntPtr]::Zero) {
+        [void][NookLifecycle]::SetThreadDpiAwarenessContext($previousDpiContext)
+    }
 }

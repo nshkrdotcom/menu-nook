@@ -60,6 +60,8 @@ if ((Get-FileHash $artifact).Hash -ne (Get-FileHash -LiteralPath $nook.Tray).Has
 foreach ($file in 'nook-control.ps1', 'nook-lifecycle.ps1') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $nook.Install -Force
 }
+$icon = Join-Path $nook.Install 'menu-nook.ico'
+Copy-Item -LiteralPath (Join-Path $root 'res\menu-nook.ico') -Destination $icon -Force
 
 $programs = [Environment]::GetFolderPath('Programs')
 $shell = New-Object -ComObject WScript.Shell
@@ -73,7 +75,7 @@ $shortcut = $shell.CreateShortcut((Join-Path $programs 'Menu Nook Control.lnk'))
 $shortcut.TargetPath = $nook.Tray
 $shortcut.Arguments = '--control "{0}"' -f $nook.Root
 $shortcut.WorkingDirectory = $nook.Install
-$shortcut.IconLocation = "$($nook.Tray),0"
+$shortcut.IconLocation = "$icon,0"
 $shortcut.Save()
 
 if ($Start) { Start-NookTray $nook }

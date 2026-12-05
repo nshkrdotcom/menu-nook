@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Large reading-nook artwork. The small ICO frames retain the pixel-drawn tray mark. -->
+  <defs>
+    <linearGradient id="wood" x2="0" y2="1">
+      <stop stop-color="#efac7e"/>
+      <stop offset=".55" stop-color="#c57d58"/>
+      <stop offset="1" stop-color="#91553e"/>
+    </linearGradient>
+    <linearGradient id="interior" x2="0" y2="1">
+      <stop stop-color="#263a45"/>
+      <stop offset="1" stop-color="#192c36"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="4" width="244" height="248" rx="32" fill="#754533"/>
+  <rect x="12" y="10" width="232" height="232" rx="26" fill="url(#wood)"/>
+  <rect x="28" y="27" width="200" height="199" rx="15" fill="url(#interior)" stroke="#a8654b" stroke-width="4"/>
+  <path d="M28 206v-72a16 16 0 0 1 16-16h4v88zm200 0v-72a16 16 0 0 0-16-16h-4v88z" fill="#577c73"/>
+  <path d="M144 95v77m-10 0h20" fill="none" stroke="#c88c65" stroke-width="9" stroke-linecap="round"/>
+  <path d="M132 66h24l23 42a5 5 0 0 1-4 7h-62a5 5 0 0 1-4-7z" fill="#ffde92"/>
+  <path d="M132 66h24l23 42h-70z" fill="#ffd36e"/>
+  <path d="M48 143a18 18 0 0 1 18-18h31a21 21 0 0 1 21 21v37H48z" fill="#8ac6be"/>
+  <rect x="64" y="132" width="34" height="43" rx="7" fill="#eda58d" transform="rotate(-9 81 154)"/>
+  <path d="M146 151a15 15 0 0 1 15-15h31a15 15 0 0 1 15 15v35h-61z" fill="#b8d6cb"/>
+  <path d="M58 189h140v22a12 12 0 0 1-12 12H70a12 12 0 0 1-12-12z" fill="#6db3a4"/>
+  <rect x="30" y="177" width="196" height="15" rx="5" fill="#edbd8c"/>
+  <rect x="30" y="224" width="196" height="12" rx="5" fill="#edbd8c"/>
+</svg>

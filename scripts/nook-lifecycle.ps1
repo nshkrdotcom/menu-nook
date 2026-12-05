@@ -10,6 +10,18 @@ public static class NookLifecycle {
     public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")]
+    public static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")]
+    public static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetricsForDpi(int metric, uint dpi);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    public static extern IntPtr LoadImage(IntPtr instance, string name, uint type, int width, int height, uint flags);
+    [DllImport("user32.dll")]
+    public static extern bool DestroyIcon(IntPtr icon);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
     public static extern uint GetPrivateProfileString(string section, string key, string fallback,
         StringBuilder value, uint size, string path);
