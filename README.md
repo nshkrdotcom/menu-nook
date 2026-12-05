@@ -9,11 +9,57 @@
 
 # Menu Nook
 
+> [!WARNING]
+> **Experimental Software — Full Desktop Activity Capture Notice**
+>
+> Menu Nook is an **experimental**, local-first desktop assistant and telemetry prototype intended solely for personal development on a trusted machine:
+> - **Full system-wide capture**: While running, `menu-nook.exe` captures **all** system-wide keyboard input (including modifier chords), mouse clicks/wheels/movement, active application paths, window titles, window/monitor geometry, and session/power/display events.
+> - **No PII or password redaction yet**: Passwords, tokens, and private text typed into any application are **not** filtered or redacted at this stage.
+> - **Unencrypted local IPC**: Raw capture events are streamed **unencrypted** as framed JSON over an owner-only local Windows Named Pipe (`\\.\pipe\menu-nook-capture`) directly into connected local BEAM providers (such as `examples/desktop`).
+> - **Volatile RAM only**: Capture data is kept in bounded in-memory buffers only — nothing is written to disk or transmitted off-machine by default. Do not run on shared, managed, or untrusted systems.
+
 A lightweight, native x64 Windows system tray client for independent local applications — with built-in folder watching, local in-memory desktop capture, and a language-neutral HTTP provider protocol (shipping with an Elixir/OTP SDK).
 
-- **Tiny native footprint**: Pure C17 / Win32 (`~250 KB` `.exe`, zero Electron/Qt/WebView2).
+- **Tiny native footprint**: Pure C17 / Win32 (`~265 KB` `.exe`, zero Electron/Qt/WebView2).
 - **100% decoupled**: Menu Nook never spawns, supervises, or kills your background apps. Close or restart Nook and your providers keep running untouched.
 - **Zero-cruft extensibility**: Providers expose views, runtime health, and named actions over `127.0.0.1` HTTP/JSON — update or restart a provider without rebuilding Nook.
+
+---
+
+## Architecture & Security Boundaries
+
+Menu Nook separates the native Windows desktop surface from independent Elixir/OTP applications across explicit local IPC seams:
+
+```text
+Interactive Windows 11 Session (Single-User Trust Boundary)
+│
+├── menu-nook.exe (Signed C17 / Win32)
+│   ├── Tray Mode (default)
+│   │   ├── Raw Input + WinEvent + WTS capture ──► Fixed RAM ring (4,096 events / 256 contexts)
+│   │   ├── Named Pipe Server (\\.\pipe\menu-nook-capture, up to 4 concurrent local readers)
+│   │   └── WinHTTP Client (127.0.0.1 HTTP/JSON views & actions + receive-only push WS)
+│   └── Control Mode (--control, <20 ms native Win32 dialog)
+│       └── Independent Start/Stop for Tray & Dashboard (GetExtendedTcpTable PID verification)
+│
+├── Independent BEAM Providers (RELEASE_DISTRIBUTION=none, no EPMD, no firewall rules)
+│   ├── examples/desktop (nook_desktop)
+│   │   ├── Nook.CapturePipe ◄── \\.\pipe\menu-nook-capture (NDJSON framed stream)
+│   │   ├── Nook.Provider    ──► 127.0.0.1:43127 (Bearer-authenticated v1 API + push WS)
+│   │   └── LiveView Console ──► 127.0.0.1:47291 (real-time browser-local telemetry UI)
+│   ├── examples/status (nook_status)
+│   │   └── Nook.Provider    ──► 127.0.0.1:43128 (read-only multi-BEAM example)
+│   └── [Planned] jarvis (Single standalone BEAM release, separate Mix project)
+│       ├── Tier 0: Pure-Elixir Activity Aggregator (pipe → semantic episodes in ETS)
+│       ├── Tier 1: Local 16 GB GPU (`inference` + `ollixir`/`llama_cpp_sdk`, require_local: true)
+│       └── Tier 2: Cloud (`inference` / `codex_sdk` — sanitized :cloud_safe summaries only)
+```
+
+### Security Boundaries
+- **OS User SID & Owner-Only Pipe**: `\\.\pipe\menu-nook-capture` is created with an owner-only SDDL DACL (`D:(A;;GA;;;OW)`), `PIPE_REJECT_REMOTE_CLIENTS`, and `FILE_FLAG_FIRST_PIPE_INSTANCE` on slot 0 to prevent pipe-squatting.
+- **Loopback-Only HTTP/WS**: All provider endpoints (`43127`, `43128`, `47291`) bind strictly to `127.0.0.1` with `RELEASE_DISTRIBUTION=none` (no EPMD, no LAN exposure, no Windows Firewall rules). Provider actions require a 32–63 char per-provider Bearer token.
+- **Process Ownership Verification**: `menu-nook.exe --control` verifies the exact executable path (`QueryFullProcessImageNameW`) and TCP listener PID (`GetExtendedTcpTable`) before stopping either the tray or a BEAM release.
+- **Code Integrity**: Local builds auto-sign `out\menu-nook.exe` via `scripts/sign.ps1` using your Windows App Control for Business development certificate without weakening OS security policies.
+- **Planned Locality Gate (Jarvis)**: Future LLM routing enforces privacy by **endpoint locality** (`require_local: true` → `127.0.0.1` only for raw/`:local_only` context) rather than by library name.
 
 ---
 
