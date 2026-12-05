@@ -27,14 +27,24 @@ defmodule Nook.Provider.Router do
   defp dispatch(%{method: "GET", path_info: ["nook", "v1", "views"]} = conn, config) do
     %{status: status, actions: actions} = config.handler.snapshot()
 
+    capabilities =
+      if function_exported?(config.handler, :handle_capture, 1),
+        do: ["stream", "capture_sink"],
+        else: ["stream"]
+
     reply(conn, 200, %{
       version: 1,
       instance: config.instance,
       boot: config.boot,
       status: status,
       runtime: runtime_summary(),
+      capabilities: capabilities,
       actions: actions
     })
+  end
+
+  defp dispatch(%{method: "GET", path_info: ["nook", "v1", "stream"]} = conn, config) do
+    WebSockAdapter.upgrade(conn, Nook.Provider.Socket, config, timeout: 60_000)
   end
 
   defp dispatch(%{method: "POST", path_info: ["nook", "v1", "actions"]} = conn, config) do

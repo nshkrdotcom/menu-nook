@@ -13,7 +13,7 @@ defmodule NookDesktop do
       [
         %{
           id: __MODULE__,
-          start: {Agent, :start_link, [fn -> %{count: 0, desktop: nil} end, [name: __MODULE__]]}
+          start: {Agent, :start_link, [fn -> %{count: 0, desktop: nil, capture_count: 0, last_ev: nil} end, [name: __MODULE__]]}
         },
         {Nook.Provider, handler: __MODULE__, token: token, port: port, instance: instance}
       ],
@@ -23,11 +23,13 @@ defmodule NookDesktop do
 
   @impl Nook.Provider
   def snapshot do
-    Agent.get(__MODULE__, fn %{count: count, desktop: desktop} ->
+    Agent.get(__MODULE__, fn %{count: count, desktop: desktop, capture_count: cap, last_ev: last} ->
+      cap_part = if cap > 0, do: " | Cap: #{cap} (#{last})", else: ""
+
       status =
         case desktop do
           nil ->
-            "Count: #{count} | No desktop snapshot yet"
+            "Count: #{count}#{cap_part}"
 
           %{
             "x" => x,
@@ -37,18 +39,33 @@ defmodule NookDesktop do
             "monitor_width" => mw,
             "monitor_height" => mh
           } ->
-            "Count: #{count} | Pointer #{x},#{y} | Window #{w}x#{h} | Monitor #{mw}x#{mh}"
+            "Count: #{count}#{cap_part} | Ptr #{x},#{y} | Win #{w}x#{h} | Mon #{mw}x#{mh}"
         end
 
       %{
         status: status,
         actions: [
           %{id: "counter.increment", label: "Increment Elixir counter"},
-          %{id: "desktop.snapshot", label: "Send desktop snapshot", context: "desktop"}
+          %{id: "desktop.snapshot", label: "Send desktop snapshot", context: "desktop"},
+          %{id: "demo.notify", label: "Test BEAM push notification"}
         ]
       }
     end)
   end
+
+  @impl Nook.Provider
+  def handle_capture(%{"events" => events}) when is_list(events) and events != [] do
+    last = List.last(events)
+    last_type = Map.get(last, "t", "?")
+
+    Agent.update(__MODULE__, fn s ->
+      %{s | capture_count: s.capture_count + length(events), last_ev: last_type}
+    end)
+
+    :ok
+  end
+
+  def handle_capture(_), do: :ok
 
   @impl Nook.Provider
   def invoke("counter.increment", nil) do
@@ -58,6 +75,12 @@ defmodule NookDesktop do
   def invoke("desktop.snapshot", desktop) do
     Agent.update(__MODULE__, &Map.put(&1, :desktop, desktop))
     Logger.info("Desktop snapshot received: #{inspect(desktop)}")
+    :ok
+  end
+
+  def invoke("demo.notify", nil) do
+    instance = System.get_env("NOOK_EXAMPLE_INSTANCE", "desktop-example")
+    Nook.Provider.notify(instance, "Desktop Lab (BEAM)", "Live WebSocket push from Elixir!")
     :ok
   end
 
