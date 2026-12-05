@@ -145,7 +145,8 @@ static int run_tray(HINSTANCE instance)
     icon.hWnd = window;
     icon.uID = TRAY_ID;
     icon.uCallbackMessage = TRAY_CALLBACK;
-    icon.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_MENU_NOOK));
+    icon.hIcon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(IDI_MENU_NOOK), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     update_tooltip(watcher != INVALID_HANDLE_VALUE);
     add_icon();
 
