@@ -33,4 +33,11 @@ defmodule NookDesktop.CaptureStoreTest do
     assert_receive {:capture_clear, %{total: 1, active_app: "Demo.exe"}}
     assert {[], %{total: 1}} = CaptureStore.snapshot()
   end
+
+  test "ignores malformed input without losing valid events in the same batch" do
+    valid = %{"seq" => 2, "ts" => 123, "t" => "KEY", "f" => 0, "a" => 65, "app" => "Demo.exe"}
+    invalid = %{valid | "seq" => 1, "f" => "not raw input flags"}
+    assert :ok = CaptureStore.ingest([invalid, valid])
+    assert {[%{seq: 2, direction: "down"}], %{total: 1}} = CaptureStore.snapshot()
+  end
 end

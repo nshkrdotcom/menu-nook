@@ -12,6 +12,7 @@ defmodule Nook.CapturePipe do
 
   @impl true
   def init(opts) do
+    Process.flag(:trap_exit, true)
     handler = Keyword.fetch!(opts, :handler)
     pipe = Keyword.get(opts, :pipe, @default_pipe)
     state = %{handler: handler, pipe: pipe, reader: nil, connected?: false}
@@ -27,11 +28,11 @@ defmodule Nook.CapturePipe do
   def handle_call(:connected?, _from, state), do: {:reply, state.connected?, state}
 
   @impl true
-  def handle_info({:pipe_connected, pid}, %{reader: {pid, _ref}} = state) do
+  def handle_info({:pipe_connected, pid}, %{reader: pid} = state) do
     {:noreply, %{state | connected?: true}}
   end
 
-  def handle_info({:DOWN, ref, :process, pid, _reason}, %{reader: {pid, ref}} = state) do
+  def handle_info({:EXIT, pid, _reason}, %{reader: pid} = state) do
     Process.send_after(self(), :reconnect, 1_500)
     {:noreply, %{state | reader: nil, connected?: false}}
   end
@@ -42,11 +43,19 @@ defmodule Nook.CapturePipe do
 
   def handle_info(_msg, state), do: {:noreply, state}
 
+  @impl true
+  def terminate(_reason, %{reader: pid}) when is_pid(pid) do
+    Process.exit(pid, :shutdown)
+    :ok
+  end
+
+  def terminate(_reason, _state), do: :ok
+
   defp spawn_reader(%{handler: handler, pipe: pipe} = state) do
     parent = self()
 
     reader =
-      spawn_monitor(fn ->
+      spawn_link(fn ->
         case :file.open(pipe, [:read, :raw, :binary]) do
           {:ok, fd} ->
             send(parent, {:pipe_connected, self()})
