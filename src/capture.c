@@ -4,7 +4,7 @@
 #include <strsafe.h>
 
 #define CAPTURE_RING_CAP 4096
-#define CAPTURE_CTX_CAP CAPTURE_RING_CAP
+#define CAPTURE_CTX_CAP 256
 #define CAPTURE_MOVE_COALESCE_MS 50
 #define CAPTURE_LOC_COALESCE_MS 100
 
@@ -32,6 +32,10 @@ enum {
 
 typedef struct {
     uint64_t id;
+    HWND hwnd;
+    DWORD pid;
+    RECT window;
+    RECT monitor;
     WCHAR exe[MAX_PATH];
     WCHAR title[128];
 } CaptureContext;
@@ -87,6 +91,21 @@ static const CaptureContext *find_context_locked(uint64_t id)
     return id && ctx->id == id ? ctx : NULL;
 }
 
+static void set_context_locked(CaptureContext *ctx)
+{
+    const CaptureContext *current = find_context_locked(g_current_ctx_id);
+    if (current && current->hwnd == ctx->hwnd && current->pid == ctx->pid &&
+        EqualRect(&current->window, &ctx->window) && EqualRect(&current->monitor, &ctx->monitor) &&
+        !wcscmp(current->title, ctx->title) && !wcscmp(current->exe, ctx->exe))
+        return;
+
+    ctx->id = g_ctx_next_id++;
+    g_ctxs[ctx->id % CAPTURE_CTX_CAP] = *ctx;
+    g_current_ctx_id = ctx->id;
+    if (g_ctx_count < CAPTURE_CTX_CAP)
+        g_ctx_count++;
+}
+
 static uint64_t capture_utc_ms(void)
 {
     FILETIME time;
@@ -130,15 +149,17 @@ static void record_foreground(HWND hwnd, uint16_t ev_type)
         hwnd = GetForegroundWindow();
     g_last_fg_hwnd = hwnd;
 
-    CaptureContext ctx = {0};
-    RECT rect = {0};
+    CaptureContext ctx = {.hwnd = hwnd};
     if (hwnd && IsWindow(hwnd)) {
-        DWORD pid = 0;
-        GetWindowThreadProcessId(hwnd, &pid);
-        GetWindowRect(hwnd, &rect);
+        GetWindowThreadProcessId(hwnd, &ctx.pid);
+        GetWindowRect(hwnd, &ctx.window);
         GetWindowTextW(hwnd, ctx.title, ARRAYSIZE(ctx.title));
-        if (pid) {
-            HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        MONITORINFO monitor = {.cbSize = sizeof(monitor)};
+        HMONITOR display = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if (display && GetMonitorInfoW(display, &monitor))
+            ctx.monitor = monitor.rcMonitor;
+        if (ctx.pid) {
+            HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, ctx.pid);
             if (proc) {
                 DWORD len = ARRAYSIZE(ctx.exe);
                 if (!QueryFullProcessImageNameW(proc, 0, ctx.exe, &len))
@@ -149,13 +170,9 @@ static void record_foreground(HWND hwnd, uint16_t ev_type)
     }
 
     AcquireSRWLockExclusive(&g_lock);
-    ctx.id = g_ctx_next_id++;
-    g_ctxs[ctx.id % CAPTURE_CTX_CAP] = ctx;
-    g_current_ctx_id = ctx.id;
-    if (g_ctx_count < CAPTURE_CTX_CAP)
-        g_ctx_count++;
-    push_event_locked(ev_type, 0, rect.left, rect.top,
-        rect.right - rect.left, rect.bottom - rect.top);
+    set_context_locked(&ctx);
+    push_event_locked(ev_type, 0, ctx.window.left, ctx.window.top,
+        ctx.window.right - ctx.window.left, ctx.window.bottom - ctx.window.top);
     ReleaseSRWLockExclusive(&g_lock);
 }
 
