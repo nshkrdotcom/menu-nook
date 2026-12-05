@@ -13,10 +13,17 @@ static UINT taskbar_created;
 static NOTIFYICONDATAW icon;
 static BOOL icon_added;
 static unsigned long change_count;
+static BOOL watcher_ok;
 
 static void update_tooltip(BOOL watching)
 {
-    if (watching)
+    watcher_ok = watching;
+    UINT live = 0, total = 0;
+    providers_counts(&live, &total);
+    if (total > 0)
+        StringCchPrintfW(icon.szTip, ARRAYSIZE(icon.szTip),
+            L"Menu Nook - %u/%u providers live | folder: %lu", live, total, change_count);
+    else if (watching)
         StringCchPrintfW(icon.szTip, ARRAYSIZE(icon.szTip),
             L"Menu Nook - folder notifications: %lu", change_count);
     else
@@ -121,6 +128,9 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         return 0;
     case PROVIDER_NOTIFY:
         provider_notify();
+        return 0;
+    case PROVIDER_TOOLTIP:
+        update_tooltip(watcher_ok);
         return 0;
     case WM_DESTROY:
         capture_pipe_stop();

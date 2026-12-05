@@ -37,7 +37,7 @@ defmodule Nook.Provider.Router do
       instance: config.instance,
       boot: config.boot,
       status: status,
-      runtime: runtime_summary(),
+      runtime: runtime_summary(config.handler),
       capabilities: capabilities,
       actions: actions
     })
@@ -100,12 +100,13 @@ defmodule Nook.Provider.Router do
 
   defp valid_context?(_, _), do: false
 
-  defp runtime_summary do
+  defp runtime_summary(handler) do
+    app = Application.get_application(handler) || inspect(handler)
     {uptime_ms, _} = :erlang.statistics(:wall_clock)
     uptime = format_uptime(div(uptime_ms, 1_000))
     procs = :erlang.system_info(:process_count)
     mem_mb = div(:erlang.memory(:total), 1_048_576)
-    "BEAM PID #{System.pid()} | Up #{uptime} | #{procs} procs | #{mem_mb} MB"
+    "#{app} | PID #{System.pid()} | Up #{uptime} | #{procs} procs | #{mem_mb} MB"
   end
 
   defp format_uptime(s) when s < 60, do: "#{s}s"

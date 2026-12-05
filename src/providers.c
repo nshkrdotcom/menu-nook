@@ -271,6 +271,7 @@ static DWORD WINAPI run_worker(void *unused)
 
         if (!job.refresh)
             PostMessageW(surface, PROVIDER_RESULT, (WPARAM)success, 0);
+        PostMessageW(surface, PROVIDER_TOOLTIP, 0, 0);
         AcquireSRWLockExclusive(&gate);
         busy = FALSE;
         ReleaseSRWLockExclusive(&gate);
@@ -502,6 +503,19 @@ void providers_prepare_menu(void)
     }
 }
 
+void providers_counts(UINT *live_out, UINT *total_out)
+{
+    UINT live = 0;
+    AcquireSRWLockShared(&gate);
+    for (UINT i = 0; i < profile_count; ++i) {
+        if (views[i].boot[0] != '\0')
+            ++live;
+    }
+    ReleaseSRWLockShared(&gate);
+    if (live_out) *live_out = live;
+    if (total_out) *total_out = profile_count;
+}
+
 void providers_add_menu(HMENU menu)
 {
     if (!profile_count)
@@ -509,12 +523,21 @@ void providers_add_menu(HMENU menu)
     AcquireSRWLockShared(&gate);
     memcpy(menu_views, views, sizeof(menu_views));
     ReleaseSRWLockShared(&gate);
+    UINT live = 0;
+    for (UINT i = 0; i < profile_count; ++i) {
+        if (menu_views[i].boot[0] != '\0')
+            ++live;
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    WCHAR header[64];
+    StringCchPrintfW(header, ARRAYSIZE(header), L"Providers: %u of %u live", live, profile_count);
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, header);
     for (UINT i = 0; i < profile_count; ++i) {
         HMENU group = CreatePopupMenu();
         if (!group)
             continue;
         View *view = &menu_views[i];
+        BOOL is_live = view->boot[0] != '\0';
         AppendMenuW(group, MF_STRING | MF_GRAYED, 0, view->status);
         if (view->runtime[0])
             AppendMenuW(group, MF_STRING | MF_GRAYED, 0, view->runtime);
@@ -524,7 +547,12 @@ void providers_add_menu(HMENU menu)
             AppendMenuW(group, MF_SEPARATOR, 0, NULL);
             AppendMenuW(group, MF_STRING, PROVIDER_COMMAND + MAX_PROVIDERS * MAX_ACTIONS + i, L"Open Console...");
         }
-        if (!AppendMenuW(menu, MF_POPUP, (UINT_PTR)group, profiles[i].name))
+        WCHAR label[140];
+        if (is_live)
+            StringCchPrintfW(label, ARRAYSIZE(label), L"\x25CF %s (:%u)", profiles[i].name, (unsigned)profiles[i].port);
+        else
+            StringCchPrintfW(label, ARRAYSIZE(label), L"\x25CB %s (offline)", profiles[i].name);
+        if (!AppendMenuW(menu, MF_POPUP, (UINT_PTR)group, label))
             DestroyMenu(group);
     }
     AppendMenuW(menu, MF_STRING, PROVIDER_REFRESH, L"Refresh integrations");
