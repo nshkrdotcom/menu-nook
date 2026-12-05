@@ -25,6 +25,7 @@ void capture_stop(void);
 void capture_add_menu(HMENU menu);
 BOOL capture_command(HWND owner, UINT command);
 uint64_t capture_current_seq(void);
-void capture_set_wake_event(HANDLE event);
+enum { CAPTURE_MAX_CLIENTS = 4 };
+void capture_set_wake_event(UINT slot, HANDLE event);
 size_t capture_read_batch_json(uint64_t *cursor, uint32_t mask, const char *source,
     char *json_out, size_t cap, UINT max_events);

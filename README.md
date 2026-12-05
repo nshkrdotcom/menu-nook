@@ -52,7 +52,7 @@ Hover over the tray icon to see the live count of folder notifications received 
 
 ## Local In-Memory Capture
 
-Menu Nook includes an event-driven desktop capture module (`src/capture.c`) backed by a fixed-size in-memory ring of 4,096 events and their app/window contexts, with zero hot-path heap allocations.
+Menu Nook includes an event-driven desktop capture module (`src/capture.c`) backed by an in-memory ring of 4,096 events and 256 deduplicated app/window contexts, with zero hot-path heap allocations. Up to four local clients can read the named pipe independently.
 
 - **Raw Input (`RIDEV_INPUTSINK`)**: System-wide keyboard and mouse events (buttons, wheel, and 50 ms coalesced movement).
 - **Window & App Context (`SetWinEventHook`)**: Active foreground app switches, exe path, window titles, and window geometry.
@@ -113,7 +113,7 @@ Set-Location ../..
 `-Demo` enrolls and starts the independent `desktop-example` release (detached, loopback-only, Erlang distribution disabled, no Windows Firewall rules). Right-click **Menu Nook** → **Desktop Lab (Elixir)** to:
 - View live BEAM PID, uptime, process count, and memory usage.
 - Run **Increment Elixir counter** or **Send desktop snapshot** (or press `Ctrl+Alt+N`).
-- Click **Open LiveView Dashboard...** to see capture events, UTC timestamps, window titles, and gaps in delivery. The default address is `http://127.0.0.1:47291/`. Set `NOOK_LIVEVIEW_PORT` when starting the provider to change the port.
+- Click **Open LiveView Dashboard...** to see capture events, browser-local timestamps, window titles, and gaps in delivery. The default address is `http://127.0.0.1:47291/`. Set `NOOK_LIVEVIEW_PORT` when starting the provider to change the port.
 - Click **Open Console...** to launch a live PowerShell + IEx session.
 - Exit and relaunch Nook — the BEAM stays running and keeps its state.
 

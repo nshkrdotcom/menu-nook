@@ -67,7 +67,7 @@ static CaptureContext g_ctxs[CAPTURE_CTX_CAP];
 static uint64_t g_ctx_next_id = 1;
 static uint32_t g_ctx_count;
 static uint64_t g_current_ctx_id;
-static HANDLE g_capture_wake;
+static HANDLE g_capture_wakes[CAPTURE_MAX_CLIENTS];
 
 static HANDLE g_thread;
 static DWORD g_thread_id;
@@ -131,8 +131,9 @@ static void push_event_locked(uint16_t type, uint16_t flags,
     g_ring_head = (g_ring_head + 1) % CAPTURE_RING_CAP;
     if (g_ring_count < CAPTURE_RING_CAP)
         g_ring_count++;
-    if (g_capture_wake)
-        SetEvent(g_capture_wake);
+    for (UINT i = 0; i < ARRAYSIZE(g_capture_wakes); ++i)
+        if (g_capture_wakes[i])
+            SetEvent(g_capture_wakes[i]);
 }
 
 static void push_event(uint16_t type, uint16_t flags,
@@ -719,10 +720,10 @@ uint64_t capture_current_seq(void)
     return seq;
 }
 
-void capture_set_wake_event(HANDLE event)
+void capture_set_wake_event(UINT slot, HANDLE event)
 {
     AcquireSRWLockExclusive(&g_lock);
-    g_capture_wake = event;
+    g_capture_wakes[slot] = event;
     ReleaseSRWLockExclusive(&g_lock);
 }
 

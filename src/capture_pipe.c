@@ -9,9 +9,15 @@
 #define CAPTURE_MASK_ALL (CAPTURE_MASK_KEYS | CAPTURE_MASK_MOUSE | CAPTURE_MASK_WINDOWS | CAPTURE_MASK_SYSTEM)
 #define CAPTURE_FRAME_PREFIX "{\"bytes\":\"00000\","
 
-static HANDLE g_pipe_thread;
+typedef struct {
+    HANDLE pipe;
+    HANDLE wake;
+    HANDLE thread;
+} PipeSlot;
+
+static PipeSlot g_slots[CAPTURE_MAX_CLIENTS];
 static HANDLE g_pipe_stop;
-static HANDLE g_pipe_wake;
+static char g_source[64];
 
 static BOOL build_owner_only_sa(SECURITY_ATTRIBUTES *sa, PSECURITY_DESCRIPTOR *out_sd)
 {
@@ -67,23 +73,24 @@ static BOOL write_frame(HANDLE pipe, char *batch, size_t json_len, HANDLE peer_c
     return write_batch(pipe, batch, (DWORD)size, peer_closed, write_done);
 }
 
-static void drain_capture(HANDLE pipe, const char *source, HANDLE peer_closed, HANDLE write_done)
+static void drain_capture(const PipeSlot *slot, HANDLE peer_closed, HANDLE write_done)
 {
+    HANDLE pipe = slot->pipe;
     uint64_t cursor = capture_current_seq();
     char batch[16384];
     char *json = batch + sizeof(CAPTURE_FRAME_PREFIX) - 2; /* Replace the opening brace. */
     size_t json_cap = sizeof(batch) - (size_t)(json - batch);
     int hello = _snprintf_s(json, json_cap, _TRUNCATE,
         "{\"type\":\"capture_batch\",\"source\":\"%s\",\"after_seq\":%llu,\"events\":[]}",
-        source, (unsigned long long)cursor);
+        g_source, (unsigned long long)cursor);
     if (hello <= 0 || !write_frame(pipe, batch, (size_t)hello, peer_closed, write_done))
         return;
 
-    HANDLE waits[] = {g_pipe_stop, peer_closed, g_pipe_wake};
+    HANDLE waits[] = {g_pipe_stop, peer_closed, slot->wake};
     for (;;) {
         if (WaitForMultipleObjects(2, waits, FALSE, 0) != WAIT_TIMEOUT)
             break;
-        size_t len = capture_read_batch_json(&cursor, CAPTURE_MASK_ALL, source, json, json_cap, 48);
+        size_t len = capture_read_batch_json(&cursor, CAPTURE_MASK_ALL, g_source, json, json_cap, 48);
         if (len) {
             if (!write_frame(pipe, batch, len, peer_closed, write_done))
                 break;
@@ -93,8 +100,9 @@ static void drain_capture(HANDLE pipe, const char *source, HANDLE peer_closed, H
     }
 }
 
-static void serve_client(HANDLE pipe, const char *source)
+static void serve_client(const PipeSlot *slot)
 {
+    HANDLE pipe = slot->pipe;
     HANDLE peer_closed = CreateEventW(NULL, TRUE, FALSE, NULL);
     HANDLE write_done = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (peer_closed && write_done) {
@@ -103,7 +111,7 @@ static void serve_client(HANDLE pipe, const char *source)
         char unexpected;
         DWORD read_size = 0;
         if (!ReadFile(pipe, &unexpected, 1, &read_size, &read_watch) && GetLastError() == ERROR_IO_PENDING) {
-            drain_capture(pipe, source, peer_closed, write_done);
+            drain_capture(slot, peer_closed, write_done);
             cancel_io(pipe, &read_watch);
         }
     }
@@ -113,88 +121,82 @@ static void serve_client(HANDLE pipe, const char *source)
         CloseHandle(peer_closed);
 }
 
-static DWORD WINAPI pipe_server_proc(LPVOID param)
+static BOOL connect_client(HANDLE pipe, HANDLE ready)
 {
-    (void)param;
+    ResetEvent(ready);
+    OVERLAPPED operation = {.hEvent = ready};
+    if (ConnectNamedPipe(pipe, &operation))
+        return TRUE;
 
-    SECURITY_ATTRIBUTES sa;
-    PSECURITY_DESCRIPTOR sd = NULL;
-    if (!build_owner_only_sa(&sa, &sd))
+    DWORD error = GetLastError();
+    if (error == ERROR_PIPE_CONNECTED)
+        return TRUE;
+    if (error != ERROR_IO_PENDING)
+        return FALSE;
+
+    HANDLE waits[] = {g_pipe_stop, ready};
+    if (WaitForMultipleObjects(ARRAYSIZE(waits), waits, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+        DWORD transferred;
+        return GetOverlappedResult(pipe, &operation, &transferred, FALSE);
+    }
+    cancel_io(pipe, &operation);
+    return FALSE;
+}
+
+static DWORD WINAPI pipe_worker(LPVOID param)
+{
+    const PipeSlot *slot = param;
+    HANDLE ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!ready)
         return 0;
 
-    FILETIME now;
-    GetSystemTimePreciseAsFileTime(&now);
-    ULARGE_INTEGER ticks = {.LowPart = now.dwLowDateTime, .HighPart = now.dwHighDateTime};
-    char source[64];
-    _snprintf_s(source, sizeof(source), _TRUNCATE, "%lu-%llu", GetCurrentProcessId(), ticks.QuadPart);
-
     while (WaitForSingleObject(g_pipe_stop, 0) == WAIT_TIMEOUT) {
-        HANDLE pipe = CreateNamedPipeW(
-            CAPTURE_PIPE_NAME,
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            1,
-            CAPTURE_PIPE_BUF_SIZE,
-            4096,
-            0,
-            &sa);
-
-        if (pipe == INVALID_HANDLE_VALUE) {
-            if (WaitForSingleObject(g_pipe_stop, 1000) == WAIT_OBJECT_0)
-                break;
-            continue;
-        }
-
-        OVERLAPPED ov;
-        ZeroMemory(&ov, sizeof(ov));
-        ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
-        if (!ov.hEvent) {
-            CloseHandle(pipe);
-            break;
-        }
-
-        BOOL connected = ConnectNamedPipe(pipe, &ov);
-        if (!connected) {
-            DWORD err = GetLastError();
-            if (err == ERROR_PIPE_CONNECTED) {
-                connected = TRUE;
-            } else if (err == ERROR_IO_PENDING) {
-                HANDLE waits[2] = {g_pipe_stop, ov.hEvent};
-                DWORD r = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
-                if (r == WAIT_OBJECT_0 + 1) {
-                    DWORD dummy = 0;
-                    connected = GetOverlappedResult(pipe, &ov, &dummy, FALSE);
-                } else {
-                    cancel_io(pipe, &ov);
-                    connected = FALSE;
-                }
-            }
-        }
-        CloseHandle(ov.hEvent);
-
-        if (connected) {
-            serve_client(pipe, source);
-            DisconnectNamedPipe(pipe);
-        }
-        CloseHandle(pipe);
+        if (connect_client(slot->pipe, ready))
+            serve_client(slot);
+        DisconnectNamedPipe(slot->pipe);
     }
-
-    if (sd)
-        LocalFree(sd);
+    CloseHandle(ready);
     return 0;
 }
 
 void capture_pipe_start(void)
 {
-    if (g_pipe_thread)
+    if (g_pipe_stop)
         return;
+
+    SECURITY_ATTRIBUTES sa;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    if (!build_owner_only_sa(&sa, &sd))
+        return;
+
     g_pipe_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
-    g_pipe_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (g_pipe_stop && g_pipe_wake) {
-        capture_set_wake_event(g_pipe_wake);
-        g_pipe_thread = CreateThread(NULL, 0, pipe_server_proc, NULL, 0, NULL);
+    FILETIME now;
+    GetSystemTimePreciseAsFileTime(&now);
+    ULARGE_INTEGER ticks = {.LowPart = now.dwLowDateTime, .HighPart = now.dwHighDateTime};
+    _snprintf_s(g_source, sizeof(g_source), _TRUNCATE, "%lu-%llu", GetCurrentProcessId(), ticks.QuadPart);
+
+    BOOL started = g_pipe_stop != NULL;
+    for (UINT i = 0; started && i < ARRAYSIZE(g_slots); ++i) {
+        PipeSlot *slot = &g_slots[i];
+        // Guard creation of the namespace; subsequent slots join our first instance.
+        DWORD mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+        if (i == 0)
+            mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+        slot->pipe = CreateNamedPipeW(CAPTURE_PIPE_NAME, mode,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            CAPTURE_MAX_CLIENTS, CAPTURE_PIPE_BUF_SIZE, 4096, 0, &sa);
+        slot->wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+        if (slot->pipe == INVALID_HANDLE_VALUE || !slot->wake) {
+            started = FALSE;
+            break;
+        }
+
+        capture_set_wake_event(i, slot->wake);
+        slot->thread = CreateThread(NULL, 0, pipe_worker, slot, 0, NULL);
+        started = slot->thread != NULL;
     }
-    if (!g_pipe_thread)
+    LocalFree(sd);
+    if (!started)
         capture_pipe_stop();
 }
 
@@ -202,15 +204,19 @@ void capture_pipe_stop(void)
 {
     if (g_pipe_stop)
         SetEvent(g_pipe_stop);
-    if (g_pipe_thread) {
-        WaitForSingleObject(g_pipe_thread, INFINITE);
-        CloseHandle(g_pipe_thread);
-        g_pipe_thread = NULL;
-    }
-    capture_set_wake_event(NULL);
-    if (g_pipe_wake) {
-        CloseHandle(g_pipe_wake);
-        g_pipe_wake = NULL;
+
+    for (UINT i = 0; i < ARRAYSIZE(g_slots); ++i) {
+        PipeSlot *slot = &g_slots[i];
+        if (slot->thread) {
+            WaitForSingleObject(slot->thread, INFINITE);
+            CloseHandle(slot->thread);
+        }
+        capture_set_wake_event(i, NULL);
+        if (slot->wake)
+            CloseHandle(slot->wake);
+        if (slot->pipe && slot->pipe != INVALID_HANDLE_VALUE)
+            CloseHandle(slot->pipe);
+        *slot = (PipeSlot){0};
     }
     if (g_pipe_stop) {
         CloseHandle(g_pipe_stop);
