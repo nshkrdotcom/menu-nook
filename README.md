@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.jpg" alt="Menu Nook Banner" width="100%" />
+  <img src="assets/banner.png" alt="Menu Nook Banner" width="100%" />
 </p>
 
 <p align="center">
