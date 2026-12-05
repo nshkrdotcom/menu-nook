@@ -126,7 +126,7 @@ button:focus-visible, select:focus-visible, [tabindex]:focus-visible {
 }
 select { width: clamp(112px, 13vw, 174px); }
 .filters button { font-size: 11px; }
-.filters button[aria-pressed="true"], #pause[data-paused="true"] {
+.filters button[aria-pressed="true"], #hide-move[aria-pressed="true"], #pause[data-paused="true"] {
   border-color: var(--accent);
   background: var(--selected);
   color: var(--strong);

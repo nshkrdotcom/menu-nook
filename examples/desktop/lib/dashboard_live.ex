@@ -23,6 +23,7 @@ defmodule NookDesktop.DashboardLive do
         event_types: @event_types,
         row_limit: @row_limit,
         category: "ALL",
+        hide_move: true,
         app: "",
         paused_rows: nil,
         stats: stats,
@@ -47,6 +48,10 @@ defmodule NookDesktop.DashboardLive do
 
   def handle_event("reset_filters", _params, socket) do
     {:noreply, socket |> assign(category: "ALL", app: "") |> reload_rows()}
+  end
+
+  def handle_event("toggle_move", _params, socket) do
+    {:noreply, socket |> update(:hide_move, &(!&1)) |> reload_rows()}
   end
 
   def handle_event("toggle_pause", _params, %{assigns: %{paused_rows: nil}} = socket) do
@@ -127,9 +132,10 @@ defmodule NookDesktop.DashboardLive do
     stream(socket, :events, rows, reset: true)
   end
 
-  defp matches?(row, %{app: app, category: category}) do
+  defp matches?(row, %{app: app, category: category, hide_move: hide_move}) do
     (app == "" or row.app == app) and
-      (category in ["ALL", row.type] or
+      ((category == "ALL" and (row.type != "MOVE" or !hide_move)) or
+         category == row.type or
          (category == "SESS/POWER/DISP" and row.type in @system_types))
   end
 
@@ -245,6 +251,9 @@ defmodule NookDesktop.DashboardLive do
             phx-click={if @category != "ALL" or @app != "", do: "reset_filters"}
           >
             Reset
+          </button>
+          <button id="hide-move" type="button" phx-click="toggle_move" aria-pressed={to_string(@hide_move)}>
+            Hide MOVE
           </button>
           <button id="pause" type="button" phx-click="toggle_pause" data-paused={to_string(!is_nil(@paused_rows))}>
             {if is_nil(@paused_rows), do: "Pause", else: "Resume"}
