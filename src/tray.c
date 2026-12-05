@@ -1,0 +1,170 @@
+#include "app.h"
+#include <shellapi.h>
+#include <strsafe.h>
+
+enum { TRAY_CALLBACK = WM_APP + 1, TRAY_ID = 1, MENU_OPEN = 100, MENU_EXIT };
+
+static Settings settings;
+static UINT taskbar_created;
+static NOTIFYICONDATAW icon;
+static BOOL icon_added;
+static unsigned long change_count;
+
+static void update_tooltip(BOOL watching)
+{
+    if (watching)
+        StringCchPrintfW(icon.szTip, ARRAYSIZE(icon.szTip),
+            L"Win32 Tray - folder notifications: %lu", change_count);
+    else
+        StringCchCopyW(icon.szTip, ARRAYSIZE(icon.szTip), L"Win32 Tray - watcher unavailable");
+
+    if (icon_added) {
+        icon.uFlags = NIF_TIP | NIF_SHOWTIP;
+        Shell_NotifyIconW(NIM_MODIFY, &icon);
+    }
+}
+
+static void add_icon(void)
+{
+    icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    icon_added = Shell_NotifyIconW(NIM_ADD, &icon);
+    if (icon_added) {
+        icon.uVersion = NOTIFYICON_VERSION_4;
+        Shell_NotifyIconW(NIM_SETVERSION, &icon);
+    }
+}
+
+static void show_menu(HWND window)
+{
+    POINT point;
+    if (!GetCursorPos(&point))
+        return;
+
+    HMENU menu = CreatePopupMenu();
+    if (!menu)
+        return;
+
+    if (AppendMenuW(menu, MF_STRING, MENU_OPEN, L"Launch") &&
+        AppendMenuW(menu, MF_SEPARATOR, 0, NULL) &&
+        AppendMenuW(menu, MF_STRING, MENU_EXIT, L"Exit")) {
+        SetForegroundWindow(window);
+        UINT command = (UINT)TrackPopupMenuEx(menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, point.x, point.y, window, NULL);
+        PostMessageW(window, WM_NULL, 0, 0);
+        if (command == MENU_OPEN && !launch_target(window, &settings))
+            MessageBoxW(window, L"Could not open the target configured in tray.ini.",
+                L"Win32 Tray", MB_OK | MB_ICONERROR);
+        else if (command == MENU_EXIT)
+            PostMessageW(window, WM_CLOSE, 0, 0);
+    }
+    DestroyMenu(menu);
+}
+
+static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    if (taskbar_created && message == taskbar_created) {
+        add_icon();
+        return 0;
+    }
+    switch (message) {
+    case TRAY_CALLBACK:
+        if (LOWORD(lparam) == WM_CONTEXTMENU || LOWORD(lparam) == WM_RBUTTONUP)
+            show_menu(window);
+        return 0;
+    case WM_DESTROY:
+        if (icon_added)
+            Shell_NotifyIconW(NIM_DELETE, &icon);
+        PostQuitMessage(0);
+        return 0;
+    default:
+        return DefWindowProcW(window, message, wparam, lparam);
+    }
+}
+
+static int run_loop(HANDLE watcher)
+{
+    int result = 0;
+    for (;;) {
+        const DWORD count = watcher == INVALID_HANDLE_VALUE ? 0 : 1;
+        DWORD ready = MsgWaitForMultipleObjectsEx(count, count ? &watcher : NULL,
+            INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (ready == WAIT_FAILED) {
+            result = 1;
+            break;
+        }
+        if (count && ready == WAIT_OBJECT_0) {
+            if (FindNextChangeNotification(watcher)) {
+                ++change_count;
+                update_tooltip(TRUE);
+            } else {
+                FindCloseChangeNotification(watcher);
+                watcher = INVALID_HANDLE_VALUE;
+                update_tooltip(FALSE);
+            }
+        }
+
+        MSG message;
+        while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+            if (message.message == WM_QUIT)
+                goto done;
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+
+done:
+    if (watcher != INVALID_HANDLE_VALUE)
+        FindCloseChangeNotification(watcher);
+    return result;
+}
+
+static int run_tray(HINSTANCE instance)
+{
+    if (!load_settings(&settings)) {
+        MessageBoxW(NULL, L"Could not load launcher settings.", L"Win32 Tray", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+
+    taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
+    WNDCLASSW type = {0};
+    type.lpfnWndProc = window_proc;
+    type.hInstance = instance;
+    type.lpszClassName = L"Win32TrayWindow";
+    if (!taskbar_created || !RegisterClassW(&type))
+        return 1;
+
+    HWND window = CreateWindowExW(0, type.lpszClassName, L"Win32 Tray", WS_OVERLAPPED,
+        0, 0, 0, 0, NULL, NULL, instance, NULL);
+    if (!window)
+        return 1;
+
+    HANDLE watcher = FindFirstChangeNotificationW(settings.folder, FALSE,
+        FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
+    icon.cbSize = sizeof(icon);
+    icon.hWnd = window;
+    icon.uID = TRAY_ID;
+    icon.uCallbackMessage = TRAY_CALLBACK;
+    icon.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+    update_tooltip(watcher != INVALID_HANDLE_VALUE);
+    add_icon();
+
+    int result = run_loop(watcher);
+    if (IsWindow(window))
+        DestroyWindow(window);
+    return result;
+}
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command, int show)
+{
+    (void)previous;
+    (void)command;
+    (void)show;
+
+    HANDLE mutex = CreateMutexW(NULL, FALSE, L"Local\\Win32Tray.36d5ac08-a0ce-4fe7-9fe3-8e489e38afa3");
+    DWORD status = GetLastError();
+    if (!mutex)
+        return 1;
+    int result = status == ERROR_ALREADY_EXISTS ? 0 : run_tray(instance);
+    CloseHandle(mutex);
+    return result;
+}

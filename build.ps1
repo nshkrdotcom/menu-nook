@@ -1,0 +1,29 @@
+$ErrorActionPreference = 'Stop'
+$vswhere = Join-Path "${env:ProgramFiles(x86)}" 'Microsoft Visual Studio\Installer\vswhere.exe'
+if (!(Test-Path -LiteralPath $vswhere)) {
+    throw 'MSVC Build Tools and the Windows SDK are required.'
+}
+$installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (!$installation) {
+    throw 'No Visual Studio installation with the MSVC x64 tools was found.'
+}
+$vcvars = Join-Path $installation 'VC\Auxiliary\Build\vcvars64.bat'
+if (!(Test-Path -LiteralPath $vcvars)) {
+    throw 'Could not find vcvars64.bat.'
+}
+
+Push-Location $PSScriptRoot
+try {
+    New-Item -ItemType Directory -Path out -Force | Out-Null
+    $compile = 'cl /nologo /TC /std:c17 /W4 /WX /O1 /GL /MT /DUNICODE /D_UNICODE /Foout\\ /Feout\win32-tray.exe src\tray.c src\settings.c /link /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF user32.lib shell32.lib /MANIFEST:EMBED /MANIFESTINPUT:app.manifest'
+    & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $compile)
+    if ($LASTEXITCODE -ne 0) {
+        throw "Build failed with exit code $LASTEXITCODE."
+    }
+    if (!(Test-Path -LiteralPath out\tray.ini)) {
+        Copy-Item -LiteralPath tray.ini -Destination out\tray.ini
+    }
+    Get-Item -LiteralPath out\win32-tray.exe
+} finally {
+    Pop-Location
+}
