@@ -4,7 +4,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifndef CAPTURE_PIPE_NAME
 #define CAPTURE_PIPE_NAME L"\\\\.\\pipe\\menu-nook-capture"
+#endif
 #define CAPTURE_PIPE_BUF_SIZE 32768
 #define CAPTURE_MASK_ALL (CAPTURE_MASK_KEYS | CAPTURE_MASK_MOUSE | CAPTURE_MASK_WINDOWS | CAPTURE_MASK_SYSTEM)
 #define CAPTURE_FRAME_PREFIX "{\"bytes\":\"00000\","

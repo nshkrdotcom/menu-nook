@@ -5,3 +5,4 @@
 - **Menu Nook** starts the native tray. **Menu Nook Control** starts or stops the tray and packaged dashboard provider independently, or starts both together. Closing the control window leaves both processes in their current state.
 - Keep the native tray and Phoenix provider decoupled. Live capture needs the tray running. The provider API defaults to IPv4 loopback port 43127 and LiveView to 47291. Keep capture data in memory.
 - Keep shortcut creation in `scripts/install.ps1` and share startup behavior through `scripts/nook-lifecycle.ps1`. Verify the shortcuts and lifecycle actions when changing installation or process management. Update the README when the user-facing workflow changes.
+- Run `./scripts/verify.ps1` for the native, Elixir, and running endpoint checks. Use `-Browser` on an unlocked desktop with the tray and release running to verify the live UI, including clearing its in-memory event buffer.

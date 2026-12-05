@@ -1,0 +1,85 @@
+param([switch]$Browser)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
+$savedEnvironment = @{}
+foreach ($name in 'Path', 'MIX_HOME', 'MIX_ENV') {
+    $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+}
+Push-Location $root
+try {
+    & ./build.ps1
+
+    $runtime = Join-Path $root 'out\dev-runtime'
+    $mix = Join-Path $runtime 'elixir\bin\mix.bat'
+    if (Test-Path -LiteralPath $mix) {
+        $env:Path = "$runtime\otp\bin;$runtime\elixir\bin;$env:Path"
+        $env:MIX_HOME = "$runtime\mix"
+    } else {
+        $mix = 'mix'
+    }
+    $env:MIX_ENV = 'test'
+    Push-Location examples/desktop
+    try {
+        & $mix test
+        if ($LASTEXITCODE) { throw 'Desktop Lab tests failed.' }
+    } finally { Pop-Location }
+
+    $programFiles = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+    $vswhere = Join-Path $programFiles 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+    $compile = 'cl /nologo /TC /std:c17 /W4 /WX /DUNICODE /D_UNICODE /Foout\\ /Feout\capture-wake-check.exe tests\capture_wake_check.c vendor\yyjson\yyjson.c /link user32.lib gdi32.lib advapi32.lib wtsapi32.lib'
+    & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $compile)
+    if ($LASTEXITCODE) { throw 'Native capture fixture did not compile.' }
+    $signConfig = Join-Path $env:USERPROFILE '.config\menu-nook\development-signing.json'
+    if ($env:MENU_NOOK_SIGN_THUMBPRINT -or (Test-Path -LiteralPath $signConfig)) {
+        & ./scripts/sign.ps1 -Path out/capture-wake-check.exe
+    }
+    & ./out/capture-wake-check.exe
+    if ($LASTEXITCODE) { throw 'Native capture fixture failed.' }
+
+    . ./scripts/nook-lifecycle.ps1
+    $nook = New-NookContext $root
+    $enrollment = Get-NookDemoEnrollment $nook
+    if (!$enrollment -or !(Get-NookDemoListener $enrollment)) {
+        if ($Browser) { throw 'Start the installed tray and dashboard before running -Browser.' }
+        Write-Host 'Live endpoint checks skipped because Desktop Lab is stopped or unenrolled.'
+        return
+    }
+    $view = Get-NookDemoView $enrollment
+    $url = Get-NookDashboardUrl $view
+    if (!$view.runtime -or !$url) { throw 'Expected a running v1 provider with a dashboard URL.' }
+    $page = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 3
+    if ($page.StatusCode -ne 200 -or !$page.Content.Contains('Desktop capture')) {
+        throw 'Dashboard endpoint check failed.'
+    }
+    Write-Host 'Live provider v1 and dashboard HTTP checks passed.'
+
+    if ($Browser) {
+        $node = (Get-Command node -ErrorAction Stop).Source
+        $edge = Join-Path $programFiles 'Microsoft\Edge\Application\msedge.exe'
+        $profile = Join-Path $root ("out\verify-edge-" + [Guid]::NewGuid().ToString('N'))
+        $browserProcess = Start-Process -FilePath $edge -ArgumentList @(
+            '--headless=new', '--no-first-run', '--disable-extensions', '--remote-debugging-port=0',
+            ('--user-data-dir="{0}"' -f $profile), 'about:blank'
+        ) -WindowStyle Hidden -PassThru
+        try {
+            $portFile = Join-Path $profile 'DevToolsActivePort'
+            for ($i = 0; $i -lt 50 -and !(Test-Path -LiteralPath $portFile); $i++) {
+                Start-Sleep -Milliseconds 100
+            }
+            $debugPort = Get-Content -LiteralPath $portFile -TotalCount 1
+            & $node tests/liveview_browser_check.mjs $debugPort $url
+            if ($LASTEXITCODE) { throw 'Desktop Lab browser checks failed.' }
+        } finally {
+            if (!$browserProcess.WaitForExit(3000)) { Stop-Process -InputObject $browserProcess }
+            $browserProcess.Dispose()
+        }
+    }
+} finally {
+    foreach ($name in $savedEnvironment.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], 'Process')
+    }
+    Pop-Location
+}
