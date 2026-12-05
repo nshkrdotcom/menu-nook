@@ -119,7 +119,7 @@ Set-Location ../..
 
 ### Start and stop Menu Nook without a terminal
 
-Open **Menu Nook Control** from Windows Start after installing Desktop Lab with `-Demo`.
+Open **Menu Nook Control** from Windows Start after installing Desktop Lab with `-Demo`. The native window opens immediately and checks the tray and dashboard in the background.
 
 - **Start both** starts the tray and dashboard provider for live capture.
 - **Start tray** and **Stop tray** control the capture source. The dashboard stays available when the tray stops.

@@ -41,6 +41,7 @@ if ($Demo) {
     @{
         instance='desktop-example'; name='Desktop Lab (Elixir)'; port=$port
         token=$token; desktop_context='1'; desktop_hotkey='1'
+        release_root=$nook.Release
         stream='1'; capture_stream='0'
         capture_keys='0'; capture_mouse='0'; capture_windows='0'; capture_system='0'
         console_cmd=('powershell.exe -NoExit -ExecutionPolicy Bypass -File "{0}" -ReplaceDemo' -f $iexScript)
@@ -51,17 +52,17 @@ if ($Demo) {
     }
 }
 
+$controlWindow = [NookLifecycle]::FindWindow('MenuNookControlWindow', 'Menu Nook Control')
+$controlProcess = Get-NookTrayProcess $controlWindow
+if ($controlProcess -and $controlProcess.Path -eq $nook.Tray) {
+    if (![NookLifecycle]::PostMessage($controlWindow, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) -or
+        !$controlProcess.WaitForExit(10000)) { throw 'Could not close Menu Nook Control before updating.' }
+}
 Stop-NookTray $nook
 Copy-Item -LiteralPath $artifact -Destination $nook.Tray -Force
 if ((Get-FileHash $artifact).Hash -ne (Get-FileHash -LiteralPath $nook.Tray).Hash) {
     throw 'Installed executable did not match the build.'
 }
-
-foreach ($file in 'nook-control.ps1', 'nook-lifecycle.ps1') {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $nook.Install -Force
-}
-$icon = Join-Path $nook.Install 'menu-nook.ico'
-Copy-Item -LiteralPath (Join-Path $root 'res\menu-nook.ico') -Destination $icon -Force
 
 $programs = [Environment]::GetFolderPath('Programs')
 $shell = New-Object -ComObject WScript.Shell
@@ -73,9 +74,9 @@ $shortcut.Save()
 
 $shortcut = $shell.CreateShortcut((Join-Path $programs 'Menu Nook Control.lnk'))
 $shortcut.TargetPath = $nook.Tray
-$shortcut.Arguments = '--control "{0}"' -f $nook.Root
+$shortcut.Arguments = '--control'
 $shortcut.WorkingDirectory = $nook.Install
-$shortcut.IconLocation = "$icon,0"
+$shortcut.IconLocation = "$($nook.Tray),0"
 $shortcut.Save()
 
 if ($Start) { Start-NookTray $nook }
