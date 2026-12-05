@@ -53,6 +53,12 @@ defmodule NookDesktop.CaptureEvent do
   }
 
   @buttons ~w(Left Right Middle X1 X2)
+  @modifiers [
+    {2, "Ctrl", [17, 162, 163]},
+    {4, "Alt", [18, 164, 165]},
+    {1, "Shift", [16, 160, 161]},
+    {8, "Win", [91, 92]}
+  ]
 
   def normalize(%{"seq" => seq, "ts" => timestamp, "t" => type, "app" => app} = raw)
       when is_integer(seq) and is_integer(timestamp) and is_binary(type) and is_binary(app) do
@@ -89,10 +95,19 @@ defmodule NookDesktop.CaptureEvent do
 
   def normalize(_), do: []
 
-  defp details("KEY", flags, vk, scan, _, _, _) do
+  defp details("KEY", flags, vk, scan, _, mods, _) do
     key = key_name(vk)
     direction = if (flags &&& 1) == 0, do: "down", else: "up"
-    %{key: key, direction: direction, detail: "#{key} #{direction} · scan #{hex(scan)}"}
+    mods = mods &&& 0xF
+    prefixes = for {bit, name, keys} <- @modifiers, (mods &&& bit) != 0, vk not in keys, do: name
+    chord = Enum.join(prefixes ++ [key], "+")
+
+    %{
+      key: key,
+      mods: mods,
+      direction: direction,
+      detail: "#{chord} #{direction} · scan #{hex(scan)}"
+    }
   end
 
   defp details("CLICK", flags, x, y, _, _, _) do

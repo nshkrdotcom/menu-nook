@@ -85,6 +85,40 @@ static ULONGLONG g_last_move_ms;
 static ULONGLONG g_last_loc_ms;
 static HWND g_last_fg_hwnd;
 
+enum { KEY_MOD_SHIFT = 1, KEY_MOD_CTRL = 2, KEY_MOD_ALT = 4, KEY_MOD_WIN = 8 };
+
+static const UINT modifier_keys[] = {
+    VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN
+};
+static const int32_t modifier_masks[] = {KEY_MOD_SHIFT, KEY_MOD_CTRL, KEY_MOD_ALT, KEY_MOD_WIN};
+static BOOL modifier_down[ARRAYSIZE(modifier_keys)];
+
+static void sample_modifiers(void)
+{
+    for (UINT i = 0; i < ARRAYSIZE(modifier_keys); ++i)
+        modifier_down[i] = (GetAsyncKeyState((int)modifier_keys[i]) & 0x8000) != 0;
+}
+
+static int32_t capture_modifiers(const RAWKEYBOARD *key)
+{
+    UINT vk = key->VKey;
+    BOOL extended = (key->Flags & RI_KEY_E0) != 0;
+    switch (vk) {
+    case VK_SHIFT: vk = key->MakeCode == 0x36 ? VK_RSHIFT : VK_LSHIFT; break;
+    case VK_CONTROL: vk = extended ? VK_RCONTROL : VK_LCONTROL; break;
+    case VK_MENU: vk = extended ? VK_RMENU : VK_LMENU; break;
+    }
+
+    int32_t mask = 0;
+    for (UINT i = 0; i < ARRAYSIZE(modifier_keys); ++i) {
+        if (vk == modifier_keys[i])
+            modifier_down[i] = (key->Flags & RI_KEY_BREAK) == 0;
+        if (modifier_down[i])
+            mask |= modifier_masks[i / 2];
+    }
+    return mask;
+}
+
 static const CaptureContext *find_context_locked(uint64_t id)
 {
     const CaptureContext *ctx = &g_ctxs[id % CAPTURE_CTX_CAP];
@@ -220,7 +254,7 @@ static void handle_raw_input(LPARAM lparam)
         const RAWKEYBOARD *kb = &ri->data.keyboard;
         uint16_t flags = (uint16_t)(kb->Flags & 0xFFFF);
         push_event(EV_KEY, flags, (int32_t)kb->VKey, (int32_t)kb->MakeCode,
-            (int32_t)kb->Message, 0);
+            (int32_t)kb->Message, capture_modifiers(kb));
     } else if (ri->header.dwType == RIM_TYPEMOUSE) {
         const RAWMOUSE *m = &ri->data.mouse;
         POINT pt = {0, 0};
@@ -254,9 +288,13 @@ static LRESULT CALLBACK capture_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPA
         handle_raw_input(lparam);
         return 0;
     case WM_WTSSESSION_CHANGE:
+        if (wparam == WTS_SESSION_UNLOCK)
+            sample_modifiers();
         push_event(EV_SESSION, (uint16_t)wparam, (int32_t)lparam, 0, 0, 0);
         return 0;
     case WM_POWERBROADCAST:
+        if (wparam == PBT_APMRESUMEAUTOMATIC)
+            sample_modifiers();
         push_event(EV_POWER, (uint16_t)wparam, 0, 0, 0, 0);
         return TRUE;
     case WM_DISPLAYCHANGE:
@@ -299,6 +337,7 @@ static DWORD WINAPI capture_thread_proc(LPVOID param)
     rids[1].usUsage = 0x02;     // Mouse
     rids[1].dwFlags = RIDEV_INPUTSINK;
     rids[1].hwndTarget = hwnd;
+    sample_modifiers();
     RegisterRawInputDevices(rids, 2, sizeof(RAWINPUTDEVICE));
 
     WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
