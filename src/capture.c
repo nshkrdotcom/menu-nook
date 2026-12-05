@@ -282,12 +282,17 @@ static DWORD WINAPI capture_thread_proc(LPVOID param)
     }
     g_cap_hwnd = hwnd;
 
-    RAWINPUTDEVICE rid;
-    rid.usUsagePage = 0x01; // Generic Desktop Controls
-    rid.usUsage = 0x02;     // Mouse
-    rid.dwFlags = RIDEV_INPUTSINK;
-    rid.hwndTarget = hwnd;
-    RegisterRawInputDevices(&rid, 1, sizeof(RAWINPUTDEVICE));
+    RAWINPUTDEVICE rids[2];
+    rids[0].usUsagePage = 0x01; // Generic Desktop Controls
+    rids[0].usUsage = 0x06;     // Keyboard
+    rids[0].dwFlags = RIDEV_INPUTSINK;
+    rids[0].hwndTarget = hwnd;
+
+    rids[1].usUsagePage = 0x01; // Generic Desktop Controls
+    rids[1].usUsage = 0x02;     // Mouse
+    rids[1].dwFlags = RIDEV_INPUTSINK;
+    rids[1].hwndTarget = hwnd;
+    RegisterRawInputDevices(rids, 2, sizeof(RAWINPUTDEVICE));
 
     WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
 
@@ -311,9 +316,11 @@ static DWORD WINAPI capture_thread_proc(LPVOID param)
     if (h_name) UnhookWinEvent(h_name);
     WTSUnRegisterSessionNotification(hwnd);
 
-    rid.dwFlags = RIDEV_REMOVE;
-    rid.hwndTarget = NULL;
-    RegisterRawInputDevices(&rid, 1, sizeof(RAWINPUTDEVICE));
+    rids[0].dwFlags = RIDEV_REMOVE;
+    rids[0].hwndTarget = NULL;
+    rids[1].dwFlags = RIDEV_REMOVE;
+    rids[1].hwndTarget = NULL;
+    RegisterRawInputDevices(rids, 2, sizeof(RAWINPUTDEVICE));
 
     g_cap_hwnd = NULL;
     InterlockedExchange(&g_running, 0);
