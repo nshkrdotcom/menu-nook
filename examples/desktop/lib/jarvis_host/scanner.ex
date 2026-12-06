@@ -1,0 +1,165 @@
+defmodule NookDesktop.JarvisHost.Scanner do
+  @moduledoc "Read-only Git status for a deliberately enrolled local checkout."
+  alias NookDesktop.JarvisHost.Process, as: Runner
+  @max_output 262_144
+  @args ~w(--no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c status.submoduleSummary=false)
+  @status ~w(status --porcelain=v2 -z --branch --untracked-files=normal --ignore-submodules=all --no-renames --no-ahead-behind)
+  defp env do
+    # Discard inherited Git environment overrides, tracing and executable paths.
+    reset = for {k, _} <- System.get_env(), String.starts_with?(String.upcase(k), "GIT_"),
+      do: {String.to_charlist(k), false}
+    overrides = [{~c"GIT_TERMINAL_PROMPT", ~c"0"}, {~c"GIT_OPTIONAL_LOCKS", ~c"0"},
+      {~c"GIT_CONFIG_COUNT", ~c"0"}, {~c"GIT_CONFIG_NOSYSTEM", ~c"1"},
+      {~c"GIT_CONFIG_GLOBAL", if(match?({:win32, _}, :os.type()), do: ~c"NUL", else: ~c"/dev/null")}]
+    Map.to_list(Map.merge(Map.new(reset), Map.new(overrides)))
+  end
+
+  def scan(project, _operation, registry) do
+    with {:ok, path, config} <- GenServer.call(registry, {:lookup, project}, 2_000),
+         {:ok, path} <- validate_root(path, config),
+         {:ok, raw} <- status(path, config),
+         {:ok, facts} <- parse(raw) do
+      {:ok, facts}
+    else
+      _ -> {:error, :scan_unavailable}
+    end
+  rescue
+    _ -> {:error, :scan_unavailable}
+  catch
+    :exit, _ -> {:error, :scan_unavailable}
+  end
+
+  def validate(path, config) do
+    with {:ok, canonical} <- validate_root(path, config),
+         {:ok, raw} <- status(canonical, config),
+         {:ok, _} <- parse(raw), do: {:ok, canonical}
+  end
+
+  defp validate_root(path, config) when is_binary(path) and byte_size(path) <= 2048 do
+    with true <- Path.type(path) == :absolute and not String.starts_with?(path, ["//", "\\\\"]),
+         true <- not String.contains?(path, [<<0>>, "\r", "\n", "\""]),
+         canonical = Path.expand(path),
+         true <- File.dir?(Path.join(canonical, ".git")),
+         true <- match?({:ok, %{type: :regular}}, File.lstat(Path.join(canonical, ".git/config"))),
+         :ok <- local_root(canonical, config) do
+      {:ok, canonical}
+    else
+      _ -> {:error, :invalid_checkout}
+    end
+  end
+  defp validate_root(_, _), do: {:error, :invalid_checkout}
+
+  defp local_root(path, config) do
+    case :os.type() do
+      {:win32, _} ->
+        if Runner.run(config.helper, ["--jarvis-checkout", path]) == {:ok, "OK"}, do: :ok, else: :error
+      _ ->
+        # Reject symlink components rather than silently follow them.
+        [root | parts] = Path.split(path) ++ [".git"]
+        {_, valid} = Enum.reduce(parts, {root, match?({:ok, %{type: :directory}}, File.lstat(root))}, fn part, {base, valid} ->
+          next = Path.join(base, part)
+          {next, valid and match?({:ok, %{type: :directory}}, File.lstat(next))}
+        end)
+        if valid, do: :ok, else: :error
+    end
+  end
+
+  defp status(path, config) do
+    # Git status can invoke configured clean filters. Refuse filter definitions
+    # and config includes instead of trusting repository-provided executables.
+    with {:ok, raw} <- run_git(path, config, :config),
+         true <- safe_config?(raw),
+         {:ok, result} <- run_git(path, config, :status) do
+      {:ok, result}
+    else
+      _ -> {:error, :unsafe_or_unavailable_checkout}
+    end
+  end
+
+  def safe_config?(raw) when is_binary(raw) and byte_size(raw) <= @max_output do
+    raw == "" or (:binary.last(raw) == 0 and Enum.all?(:binary.split(raw, <<0>>, [:global]), fn record ->
+      key = record |> :binary.split("\n") |> hd()
+      String.valid?(key) and not String.starts_with?(String.downcase(key), ["filter.", "include.", "includeif."]) and
+        String.downcase(key) not in ["core.worktree", "extensions.worktreeconfig"]
+    end))
+  end
+  def safe_config?(_), do: false
+
+  defp run_git(path, %{git: git, helper: helper}, kind) do
+    case :os.type() do
+      {:win32, _} ->
+        flag = if kind == :config, do: "--jarvis-config", else: "--jarvis-scan"
+        Runner.run(helper, [flag, git || "", path], env: env(), timeout: if(kind == :config, do: 3_000, else: 12_000))
+      _ ->
+        tail = if kind == :config, do: ~w(config --local --null --list --no-includes), else: @status
+        Runner.run(git, @args ++ ["-C", path, "--git-dir=" <> Path.join(path, ".git"), "--work-tree=" <> path] ++ tail,
+          env: env(), timeout: if(kind == :config, do: 2_000, else: 10_000))
+    end
+  end
+
+  defp valid_facts?(facts), do: Enum.all?(~w(staged modified untracked conflicted), &(facts[&1] in 0..1_000_000))
+
+  @doc "Parse fixed Git porcelain-v2 NUL-delimited records; discard all names and upstream details."
+  def parse(binary) when is_binary(binary) and byte_size(binary) in 1..@max_output do
+    if :binary.last(binary) != 0, do: {:error, :invalid_git_status}, else: parse_records(binary)
+  end
+  def parse(_), do: {:error, :invalid_git_status}
+
+  defp parse_records(binary) do
+    records = :binary.split(binary, <<0>>, [:global])
+
+    initial = %{
+      "branch" => nil,
+      "staged" => 0,
+      "modified" => 0,
+      "untracked" => 0,
+      "conflicted" => 0
+    }
+
+    result =
+      Enum.reduce_while(records, {:ok, initial, false}, fn record, {:ok, acc, head?} ->
+        case record do
+          <<"# branch.head ", branch::binary>> when not head? ->
+            if String.valid?(branch) and byte_size(branch) in 1..256 do
+              {:cont,
+               {:ok, Map.put(acc, "branch", if(branch == "(detached)", do: nil, else: branch)),
+                true}}
+            else
+              {:halt, {:error, :invalid_branch}}
+            end
+
+          <<"# branch.head ", _::binary>> ->
+            {:halt, {:error, :invalid_git_status}}
+
+          <<"# ", _::binary>> ->
+            {:cont, {:ok, acc, head?}}
+
+          <<"1 ", x, y, " ", _::binary>> ->
+            acc = if x != ?., do: Map.update!(acc, "staged", &(&1 + 1)), else: acc
+            acc = if y != ?., do: Map.update!(acc, "modified", &(&1 + 1)), else: acc
+            {:cont, {:ok, acc, head?}}
+
+          <<"u ", _::binary>> ->
+            {:cont, {:ok, Map.update!(acc, "conflicted", &(&1 + 1)), head?}}
+
+          <<"? ", _::binary>> ->
+            {:cont, {:ok, Map.update!(acc, "untracked", &(&1 + 1)), head?}}
+
+          "" ->
+            {:cont, {:ok, acc, head?}}
+
+          _ ->
+            {:halt, {:error, :invalid_git_status}}
+        end
+      end)
+
+    case result do
+      {:ok, facts, true} ->
+        if valid_facts?(facts), do: {:ok, facts}, else: {:error, :invalid_facts}
+
+      _ ->
+        {:error, :invalid_git_status}
+    end
+  end
+
+end

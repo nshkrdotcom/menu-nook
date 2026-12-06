@@ -1,0 +1,69 @@
+# Jarvis private native profile v1
+
+This is independent of `menu-nook-capture`, `menu-nook-clipboard`, provider-v1
+and the public diagnostics LiveView. The single owner-scoped local pipe is
+`\\.\pipe\menu-nook-jarvis-v1` (message mode, remote rejection, first-instance
+flag, one connection at a time). Same Windows user and local SYSTEM are trusted;
+this is not protection against a malicious same-user process or administrator.
+The installed owner-only profile is `%LOCALAPPDATA%\Menu Nook\Jarvis`.
+
+Desktop Lab rotates a 64-hex-character random credential in `wire.key` on each
+activity-adapter launch. The tray reads it only from the validated local private
+profile, and both roles authenticate with HMAC-SHA256 over the exact ASCII body
+using those 64 ASCII bytes as the key. No credential is sent in the wire body,
+URL, provider request, `tray.ini`, log or prompt. The native helper is a bounded
+stdio bridge to the pipe, not a server or a second BEAM. The helper has only
+fixed private-profile check, checkout check, config and read-only scan modes.
+
+```text
+J1 H host_session request_seq native_boot_or_- reminder_id_or_- mac\n
+J1 N host_session request_seq boot revision state engaged paused pair_or_- pair_ms accepted_or_- mac\n
+```
+
+A single space separates fields; the MAC is lower-case hex over everything
+before the space that precedes it. Frame cap 512 bytes. Host session and native
+boot: 32 lower-case hex characters. Host request sequence is strictly increasing
+with the launch credential; no arbitrary argument or extra field. Native
+revision increases on real coarse state changes; heartbeats can repeat the
+revision. States: `active`, `idle`, `locked`, `unknown`; engagement is `0`/`1`,
+true only when active. Native pause stops sampling, discards queued intent,
+rotates boot and clears pairing; resume rotates boot and samples current state.
+A request with a stale boot can discover the current boot but cannot admit a
+reminder. The host rejects stale challenge/role/version/revision, invalidates the
+canonical generation on loss/gap and uses a fresh `Jarvis.Host.Activity.seed/5`.
+The UI pin is not transmitted by native activity. On transport loss, the host
+pauses portable work; after a fresh authenticated unpaused snapshot it may
+resume unless the user explicitly paused the host. No queue of native samples.
+
+A deliberate tray pairing action creates a random 16-hex-character one-use code
+and opens the fixed `/jarvis` URL (default installed port 47291). Pair remaining
+lifetime is bounded in milliseconds. Host accepts at most 45 seconds and five
+attempts; a successful pair rotates the server-owned browser session (30-minute
+absolute limit). Credential rotation clears any previously offered native code.
+The console uses ordinary POST forms, same-origin and separate CSRF token;
+private data is escaped and never uses a LiveView reconnect or provider action.
+
+The response's accepted ID means the native generic presentation intent was
+admitted or already deduplicated, **not that Windows displayed a balloon**.
+The tray has a bounded in-memory 2,048-ID dedup set and one queued intent. The
+host acknowledges only `delivered_to_host` after a matching authenticated
+response. The actual native UI requests generic Shell notification text and
+opens the fixed route on click. There is no reliable correlated display receipt
+on the shared legacy tray icon yet. If tray and host both die between native
+admission and durable host acknowledgment, an at-least-once retry can display
+again; detail remains in the durable private inbox. Never manufacture `displayed`.
+
+The raw diagnostics feature is still opt-in at the provider and independent of
+this wire. Pair/Open/balloon click deliberately pause the legacy raw input
+producer before private typing. Do not manually resume raw capture until the
+private browser session is ended; complete separation during deliberate raw
+capture reenablement is a pending platform/privacy gate. Clipboard preview and
+provider-v1 contracts are unchanged.
+
+## Qualification status
+
+Source implementation candidate, not a qualified Windows protocol. Run native
+`/W4 /WX` build, real named pipe authentication, pause while BEAM is stalled,
+restart, actual shell notification and replay tests on the Windows host.
+Explicit-offset civil time is supported; named timezone/DST validation is not.
+See Desktop Lab README and the 00120 acceptance packet for exact commands.

@@ -1,0 +1,9 @@
+:root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
+body { margin: 0; } main { max-width: 900px; margin: auto; padding: 2rem 1rem; }
+h1, h2, h3 { margin-top: 1.5rem; } h1 { font-size: 1.8rem; }
+form { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem; margin: .6rem 0; }
+label { display: flex; flex-direction: column; gap: .25rem; flex: 1; min-width: 12rem; }
+input, textarea, button { font: inherit; padding: .5rem; border: 1px solid GrayText; border-radius: .35rem; }
+textarea { min-height: 5rem; } button { cursor: pointer; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid GrayText; padding: .8rem; border-radius: .35rem; max-height: 28rem; overflow: auto; }
+section { border: 1px solid GrayText; padding: 1rem; margin: .8rem 0; border-radius: .5rem; }
