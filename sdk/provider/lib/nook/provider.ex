@@ -66,6 +66,7 @@ defmodule Nook.Provider do
         port: Keyword.fetch!(state.opts, :port),
         thousand_island_options: [num_acceptors: 1, num_connections: 8, read_timeout: 2_000],
         http_options: [compress: false],
+        websocket_options: [compress: false, max_frame_size: 65_536, max_fragmented_message_size: 65_536],
         http_2_options: [enabled: false]
       )
 

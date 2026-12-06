@@ -18,7 +18,7 @@ defmodule NookDesktop.MixProject do
     ]
   end
 
-  def application, do: [mod: {NookDesktop, []}, extra_applications: [:logger, :crypto]]
+  def application, do: [mod: {NookDesktop, []}]
 
   defp deps do
     [
@@ -31,19 +31,17 @@ defmodule NookDesktop.MixProject do
   end
 
   defp jarvis_deps do
-    path = System.get_env("NOOK_JARVIS_APP_PATH")
-    ref = System.get_env("NOOK_JARVIS_GIT_REF")
+    case System.get_env("NOOK_JARVIS_APP_PATH") do
+      nil ->
+        []
 
-    dep = case {path, ref} do
-      {nil, nil} -> nil
-      {path, nil} -> {:jarvis, path: Path.expand(path)}
-      {nil, ref} ->
-        unless Regex.match?(~r/\A[0-9a-f]{40}\z/, ref), do: raise("NOOK_JARVIS_GIT_REF must be an exact commit SHA")
-        {:jarvis, git: "https://github.com/nshkrdotcom/jarvis.git", ref: ref, subdir: "apps/jarvis"}
-      _ -> raise("Select either NOOK_JARVIS_APP_PATH or NOOK_JARVIS_GIT_REF")
+      path ->
+        [
+          {:jarvis, path: Path.expand(path)},
+          {:exqlite, "0.40.0"},
+          {:ollixir, "0.2.1"}
+        ]
     end
-
-    if dep, do: [dep, {:exqlite, "0.40.0"}, {:ollixir, "0.2.1"}], else: []
   end
 
   defp package do

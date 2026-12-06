@@ -1,2 +1,2 @@
-ExUnit.start(exclude: [:real_checkout])
+ExUnit.start()
 {:ok, _} = Application.ensure_all_started(:phoenix)

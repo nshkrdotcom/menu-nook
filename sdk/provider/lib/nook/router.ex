@@ -51,6 +51,25 @@ defmodule Nook.Provider.Router do
     reply(conn, 200, view)
   end
 
+  defp dispatch(%{method: "GET", path_info: ["nook", "v1", "jarvis", "stream"]} = conn, config) do
+    if jarvis_allowed?(conn, config) do
+      Plug.Conn.upgrade_adapter(conn, :websocket, {Nook.Provider.JarvisSocket, config, [timeout: 15_000]})
+    else
+      reply(conn, 404, %{error: "not available"})
+    end
+  end
+
+  defp dispatch(%{method: "GET", path_info: ["nook", "v1", "jarvis", "status"]} = conn, config) do
+    if jarvis_allowed?(conn, config) do
+      case config.handler.jarvis_status() do
+        {:ok, status} -> reply(put_resp_header(conn, "cache-control", "no-store"), 200, status)
+        _ -> reply(conn, 503, %{error: "unavailable"})
+      end
+    else
+      reply(conn, 404, %{error: "not available"})
+    end
+  end
+
   defp dispatch(%{method: "GET", path_info: ["nook", "v1", "stream"]} = conn, config) do
     Plug.Conn.upgrade_adapter(conn, :websocket, {Nook.Provider.Socket, config, [timeout: 60_000]})
   end
@@ -76,6 +95,11 @@ defmodule Nook.Provider.Router do
   end
 
   defp dispatch(conn, _config), do: reply(conn, 404, %{error: "not found"})
+
+  defp jarvis_allowed?(conn, config) do
+    conn.host == "127.0.0.1" and get_req_header(conn, "origin") == [] and
+      function_exported?(config.handler, :jarvis_enabled?, 0) and config.handler.jarvis_enabled?()
+  end
 
   defp invoke(conn, config, boot, action, id, context) do
     %{actions: actions} = config.handler.snapshot()

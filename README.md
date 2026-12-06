@@ -48,10 +48,10 @@ Interactive Windows 11 Session (Single-User Trust Boundary)
 │   │   └── LiveView Console ──► 127.0.0.1:47291 (real-time browser-local telemetry UI)
 │   ├── examples/status (nook_status)
 │   │   └── Nook.Provider    ──► 127.0.0.1:43128 (read-only multi-BEAM example)
-│   └── Jarvis (optional library embedded in the Desktop Lab BEAM)
-│       ├── Separate authenticated native activity pipe, no raw capture
-│       ├── Private paired console, SQLite recall and confirmed actions
-│       └── Fixed local Ollama completion; no cloud fallback
+│   └── [Planned] jarvis (Single standalone BEAM release, separate Mix project)
+│       ├── Tier 0: Pure-Elixir Activity Aggregator (pipe → semantic episodes in ETS)
+│       ├── Tier 1: Local 16 GB GPU (`inference` + `ollixir`/`llama_cpp_sdk`, require_local: true)
+│       └── Tier 2: Cloud (`inference` / `codex_sdk` — sanitized :cloud_safe summaries only)
 ```
 
 ### Security Boundaries
@@ -59,7 +59,7 @@ Interactive Windows 11 Session (Single-User Trust Boundary)
 - **Loopback-Only HTTP/WS**: All provider endpoints (`43127`, `43128`, `47291`) bind strictly to `127.0.0.1` with `RELEASE_DISTRIBUTION=none` (no EPMD, no LAN exposure, no Windows Firewall rules). Provider actions require a 32–63 char per-provider Bearer token.
 - **Process Ownership Verification**: `menu-nook.exe --control` verifies the exact executable path (`QueryFullProcessImageNameW`) and TCP listener PID (`GetExtendedTcpTable`) before stopping either the tray or a BEAM release.
 - **Code Integrity**: Local builds auto-sign `out\menu-nook.exe` via `scripts/sign.ps1` using your Windows App Control for Business development certificate without weakening OS security policies.
-- **Private Jarvis profile (candidate)**: opt-in embedded runtime, separate authenticated owner-only pipe and private console. See [Desktop Lab setup](examples/desktop/README.md#opt-in-jarvis-private-console-implementation-candidate) and [native contract](protocol/jarvis-v1.md). This is not a qualified Windows release.
+- **Planned Locality Gate (Jarvis)**: Future LLM routing enforces privacy by **endpoint locality** (`require_local: true` → `127.0.0.1` only for raw/`:local_only` context) rather than by library name.
 
 ---
 
@@ -212,3 +212,10 @@ Enroll `instance=status-example` on `port=43128` with the same token in a free `
 ## License
 
 [MIT](LICENSE) © 2026 nshkrdotcom
+
+### Opt-in Jarvis activity
+
+A separately consented, minimized bidirectional stream can be enabled on a
+Desktop Lab provider. See [Desktop Lab configuration](examples/desktop/README.md#opt-in-jarvis-host)
+and [Jarvis activity v1](protocol/jarvis-activity-v1.md). The feature is off by
+default and does not forward the existing raw diagnostics pipe to Jarvis.

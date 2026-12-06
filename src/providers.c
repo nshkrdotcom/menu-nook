@@ -1,15 +1,20 @@
 #include "providers.h"
+#include "jarvis_wire.h"
 #include "../vendor/yyjson/yyjson.h"
 #include <winhttp.h>
 #include <shellapi.h>
 #include <strsafe.h>
 #include <stdlib.h>
+#include <limits.h>
+#include <stdio.h>
 #include <string.h>
 
 enum { MAX_PROVIDERS = 8, MAX_ACTIONS = 12, MAX_BODY = 16384 };
 enum {
     PROVIDER_CONSOLE = PROVIDER_COMMAND + MAX_PROVIDERS * MAX_ACTIONS,
-    PROVIDER_DASHBOARD = PROVIDER_CONSOLE + MAX_PROVIDERS
+    PROVIDER_DASHBOARD = PROVIDER_CONSOLE + MAX_PROVIDERS,
+    PROVIDER_JARVIS_ACTIVITY = PROVIDER_DASHBOARD + MAX_PROVIDERS,
+    PROVIDER_JARVIS_BRIEF = PROVIDER_JARVIS_ACTIVITY + MAX_PROVIDERS
 };
 
 typedef struct {
@@ -27,6 +32,7 @@ typedef struct {
     BOOL hotkey;
     BOOL desktop;
     BOOL stream;
+    BOOL jarvis_activity;
 } Profile;
 
 typedef struct {
@@ -62,11 +68,20 @@ static HWND surface;
 
 typedef struct {
     UINT index;
+    BOOL jarvis_activity;
     HANDLE thread;
     HINTERNET ws;
+    BOOL activity_ready;
+    BOOL activity_armed;
+    LONG activity_epoch;
+    char activity_status[16];
+    char brief_status[16];
+    WCHAR brief_text[1100];
+    ULONGLONG last_ack;
 } StreamSlot;
 
 static StreamSlot streams[MAX_PROVIDERS];
+static StreamSlot jarvis_streams[MAX_PROVIDERS];
 static HANDLE stream_stop_event;
 
 static BOOL notify_pending;
@@ -348,6 +363,128 @@ static void handle_stream_message(const char *buf, DWORD len)
     yyjson_doc_free(doc);
 }
 
+/* Dedicated opt-in channel. No raw-input, clipboard, window or path fields.
+   A native consent epoch breaks continuity even if a pause and resume happen
+   between polls. The worker, not the provider, owns the sampling decision. */
+static void disarm_activity_locked(StreamSlot *slot)
+{
+    if (slot->activity_armed) {
+        slot->activity_armed = FALSE;
+        SecureZeroMemory(slot->brief_text, sizeof(slot->brief_text));
+        slot->activity_epoch = slot->activity_epoch == LONG_MAX ? 0 : slot->activity_epoch + 1;
+    }
+}
+
+BOOL providers_activity_armed(void)
+{
+    BOOL armed = FALSE;
+    AcquireSRWLockShared(&gate);
+    for (UINT i = 0; i < profile_count; ++i)
+        if (jarvis_streams[i].activity_armed) armed = TRUE;
+    ReleaseSRWLockShared(&gate);
+    return armed;
+}
+
+void providers_pause_activity(void)
+{
+    AcquireSRWLockExclusive(&gate);
+    for (UINT i = 0; i < profile_count; ++i)
+        disarm_activity_locked(&jarvis_streams[i]);
+    ReleaseSRWLockExclusive(&gate);
+    PostMessageW(surface, PROVIDER_TOOLTIP, 0, 0);
+}
+
+void providers_activity_watchdog(void)
+{
+    BOOL changed = FALSE;
+    AcquireSRWLockExclusive(&gate);
+    for (UINT i = 0; i < profile_count; ++i) {
+        StreamSlot *slot = &jarvis_streams[i];
+        if (slot->activity_ready && GetTickCount64() - slot->last_ack >= 10000ULL) {
+            slot->activity_ready = FALSE;
+            disarm_activity_locked(slot);
+            changed = TRUE;
+        }
+    }
+    ReleaseSRWLockExclusive(&gate);
+    if (changed) PostMessageW(surface, PROVIDER_TOOLTIP, 0, 0);
+}
+
+static BOOL input_desktop_available(void)
+{
+    HDESK desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (!desktop) return FALSE;
+    WCHAR name[64];
+    DWORD needed = 0;
+    BOOL ok = GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), &needed) &&
+        !lstrcmpiW(name, L"Default");
+    CloseDesktop(desktop);
+    return ok;
+}
+
+static BOOL jarvis_message(StreamSlot *slot, HINTERNET ws, const char *buf, DWORD len,
+    uint64_t *expected, BOOL *awaiting_ack, LONG *sent_epoch)
+{
+    JarvisFrame frame;
+    if (!jarvis_wire_decode(buf, len, *expected, *awaiting_ack != FALSE, &frame))
+        return FALSE;
+    BOOL ok = FALSE;
+    if (!*awaiting_ack) {
+        const char *activity = "paused";
+        LONG epoch;
+        /* Serialize consent and state sampling; do not hold the gate during I/O. */
+        AcquireSRWLockExclusive(&gate);
+        if (slot->activity_armed) {
+            LASTINPUTINFO input = {.cbSize = sizeof(input)};
+            if (!input_desktop_available() || !GetLastInputInfo(&input)) {
+                disarm_activity_locked(slot);
+                activity = "unknown";
+            } else {
+                activity = (DWORD)(GetTickCount() - input.dwTime) < 30000U ? "active" : "idle";
+            }
+        }
+        epoch = slot->activity_epoch;
+        *sent_epoch = epoch;
+        ReleaseSRWLockExclusive(&gate);
+        PostMessageW(surface, PROVIDER_TOOLTIP, 0, 0);
+
+        char response[256];
+        int written = jarvis_wire_sample(response, sizeof(response), *expected,
+            frame.challenge, (uint32_t)epoch, activity);
+        if (written > 0 && WinHttpWebSocketSend(ws, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
+            response, (DWORD)written) == ERROR_SUCCESS) {
+            *awaiting_ack = TRUE;
+            ok = TRUE;
+        }
+    } else {
+        const char *activity = frame.state;
+        const char *brief = frame.brief;
+        const char *job = frame.job;
+        const char *commentary = frame.commentary;
+        AcquireSRWLockExclusive(&gate);
+        BOOL changed = strcmp(slot->activity_status, activity) || strcmp(slot->brief_status, brief);
+        strcpy_s(slot->activity_status, sizeof(slot->activity_status), activity);
+        strcpy_s(slot->brief_status, sizeof(slot->brief_status), brief);
+        slot->activity_ready = TRUE;
+        slot->last_ack = GetTickCount64();
+        SecureZeroMemory(slot->brief_text, sizeof(slot->brief_text));
+        if (slot->activity_armed && *sent_epoch == slot->activity_epoch &&
+            !strcmp(brief, "ready") && *job && *commentary)
+            text_field(slot->brief_text, ARRAYSIZE(slot->brief_text), commentary);
+        ReleaseSRWLockExclusive(&gate);
+        if (changed) {
+            Request refresh = {.refresh = TRUE};
+            enqueue(&refresh);
+        }
+        *awaiting_ack = FALSE;
+        ++*expected;
+        ok = TRUE;
+    }
+
+    SecureZeroMemory(&frame, sizeof(frame));
+    return ok;
+}
+
 static DWORD WINAPI run_stream_worker(void *param)
 {
     StreamSlot *slot = (StreamSlot *)param;
@@ -358,10 +495,14 @@ static DWORD WINAPI run_stream_worker(void *param)
     if (!session)
         return 0;
 
+    if (slot->jarvis_activity)
+        WinHttpSetTimeouts(session, 2000, 2000, 5000, 10000);
+
     DWORD backoff_ms = 1000;
     while (!canceled()) {
         HINTERNET conn = WinHttpConnect(session, L"127.0.0.1", profile->port, 0);
-        HINTERNET req = conn ? WinHttpOpenRequest(conn, L"GET", L"/nook/v1/stream", NULL,
+        HINTERNET req = conn ? WinHttpOpenRequest(conn, L"GET",
+            slot->jarvis_activity ? L"/nook/v1/jarvis/stream" : L"/nook/v1/stream", NULL,
             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0) : NULL;
         HINTERNET ws = NULL;
 
@@ -381,11 +522,20 @@ static DWORD WINAPI run_stream_worker(void *param)
         if (ws) {
             backoff_ms = 1000;
             AcquireSRWLockExclusive(&gate);
+            if (stopping) {
+                ReleaseSRWLockExclusive(&gate);
+                WinHttpCloseHandle(ws);
+                if (conn) WinHttpCloseHandle(conn);
+                break;
+            }
             slot->ws = ws;
             ReleaseSRWLockExclusive(&gate);
 
             char msg[8192];
             DWORD msg_len = 0;
+            uint64_t expected = 1;
+            BOOL awaiting_ack = FALSE;
+            LONG sent_epoch = 0;
             while (!canceled()) {
                 DWORD got = 0;
                 WINHTTP_WEB_SOCKET_BUFFER_TYPE btype = WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE;
@@ -396,17 +546,31 @@ static DWORD WINAPI run_stream_worker(void *param)
                 msg_len += got;
                 if (btype == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE) {
                     msg[msg_len] = '\0';
-                    handle_stream_message(msg, msg_len);
+                    if (slot->jarvis_activity) {
+                        if (!jarvis_message(slot, ws, msg, msg_len, &expected, &awaiting_ack, &sent_epoch))
+                            break;
+                    } else {
+                        handle_stream_message(msg, msg_len);
+                    }
                     msg_len = 0;
-                } else if (msg_len >= sizeof(msg) - 1) {
-                    msg_len = 0;
+                } else if (msg_len >= sizeof(msg) - 1 ||
+                    btype != WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE) {
+                    break;
                 }
             }
 
             AcquireSRWLockExclusive(&gate);
+            BOOL close_ws = slot->ws == ws;
             slot->ws = NULL;
+            slot->activity_ready = FALSE;
+            slot->last_ack = 0;
+            disarm_activity_locked(slot);
+            slot->activity_status[0] = '\0';
+            slot->brief_status[0] = '\0';
             ReleaseSRWLockExclusive(&gate);
-            WinHttpCloseHandle(ws);
+            SecureZeroMemory(msg, sizeof(msg));
+            PostMessageW(surface, PROVIDER_TOOLTIP, 0, 0);
+            if (close_ws) WinHttpCloseHandle(ws);
         }
 
         if (conn)
@@ -424,7 +588,7 @@ static DWORD WINAPI run_stream_worker(void *param)
     return 0;
 }
 
-void providers_start(HWND window, const WCHAR *ini)
+void providers_start(HWND window, const WCHAR *ini, BOOL activity_controls_ready)
 {
     surface = window;
     for (UINT i = 1; i <= MAX_PROVIDERS; ++i) {
@@ -448,6 +612,8 @@ void providers_start(HWND window, const WCHAR *ini)
         profile.hotkey = profile.desktop &&
             GetPrivateProfileIntW(section, L"desktop_hotkey", 0, ini) != 0;
         profile.stream = GetPrivateProfileIntW(section, L"stream", 0, ini) != 0;
+        profile.jarvis_activity = activity_controls_ready &&
+            GetPrivateProfileIntW(section, L"jarvis_activity", 0, ini) != 0;
         profiles[profile_count] = profile;
         StringCchCopyW(views[profile_count].status, ARRAYSIZE(views[profile_count].status), L"Connecting...");
         ++profile_count;
@@ -474,6 +640,11 @@ void providers_start(HWND window, const WCHAR *ini)
             streams[i].index = i;
             streams[i].thread = CreateThread(NULL, 0, run_stream_worker, &streams[i], 0, NULL);
         }
+        if (profiles[i].jarvis_activity) {
+            jarvis_streams[i].index = i;
+            jarvis_streams[i].jarvis_activity = TRUE;
+            jarvis_streams[i].thread = CreateThread(NULL, 0, run_stream_worker, &jarvis_streams[i], 0, NULL);
+        }
     }
 }
 
@@ -486,8 +657,14 @@ void providers_stop(HWND window)
     if (stream_stop_event)
         SetEvent(stream_stop_event);
     for (UINT i = 0; i < profile_count; ++i) {
-        if (streams[i].ws)
+        if (streams[i].ws) {
             WinHttpCloseHandle(streams[i].ws);
+            streams[i].ws = NULL;
+        }
+        if (jarvis_streams[i].ws) {
+            WinHttpCloseHandle(jarvis_streams[i].ws);
+            jarvis_streams[i].ws = NULL;
+        }
     }
     if (wake)
         SetEvent(wake);
@@ -498,6 +675,11 @@ void providers_stop(HWND window)
             WaitForSingleObject(streams[i].thread, 2500);
             CloseHandle(streams[i].thread);
             streams[i].thread = NULL;
+        }
+        if (jarvis_streams[i].thread) {
+            WaitForSingleObject(jarvis_streams[i].thread, 2500);
+            CloseHandle(jarvis_streams[i].thread);
+            jarvis_streams[i].thread = NULL;
         }
     }
     if (stream_stop_event) {
@@ -577,6 +759,17 @@ void providers_add_menu(HMENU menu)
             AppendMenuW(group, MF_STRING | MF_GRAYED, 0, view->runtime);
         for (UINT j = 0; j < view->count; ++j)
             AppendMenuW(group, MF_STRING, PROVIDER_COMMAND + i * MAX_ACTIONS + j, view->actions[j].label);
+        if (profiles[i].jarvis_activity) {
+            AcquireSRWLockShared(&gate);
+            BOOL armed = jarvis_streams[i].activity_armed;
+            BOOL ready = jarvis_streams[i].activity_ready;
+            BOOL has_brief = jarvis_streams[i].brief_text[0] != 0;
+            ReleaseSRWLockShared(&gate);
+            AppendMenuW(group, MF_STRING | ((!armed && !ready) ? MF_GRAYED : 0),
+                PROVIDER_JARVIS_ACTIVITY + i, armed ? L"Stop Jarvis activity" : L"Start Jarvis activity (pinned project)");
+            if (armed && has_brief)
+                AppendMenuW(group, MF_STRING, PROVIDER_JARVIS_BRIEF + i, L"Read latest local briefing...");
+        }
         if (profiles[i].console_cmd[0]) {
             AppendMenuW(group, MF_SEPARATOR, 0, NULL);
             AppendMenuW(group, MF_STRING, PROVIDER_CONSOLE + i, L"Open Console...");
@@ -644,6 +837,31 @@ BOOL providers_command(HWND window, UINT command)
                 CloseHandle(pi.hProcess);
             }
         }
+        return TRUE;
+    } else if (command >= PROVIDER_JARVIS_BRIEF && command < PROVIDER_JARVIS_BRIEF + profile_count) {
+        UINT idx = command - PROVIDER_JARVIS_BRIEF;
+        WCHAR text[1100] = {0};
+        AcquireSRWLockShared(&gate);
+        if (jarvis_streams[idx].activity_armed)
+            StringCchCopyW(text, ARRAYSIZE(text), jarvis_streams[idx].brief_text);
+        ReleaseSRWLockShared(&gate);
+        if (text[0])
+            MessageBoxW(window, text, L"Jarvis local commentary (not verified fact)", MB_OK | MB_ICONINFORMATION);
+        SecureZeroMemory(text, sizeof(text));
+        return TRUE;
+    } else if (command >= PROVIDER_JARVIS_ACTIVITY && command < PROVIDER_JARVIS_ACTIVITY + profile_count) {
+        UINT idx = command - PROVIDER_JARVIS_ACTIVITY;
+        AcquireSRWLockExclusive(&gate);
+        StreamSlot *slot = &jarvis_streams[idx];
+        if (slot->activity_armed) {
+            disarm_activity_locked(slot);
+        } else if (profiles[idx].jarvis_activity && slot->activity_ready &&
+            GetTickCount64() - slot->last_ack < 10000ULL) {
+            slot->activity_epoch = slot->activity_epoch == LONG_MAX ? 0 : slot->activity_epoch + 1;
+            slot->activity_armed = TRUE;
+        }
+        ReleaseSRWLockExclusive(&gate);
+        PostMessageW(window, PROVIDER_TOOLTIP, 0, 0);
         return TRUE;
     } else if (command >= PROVIDER_DASHBOARD && command < PROVIDER_DASHBOARD + profile_count) {
         const View *view = &menu_views[command - PROVIDER_DASHBOARD];

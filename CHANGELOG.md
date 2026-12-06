@@ -5,16 +5,6 @@ All notable changes to **Menu Nook** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased — Jarvis desktop integration candidate
-
-- Add separately provisioned private Jarvis profile and authenticated console.
-- Enroll ordinary local Git checkouts, scan read-only, pin, checkpoint and recall.
-- Add dedicated minimized native activity pipe, independent pause and generic
-  reminder admission; never infer actual display from transport acceptance.
-- Reuse local completion, exact approval, durable reminders and workflow drafts.
-- Add focused boundary and opt-in real-checkout SQLite restart tests. Windows
-  build and actual native acceptance remain pending.
-
 ## [Unreleased]
 
 ### Added

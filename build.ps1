@@ -15,7 +15,7 @@ if (!(Test-Path -LiteralPath $vcvars)) {
 Push-Location $PSScriptRoot
 try {
     New-Item -ItemType Directory -Path out -Force | Out-Null
-    $compile = 'rc /nologo /fo out\menu-nook.res res\menu-nook.rc && cl /nologo /TC /std:c17 /W4 /WX /O1 /GL /MT /DUNICODE /D_UNICODE /DYYJSON_READER_DEPTH_LIMIT=32 /DYYJSON_DISABLE_WRITER /DYYJSON_DISABLE_UTILS /Foout\\ /Feout\menu-nook.exe src\tray.c src\control.c src\settings.c src\capture.c src\clipboard.c src\capture_pipe.c src\providers.c src\jarvis_native.c vendor\yyjson\yyjson.c /link out\menu-nook.res /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF user32.lib gdi32.lib shell32.lib advapi32.lib bcrypt.lib winhttp.lib wtsapi32.lib iphlpapi.lib comctl32.lib /MANIFEST:EMBED /MANIFESTINPUT:app.manifest'
+    $compile = 'rc /nologo /fo out\menu-nook.res res\menu-nook.rc && cl /nologo /TC /std:c17 /W4 /WX /O1 /GL /MT /DUNICODE /D_UNICODE /DYYJSON_READER_DEPTH_LIMIT=32 /DYYJSON_DISABLE_WRITER /DYYJSON_DISABLE_UTILS /Foout\\ /Feout\menu-nook.exe src\tray.c src\control.c src\settings.c src\capture.c src\clipboard.c src\capture_pipe.c src\providers.c src\jarvis_wire.c vendor\yyjson\yyjson.c /link out\menu-nook.res /SUBSYSTEM:WINDOWS /LTCG /OPT:REF /OPT:ICF user32.lib gdi32.lib shell32.lib advapi32.lib winhttp.lib wtsapi32.lib iphlpapi.lib comctl32.lib /MANIFEST:EMBED /MANIFESTINPUT:app.manifest'
     & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $compile)
     if ($LASTEXITCODE -ne 0) {
         throw "Build failed with exit code $LASTEXITCODE."

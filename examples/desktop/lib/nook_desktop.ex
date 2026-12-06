@@ -33,7 +33,49 @@ defmodule NookDesktop do
     )
   end
 
-  defp jarvis_children, do: NookDesktop.JarvisHost.children()
+  defp jarvis_children do
+    case System.get_env("NOOK_JARVIS_DB") do
+      nil ->
+        []
+
+      path ->
+        unless Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
+          raise "NOOK_JARVIS_DB requires a build with NOOK_JARVIS_APP_PATH"
+        end
+
+        unless Path.type(path) == :absolute and File.dir?(Path.dirname(path)) do
+          raise "NOOK_JARVIS_DB must be an absolute path in an existing private directory"
+        end
+
+        {:ok, project} = NookDesktop.JarvisConfig.project(System.get_env("NOOK_JARVIS_PROJECT"))
+        {:ok, models} = NookDesktop.JarvisConfig.models(
+          System.get_env("NOOK_JARVIS_OLLAMA_MODELS") || System.get_env("NOOK_JARVIS_OLLAMA_MODEL")
+        )
+        routes = NookDesktop.JarvisConfig.routes(models)
+
+        [
+          {Jarvis,
+           name: NookDesktop.Jarvis,
+           profile: "desktop",
+           sources: ["desktop"],
+           projects: if(project, do: [project], else: []),
+           store: {Jarvis.Store.SQLite, path},
+           routes: routes}
+        ] ++
+          if project do
+            [{NookDesktop.JarvisBridge, project: project,
+              auto_brief: System.get_env("NOOK_JARVIS_AUTO_BRIEF") == "1"}]
+          else
+            []
+          end
+    end
+  end
+
+  def jarvis_enabled?, do: is_pid(Process.whereis(NookDesktop.JarvisBridge))
+  def jarvis_stream_open(owner), do: NookDesktop.JarvisBridge.open(owner)
+  def jarvis_stream_sample(owner, epoch, activity), do: NookDesktop.JarvisBridge.sample(owner, epoch, activity)
+  def jarvis_stream_close(owner), do: NookDesktop.JarvisBridge.close(owner)
+  def jarvis_status, do: NookDesktop.JarvisBridge.status()
 
   def start_dashboard do
     case NookDesktop.DashboardEndpoint.start_link() do
@@ -50,7 +92,7 @@ defmodule NookDesktop do
   def snapshot do
     dashboard_port = dashboard_port()
 
-    Agent.get(__MODULE__, fn %{count: count, desktop: desktop, capture_count: cap, last_ev: last} ->
+    legacy = Agent.get(__MODULE__, fn %{count: count, desktop: desktop, capture_count: cap, last_ev: last} ->
       cap_part = if cap > 0, do: " | Cap: #{cap} (#{last})", else: ""
 
       status =
@@ -79,6 +121,16 @@ defmodule NookDesktop do
         ]
       }
     end)
+
+    if jarvis_enabled?() do
+      case NookDesktop.JarvisBridge.menu() do
+        %{status: status, actions: actions} ->
+          %{legacy | status: status, actions: legacy.actions ++ actions}
+        _ -> legacy
+      end
+    else
+      legacy
+    end
   end
 
   defp dashboard_port do
@@ -124,6 +176,8 @@ defmodule NookDesktop do
     Nook.Provider.notify(instance, "Desktop Lab (BEAM)", "Live WebSocket push from Elixir!")
     :ok
   end
+
+  def invoke("jarvis." <> _ = action, nil), do: NookDesktop.JarvisBridge.invoke(action)
 
   def invoke(_, _), do: {:error, :unknown_action}
 end

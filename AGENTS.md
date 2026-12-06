@@ -7,3 +7,9 @@
 - Keep clipboard contents off the regular capture pipe and dashboard. The separate owner-only preview pipe requires explicit `clipboard_content=1` and serves one bounded snapshot at a time.
 - Keep shortcut creation in `scripts/install.ps1`, native control in `src/control.c`, and scripted lifecycle helpers in `scripts/nook-lifecycle.ps1`. Verify both shortcuts and lifecycle actions when changing installation or process management. Update the README when the user-facing workflow changes.
 - Run `./scripts/verify.ps1` for the native, Elixir, and running endpoint checks. Use `-Browser` on an unlocked desktop with the tray and release running to verify the live UI, including clearing its in-memory event buffer.
+
+- Keep the opt-in Jarvis activity stream separate from the diagnostics capture
+  and legacy provider push. Its contract is `protocol/jarvis-activity-v1.md`.
+  Never send raw input, titles, paths, clipboard, screenshots or audio through
+  this v1 stream. Native consent begins disarmed and is revoked independently.
+  Keep model selection local and explicitly configured; no cloud fallback.
