@@ -1,4 +1,5 @@
 #include "capture.h"
+#include "clipboard.h"
 #include <stdint.h>
 #include <wtsapi32.h>
 #include <strsafe.h>
@@ -18,7 +19,8 @@ enum {
     EV_WIN_GEOM = 7,
     EV_SESSION = 8,
     EV_POWER = 9,
-    EV_DISPLAY = 10
+    EV_DISPLAY = 10,
+    EV_CLIPBOARD = 11
 };
 
 enum {
@@ -148,16 +150,16 @@ static uint64_t capture_utc_ms(void)
     return (ticks.QuadPart - 116444736000000000ULL) / 10000ULL;
 }
 
-static void push_event_locked(uint16_t type, uint16_t flags,
-    int32_t a, int32_t b, int32_t c, int32_t d)
+static void push_event_locked_at(uint16_t type, uint16_t flags,
+    int32_t a, int32_t b, int32_t c, int32_t d, uint64_t tick, uint64_t utc)
 {
     CaptureEvent *ev = &g_ring[g_ring_head];
     ev->seq = ++g_total_events;
-    ev->ts_ms = GetTickCount64();
-    ev->utc_ms = capture_utc_ms();
+    ev->ts_ms = tick;
+    ev->utc_ms = utc;
     ev->type = type;
     ev->flags = flags;
-    ev->ctx_id = g_current_ctx_id;
+    ev->ctx_id = type == EV_CLIPBOARD ? 0 : g_current_ctx_id;
     ev->a = a;
     ev->b = b;
     ev->c = c;
@@ -168,6 +170,20 @@ static void push_event_locked(uint16_t type, uint16_t flags,
     for (UINT i = 0; i < ARRAYSIZE(g_capture_wakes); ++i)
         if (g_capture_wakes[i])
             SetEvent(g_capture_wakes[i]);
+}
+
+static void push_event_locked(uint16_t type, uint16_t flags,
+    int32_t a, int32_t b, int32_t c, int32_t d)
+{
+    push_event_locked_at(type, flags, a, b, c, d, GetTickCount64(), capture_utc_ms());
+}
+
+void capture_record_clipboard(DWORD sequence, uint16_t status, int32_t formats, int32_t count,
+    uint64_t tick, uint64_t utc)
+{
+    AcquireSRWLockExclusive(&g_lock);
+    push_event_locked_at(EV_CLIPBOARD, status, (int32_t)sequence, formats, count, 0, tick, utc);
+    ReleaseSRWLockExclusive(&g_lock);
 }
 
 static void push_event(uint16_t type, uint16_t flags,
@@ -287,6 +303,9 @@ static LRESULT CALLBACK capture_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPA
     case WM_INPUT:
         handle_raw_input(lparam);
         return 0;
+    case WM_CLIPBOARDUPDATE:
+        clipboard_queue();
+        return 0;
     case WM_WTSSESSION_CHANGE:
         if (wparam == WTS_SESSION_UNLOCK)
             sample_modifiers();
@@ -341,6 +360,7 @@ static DWORD WINAPI capture_thread_proc(LPVOID param)
     RegisterRawInputDevices(rids, 2, sizeof(RAWINPUTDEVICE));
 
     WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+    AddClipboardFormatListener(hwnd);
 
     HWINEVENTHOOK h_fg = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
         NULL, win_event_proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -361,6 +381,8 @@ static DWORD WINAPI capture_thread_proc(LPVOID param)
     if (h_loc) UnhookWinEvent(h_loc);
     if (h_name) UnhookWinEvent(h_name);
     WTSUnRegisterSessionNotification(hwnd);
+    RemoveClipboardFormatListener(hwnd);
+    clipboard_reset();
 
     rids[0].dwFlags = RIDEV_REMOVE;
     rids[0].hwndTarget = NULL;
@@ -501,6 +523,7 @@ static void stop_capture_thread(void)
 
 static void clear_capture_buffer(void)
 {
+    clipboard_reset();
     AcquireSRWLockExclusive(&g_lock);
     g_ring_head = 0;
     g_ring_count = 0;
@@ -711,6 +734,7 @@ static BOOL capture_filter_event(const CaptureEvent *ev, uint32_t mask)
     case EV_SESSION:
     case EV_POWER:
     case EV_DISPLAY:
+    case EV_CLIPBOARD:
         return (mask & CAPTURE_MASK_SYSTEM) != 0;
     default:
         return FALSE;
@@ -730,6 +754,7 @@ static const char *event_type_name(uint16_t type)
     case EV_SESSION: return "SESS";
     case EV_POWER: return "POWER";
     case EV_DISPLAY: return "DISP";
+    case EV_CLIPBOARD: return "CLIP";
     default: return "UNK";
     }
 }

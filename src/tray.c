@@ -2,6 +2,7 @@
 #include "control.h"
 #include "capture.h"
 #include "capture_pipe.h"
+#include "clipboard.h"
 #include "providers.h"
 #include "../res/resource.h"
 #include <shellapi.h>
@@ -137,6 +138,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
     case WM_DESTROY:
         capture_pipe_stop();
         capture_stop();
+        clipboard_stop();
         providers_stop(window);
         if (icon_added)
             Shell_NotifyIconW(NIM_DELETE, &icon);
@@ -215,6 +217,7 @@ static int run_tray(HINSTANCE instance)
     update_tooltip(watcher != INVALID_HANDLE_VALUE);
     add_icon();
 
+    clipboard_start(settings.ini);
     capture_start(instance, window);
     capture_pipe_start();
     providers_start(window, settings.ini);

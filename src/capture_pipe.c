@@ -1,5 +1,6 @@
 #include "capture_pipe.h"
 #include "capture.h"
+#include "clipboard.h"
 #include <sddl.h>
 #include <stdio.h>
 #include <string.h>
@@ -8,6 +9,9 @@
 #define CAPTURE_PIPE_NAME L"\\\\.\\pipe\\menu-nook-capture"
 #endif
 #define CAPTURE_PIPE_BUF_SIZE 32768
+#ifndef CLIPBOARD_PIPE_NAME
+#define CLIPBOARD_PIPE_NAME L"\\\\.\\pipe\\menu-nook-clipboard"
+#endif
 #define CAPTURE_MASK_ALL (CAPTURE_MASK_KEYS | CAPTURE_MASK_MOUSE | CAPTURE_MASK_WINDOWS | CAPTURE_MASK_SYSTEM)
 #define CAPTURE_FRAME_PREFIX "{\"bytes\":\"00000\","
 
@@ -15,9 +19,11 @@ typedef struct {
     HANDLE pipe;
     HANDLE wake;
     HANDLE thread;
+    BOOL clipboard;
 } PipeSlot;
 
 static PipeSlot g_slots[CAPTURE_MAX_CLIENTS];
+static PipeSlot g_clipboard_slot;
 static HANDLE g_pipe_stop;
 static char g_source[64];
 
@@ -113,7 +119,17 @@ static void serve_client(const PipeSlot *slot)
         char unexpected;
         DWORD read_size = 0;
         if (!ReadFile(pipe, &unexpected, 1, &read_size, &read_watch) && GetLastError() == ERROR_IO_PENDING) {
-            drain_capture(slot, peer_closed, write_done);
+            if (slot->clipboard) {
+                char frame[CLIP_FRAME_MAX];
+                size_t size = clipboard_snapshot_json(frame, sizeof(frame));
+                if (size && write_batch(pipe, frame, (DWORD)size, peer_closed, write_done)) {
+                    HANDLE waits[] = {g_pipe_stop, peer_closed};
+                    WaitForMultipleObjects(ARRAYSIZE(waits), waits, FALSE, 2000);
+                }
+                SecureZeroMemory(frame, sizeof(frame));
+            } else {
+                drain_capture(slot, peer_closed, write_done);
+            }
             cancel_io(pipe, &read_watch);
         }
     }
@@ -197,9 +213,35 @@ void capture_pipe_start(void)
         slot->thread = CreateThread(NULL, 0, pipe_worker, slot, 0, NULL);
         started = slot->thread != NULL;
     }
+    if (started && clipboard_content_enabled()) {
+        g_clipboard_slot.clipboard = TRUE;
+        g_clipboard_slot.pipe = CreateNamedPipeW(CLIPBOARD_PIPE_NAME,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1, CLIP_FRAME_MAX, 256, 0, &sa);
+        if (g_clipboard_slot.pipe != INVALID_HANDLE_VALUE)
+            g_clipboard_slot.thread = CreateThread(NULL, 0, pipe_worker, &g_clipboard_slot, 0, NULL);
+        if (!g_clipboard_slot.thread && g_clipboard_slot.pipe != INVALID_HANDLE_VALUE) {
+            CloseHandle(g_clipboard_slot.pipe);
+            g_clipboard_slot.pipe = NULL;
+        }
+    }
     LocalFree(sd);
     if (!started)
         capture_pipe_stop();
+}
+
+static void close_slot(PipeSlot *slot)
+{
+    if (slot->thread) {
+        WaitForSingleObject(slot->thread, INFINITE);
+        CloseHandle(slot->thread);
+    }
+    if (slot->wake)
+        CloseHandle(slot->wake);
+    if (slot->pipe && slot->pipe != INVALID_HANDLE_VALUE)
+        CloseHandle(slot->pipe);
+    *slot = (PipeSlot){0};
 }
 
 void capture_pipe_stop(void)
@@ -208,18 +250,10 @@ void capture_pipe_stop(void)
         SetEvent(g_pipe_stop);
 
     for (UINT i = 0; i < ARRAYSIZE(g_slots); ++i) {
-        PipeSlot *slot = &g_slots[i];
-        if (slot->thread) {
-            WaitForSingleObject(slot->thread, INFINITE);
-            CloseHandle(slot->thread);
-        }
         capture_set_wake_event(i, NULL);
-        if (slot->wake)
-            CloseHandle(slot->wake);
-        if (slot->pipe && slot->pipe != INVALID_HANDLE_VALUE)
-            CloseHandle(slot->pipe);
-        *slot = (PipeSlot){0};
+        close_slot(&g_slots[i]);
     }
+    close_slot(&g_clipboard_slot);
     if (g_pipe_stop) {
         CloseHandle(g_pipe_stop);
         g_pipe_stop = NULL;
