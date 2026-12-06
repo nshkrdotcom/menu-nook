@@ -39,8 +39,15 @@ function Focus-TestWindow {
     }
     [NookSmokeInput]::GetForegroundWindow() -eq $form.Handle -and $box.Focus()
 }
+function Wait-TestWindowFocus {
+    for ($attempt = 0; $attempt -lt 10; $attempt++) {
+        if (Focus-TestWindow) { return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    return $false
+}
 try {
-    if (!(Focus-TestWindow)) {
+    if (!(Wait-TestWindowFocus)) {
         throw 'The temporary test window was not focused.'
     }
     [Windows.Forms.SendKeys]::SendWait(('a' * 116))
@@ -58,7 +65,7 @@ try {
     $form.Hide()
     [Windows.Forms.Application]::DoEvents()
     Start-Sleep -Seconds 2
-    if (Focus-TestWindow) {
+    if (Wait-TestWindowFocus) {
         [Windows.Forms.SendKeys]::SendWait('b')
     }
 } finally {
