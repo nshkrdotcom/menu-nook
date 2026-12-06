@@ -127,13 +127,8 @@ static void read_files(Preview *preview, const BYTE *data, size_t length)
 
 static void inspect(Preview *preview)
 {
-    if (!OpenClipboard(NULL)) {
-        if (WaitForSingleObject(stop, 20) != WAIT_TIMEOUT || !OpenClipboard(NULL))
-            return;
-    }
     if (GetClipboardSequenceNumber() != preview->change.sequence) {
         preview->status = CLIP_SUPERSEDED;
-        CloseClipboard();
         return;
     }
 
@@ -155,6 +150,15 @@ static void inspect(Preview *preview)
             format = CF_UNICODETEXT;
     }
     if (format) {
+        if (!OpenClipboard(NULL)) {
+            if (WaitForSingleObject(stop, 20) != WAIT_TIMEOUT || !OpenClipboard(NULL))
+                return;
+        }
+        if (GetClipboardSequenceNumber() != preview->change.sequence) {
+            preview->status = CLIP_SUPERSEDED;
+            CloseClipboard();
+            return;
+        }
         HANDLE data = GetClipboardData(format);
         const void *memory = data ? GlobalLock(data) : NULL;
         if (memory) {
@@ -167,10 +171,10 @@ static void inspect(Preview *preview)
         }
         // Windows can advance this sequence when an owner renders the requested data.
         preview->change.sequence = GetClipboardSequenceNumber();
+        CloseClipboard();
     } else {
         preview->status = CLIP_METADATA;
     }
-    CloseClipboard();
 }
 
 static DWORD WINAPI clipboard_worker(void *unused)

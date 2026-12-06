@@ -4,13 +4,15 @@
 #include "capture_pipe.h"
 #include "clipboard.h"
 #include "providers.h"
+#include "jarvis_native.h"
 #include "../res/resource.h"
 #include <shellapi.h>
 #include <strsafe.h>
 #include <wchar.h>
 #include <wtsapi32.h>
 
-enum { TRAY_CALLBACK = WM_APP + 1, TRAY_ID = 1, MENU_OPEN = 100, MENU_EXIT, JARVIS_WATCHDOG = 42 };
+enum { TRAY_CALLBACK = WM_APP + 1, TRAY_ID = 1, MENU_OPEN = 100, MENU_EXIT, MENU_JARVIS_PAIR, MENU_JARVIS_PAUSE, MENU_JARVIS_OPEN,
+    JARVIS_TIMER = 40, JARVIS_WATCHDOG = 42 };
 
 static Settings settings;
 static UINT taskbar_created;
@@ -18,6 +20,7 @@ static NOTIFYICONDATAW icon;
 static BOOL icon_added;
 static unsigned long change_count;
 static BOOL watcher_ok;
+static BOOL jarvis_balloon;
 
 static void update_tooltip(BOOL watching)
 {
@@ -56,6 +59,7 @@ static void provider_result(BOOL success)
 {
     if (!icon_added)
         return;
+    jarvis_balloon = FALSE;
     icon.uFlags = NIF_INFO;
     icon.dwInfoFlags = success ? NIIF_INFO : NIIF_WARNING;
     StringCchCopyW(icon.szInfoTitle, ARRAYSIZE(icon.szInfoTitle), L"Menu Nook");
@@ -71,6 +75,7 @@ static void provider_notify(void)
     BOOL warn = FALSE;
     if (!icon_added || !providers_pop_notification(title, ARRAYSIZE(title), body, ARRAYSIZE(body), &warn))
         return;
+    jarvis_balloon = FALSE;
     icon.uFlags = NIF_INFO;
     icon.dwInfoFlags = warn ? NIIF_WARNING : NIIF_INFO;
     StringCchCopyW(icon.szInfoTitle, ARRAYSIZE(icon.szInfoTitle), title);
@@ -94,6 +99,12 @@ static void show_menu(HWND window)
     if (AppendMenuW(menu, MF_STRING, MENU_OPEN, L"Launch")) {
         capture_add_menu(menu);
         providers_add_menu(menu);
+        if (jarvis_native_enabled()) {
+            AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+            AppendMenuW(menu, MF_STRING | (jarvis_native_paused() ? MF_GRAYED : 0), MENU_JARVIS_PAIR, L"Pair Jarvis console");
+            AppendMenuW(menu, MF_STRING, MENU_JARVIS_OPEN, L"Open Jarvis console");
+            AppendMenuW(menu, MF_STRING, MENU_JARVIS_PAUSE, jarvis_native_paused() ? L"Resume Jarvis activity" : L"Pause Jarvis activity");
+        }
     }
     if (AppendMenuW(menu, MF_SEPARATOR, 0, NULL) &&
         AppendMenuW(menu, MF_STRING, MENU_EXIT, L"Exit")) {
@@ -109,6 +120,16 @@ static void show_menu(HWND window)
                 L"Menu Nook", MB_OK | MB_ICONERROR);
         else if (command == MENU_EXIT)
             PostMessageW(window, WM_CLOSE, 0, 0);
+        else if (command == MENU_JARVIS_PAIR) {
+            capture_stop(); /* Private console text must not enter raw diagnostic capture. */
+            jarvis_native_pair(window);
+        }
+        else if (command == MENU_JARVIS_OPEN) {
+            capture_stop();
+            jarvis_native_open(window);
+        }
+        else if (command == MENU_JARVIS_PAUSE)
+            jarvis_native_toggle_pause();
         else if (command && command != MENU_OPEN && !capture_command(window, command))
             providers_command(window, command);
     }
@@ -125,7 +146,14 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
     case TRAY_CALLBACK:
         if (LOWORD(lparam) == WM_CONTEXTMENU || LOWORD(lparam) == WM_RBUTTONUP)
             show_menu(window);
+        else if (LOWORD(lparam) == NIN_BALLOONUSERCLICK && jarvis_balloon) {
+            jarvis_balloon = FALSE;
+            capture_stop();
+            jarvis_native_open(window);
+        } else if (LOWORD(lparam) == NIN_BALLOONHIDE || LOWORD(lparam) == NIN_BALLOONTIMEOUT)
+            jarvis_balloon = FALSE;
         return 0;
+
     case WM_HOTKEY:
         if (wparam == PROVIDER_HOTKEY)
             providers_command(window, PROVIDER_HOTKEY);
@@ -141,8 +169,19 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         return 0;
     case WM_TIMER:
         if (wparam == JARVIS_WATCHDOG) providers_activity_watchdog();
+        if (wparam == JARVIS_TIMER) {
+            jarvis_native_sample(0);
+            if (icon_added && jarvis_native_take_reminder()) {
+                icon.uFlags = NIF_INFO;
+                icon.dwInfoFlags = NIIF_INFO;
+                StringCchCopyW(icon.szInfoTitle, ARRAYSIZE(icon.szInfoTitle), L"Jarvis");
+                StringCchCopyW(icon.szInfo, ARRAYSIZE(icon.szInfo), L"Jarvis reminder. Open the private console for details.");
+                jarvis_balloon = Shell_NotifyIconW(NIM_MODIFY, &icon);
+            }
+        }
         return 0;
     case WM_WTSSESSION_CHANGE:
+        jarvis_native_sample((UINT)wparam);
         if (wparam == WTS_SESSION_LOCK || wparam == WTS_SESSION_LOGOFF ||
             wparam == WTS_CONSOLE_DISCONNECT || wparam == WTS_REMOTE_DISCONNECT)
             providers_pause_activity();
@@ -153,6 +192,8 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
     case WM_DESTROY:
         providers_pause_activity();
         KillTimer(window, JARVIS_WATCHDOG);
+        KillTimer(window, JARVIS_TIMER);
+        jarvis_native_stop(window);
         WTSUnRegisterSessionNotification(window);
         capture_pipe_stop();
         capture_stop();
@@ -241,6 +282,8 @@ static int run_tray(HINSTANCE instance)
     BOOL session_events = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
     BOOL watchdog = SetTimer(window, JARVIS_WATCHDOG, 1000, NULL) != 0;
     providers_start(window, settings.ini, session_events && watchdog);
+    if (jarvis_native_start(window))
+        SetTimer(window, JARVIS_TIMER, 500, NULL);
     int result = run_loop(watcher);
     if (IsWindow(window))
         DestroyWindow(window);
@@ -257,6 +300,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command, int s
         WCHAR **args = CommandLineToArgvW(GetCommandLineW(), &count);
         if (!args)
             return 1;
+        if (count >= 2 && !wcsncmp(args[1], L"--jarvis-", 9)) {
+            int result = jarvis_native_helper(count, args);
+            LocalFree(args);
+            return result;
+        }
         if (count >= 2 && !wcscmp(args[1], L"--control")) {
             int result = count <= 3 ? control_run(instance) : 1;
             LocalFree(args);

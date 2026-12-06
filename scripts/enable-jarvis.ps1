@@ -41,7 +41,7 @@ if (!(Test-Path -LiteralPath $dir)) {
         [void][IO.Directory]::CreateDirectory($dir, $acl)
     } else {
         # PowerShell 7 exposes the ACL overload through FileSystemAclExtensions.
-        [void][IO.FileSystemAclExtensions]::CreateDirectory([IO.DirectoryInfo]::new($dir), $acl)
+        [void][IO.FileSystemAclExtensions]::CreateDirectory($acl, $dir)
     }
 }
 # Do not repair existing broad permissions silently; the native checker must

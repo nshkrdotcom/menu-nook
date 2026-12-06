@@ -34,11 +34,12 @@ defmodule NookDesktop do
   end
 
   defp jarvis_children do
-    case System.get_env("NOOK_JARVIS_DB") do
+    case System.get_env("NOOK_JARVIS_PROJECT") do
       nil ->
-        []
+        NookDesktop.JarvisHost.children()
 
-      path ->
+      project_id ->
+        path = System.fetch_env!("NOOK_JARVIS_DB")
         unless Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
           raise "NOOK_JARVIS_DB requires a build with NOOK_JARVIS_APP_PATH"
         end
@@ -47,7 +48,7 @@ defmodule NookDesktop do
           raise "NOOK_JARVIS_DB must be an absolute path in an existing private directory"
         end
 
-        {:ok, project} = NookDesktop.JarvisConfig.project(System.get_env("NOOK_JARVIS_PROJECT"))
+        {:ok, project} = NookDesktop.JarvisConfig.project(project_id)
         {:ok, models} = NookDesktop.JarvisConfig.models(
           System.get_env("NOOK_JARVIS_OLLAMA_MODELS") || System.get_env("NOOK_JARVIS_OLLAMA_MODEL")
         )
@@ -58,16 +59,12 @@ defmodule NookDesktop do
            name: NookDesktop.Jarvis,
            profile: "desktop",
            sources: ["desktop"],
-           projects: if(project, do: [project], else: []),
+           projects: [project],
            store: {Jarvis.Store.SQLite, path},
-           routes: routes}
-        ] ++
-          if project do
-            [{NookDesktop.JarvisBridge, project: project,
-              auto_brief: System.get_env("NOOK_JARVIS_AUTO_BRIEF") == "1"}]
-          else
-            []
-          end
+           routes: routes},
+          {NookDesktop.JarvisBridge,
+           project: project, auto_brief: System.get_env("NOOK_JARVIS_AUTO_BRIEF") == "1"}
+        ]
     end
   end
 

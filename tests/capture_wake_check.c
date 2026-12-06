@@ -72,6 +72,12 @@ static yyjson_val *check_hello(yyjson_doc *doc, uint64_t cursor)
     return root;
 }
 
+static DWORD WINAPI inspect_metadata(void *preview)
+{
+    inspect(preview);
+    return 0;
+}
+
 static void check_clipboard_pipe(void)
 {
     HWINSTA original_station = GetProcessWindowStation();
@@ -89,6 +95,18 @@ static void check_clipboard_pipe(void)
     memcpy(data, value, sizeof(value));
     GlobalUnlock(memory);
     require_test(SetClipboardData(CF_UNICODETEXT, memory) != NULL, "write private clipboard failed");
+    Preview locked = {
+        .change.sequence = GetClipboardSequenceNumber(),
+        .count = -1,
+        .status = CLIP_UNAVAILABLE
+    };
+    // An open clipboard still exposes format metadata.
+    HANDLE metadata_thread = CreateThread(NULL, 0, inspect_metadata, &locked, 0, NULL);
+    require_test(metadata_thread && WaitForSingleObject(metadata_thread, 1000) == WAIT_OBJECT_0,
+        "metadata reader did not finish");
+    CloseHandle(metadata_thread);
+    require_test(locked.status == CLIP_METADATA && (locked.formats & CLIP_FORMAT_TEXT),
+        "metadata unavailable while clipboard was open");
     CloseClipboard();
 
     WCHAR directory[MAX_PATH], ini[MAX_PATH];

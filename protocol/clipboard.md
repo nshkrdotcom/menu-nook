@@ -12,7 +12,7 @@ The regular `menu-nook-capture` pipe sends a `CLIP` event. Its fields are:
 | `c` | Complete text length in UTF-8 bytes or file count if known, or -1 |
 | `f` | 0 metadata, 1 captured, 2 truncated, 3 unavailable, 4 superseded |
 
-Metadata-only capture checks available formats without requesting contents. A newer notification may supersede a pending sample. Clipboard lock contention or unreadable data can produce an unavailable result.
+Metadata-only capture checks available formats without opening the clipboard or requesting contents. A newer notification may supersede a pending sample. Clipboard lock contention or unreadable data can produce an unavailable result.
 
 ## Opt-in preview
 
