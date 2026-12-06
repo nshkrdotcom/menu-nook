@@ -236,7 +236,7 @@ static BOOL launch_provider(const Enrollment *config, HANDLE *process)
     const WCHAR *names[] = {L"NOOK_CONTROL_RELEASE", L"NOOK_CONTROL_ROOT", L"NOOK_EXAMPLE_TOKEN",
         L"NOOK_EXAMPLE_PORT", L"NOOK_EXAMPLE_INSTANCE", L"RELEASE_DISTRIBUTION", L"ERL_AFLAGS"};
     const WCHAR *values[] = {release, config->release, config->token, port, L"desktop-example",
-        L"none", L"+S 2:2 +SDcpu 1 +SDio 1"};
+        L"none", L"+S 2:2 +SDcpu 1"};
     WCHAR *previous[ARRAYSIZE(names)] = {0};
     UINT changed = 0;
     for (; changed < ARRAYSIZE(names); ++changed) {

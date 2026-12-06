@@ -60,6 +60,11 @@ try {
     if ($page.StatusCode -ne 200 -or !$page.Content.Contains('Desktop capture')) {
         throw 'Dashboard endpoint check failed.'
     }
+    # The HTML can respond while a blocked capture pipe starves filesystem reads.
+    $style = Invoke-WebRequest -Uri ([uri]::new([uri]$url, '/assets/dashboard.css')) -UseBasicParsing -TimeoutSec 3
+    if ($style.StatusCode -ne 200 -or $style.Headers['Content-Type'] -notlike 'text/css*') {
+        throw 'Dashboard stylesheet endpoint check failed.'
+    }
     Write-Host 'Live provider v1 and dashboard HTTP checks passed.'
 
     if ($Browser) {

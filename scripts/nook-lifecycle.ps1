@@ -178,7 +178,7 @@ function Start-NookDemo($Nook, $Enrollment) {
         $start.EnvironmentVariables['NOOK_EXAMPLE_TOKEN'] = $Enrollment.Token
         $start.EnvironmentVariables['NOOK_EXAMPLE_PORT'] = [string]$Enrollment.Port
         $start.EnvironmentVariables['NOOK_EXAMPLE_INSTANCE'] = 'desktop-example'
-        $start.EnvironmentVariables['ERL_AFLAGS'] = '+S 2:2 +SDcpu 1 +SDio 1'
+        $start.EnvironmentVariables['ERL_AFLAGS'] = '+S 2:2 +SDcpu 1'
         $process = [Diagnostics.Process]::Start($start)
         try {
             for ($i = 0; $i -lt 25; $i++) {
