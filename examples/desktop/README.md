@@ -41,3 +41,17 @@ For an interactive `iex -S mix` session on the enrolled port:
 ## License
 
 MIT License — Copyright (c) 2026 nshkrdotcom. See [LICENSE](LICENSE) for details.
+
+
+## Opt-in Jarvis host
+
+Set `NOOK_JARVIS_APP_PATH` to the absolute path to `apps/jarvis` in a full
+Jarvis checkout before running `mix deps.get` and building the release. Set
+`NOOK_JARVIS_DB` at runtime to an absolute SQLite file path inside an existing
+directory restricted to the desktop user. Set `NOOK_JARVIS_OLLAMA_MODEL` to
+configure an installed model on the local Ollama service at
+`http://127.0.0.1:11434`.
+
+This wiring starts one named Jarvis instance inside the existing release. The
+native activity transport, authenticated console, project enrollment and tray
+receipt integration are follow-up host work.

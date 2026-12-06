@@ -28,9 +28,64 @@ defmodule NookDesktop do
         Supervisor.child_spec(NookDesktop.DashboardEndpoint,
           start: {__MODULE__, :start_dashboard, []}
         )
-      ],
+      ] ++ jarvis_children(),
       strategy: :one_for_one
     )
+  end
+
+  defp jarvis_children do
+    case System.get_env("NOOK_JARVIS_DB") do
+      nil ->
+        []
+
+      path ->
+        unless Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
+          raise "NOOK_JARVIS_DB requires a build with NOOK_JARVIS_APP_PATH"
+        end
+
+        unless Path.type(path) == :absolute and File.dir?(Path.dirname(path)) do
+          raise "NOOK_JARVIS_DB must be an absolute path in an existing private directory"
+        end
+
+        [
+          {Jarvis,
+           name: NookDesktop.Jarvis,
+           profile: "desktop",
+           sources: ["desktop"],
+           store: {Jarvis.Store.SQLite, path},
+           routes: jarvis_routes()}
+        ]
+    end
+  end
+
+  defp jarvis_routes do
+    case System.get_env("NOOK_JARVIS_OLLAMA_MODEL") do
+      nil ->
+        []
+
+      model ->
+        endpoint = "http://127.0.0.1:11434"
+        client_module = Inference.Client
+
+        client =
+          client_module.new!(
+            adapter: Inference.Adapters.Ollixir,
+            model: model,
+            adapter_opts: [base_url: endpoint]
+          )
+
+        [
+          struct!(Jarvis.Cognition.Route,
+            id: "ollama-local",
+            mode: :local,
+            client: client,
+            destination: endpoint,
+            account: "local",
+            qualified?: true,
+            structured?: false
+          )
+        ]
+    end
   end
 
   def start_dashboard do

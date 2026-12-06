@@ -9,7 +9,8 @@ defmodule NookDesktop.MixProject do
       app: :nook_desktop,
       version: @version,
       elixir: "~> 1.18",
-      description: "Desktop Lab reference provider and Phoenix LiveView telemetry dashboard for Menu Nook.",
+      description:
+        "Desktop Lab reference provider and Phoenix LiveView telemetry dashboard for Menu Nook.",
       aliases: [test: "test --no-start"],
       package: package(),
       docs: docs(),
@@ -26,7 +27,21 @@ defmodule NookDesktop.MixProject do
       {:phoenix_live_view, "~> 1.1.0"},
       {:phoenix_html, "~> 4.0"},
       {:ex_doc, "~> 0.37", only: :dev, runtime: false}
-    ]
+    ] ++ jarvis_deps()
+  end
+
+  defp jarvis_deps do
+    case System.get_env("NOOK_JARVIS_APP_PATH") do
+      nil ->
+        []
+
+      path ->
+        [
+          {:jarvis, path: Path.expand(path)},
+          {:exqlite, "0.40.0"},
+          {:ollixir, "0.2.1"}
+        ]
+    end
   end
 
   defp package do
@@ -47,10 +62,10 @@ defmodule NookDesktop.MixProject do
       extras: [
         "README.md": [title: "Overview"],
         "CHANGELOG.md": [title: "Changelog"],
-        "LICENSE": [title: "License"]
+        LICENSE: [title: "License"]
       ],
       groups_for_modules: [
-        "Application": [NookDesktop],
+        Application: [NookDesktop],
         "Capture & Store": [NookDesktop.CaptureEvent, NookDesktop.CaptureStore],
         "LiveView Dashboard": [
           NookDesktop.DashboardEndpoint,
