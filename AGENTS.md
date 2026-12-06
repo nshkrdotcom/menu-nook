@@ -13,3 +13,33 @@
   Never send raw input, titles, paths, clipboard, screenshots or audio through
   this v1 stream. Native consent begins disarmed and is revoked independently.
   Keep model selection local and explicitly configured; no cloud fallback.
+
+## Signed Windows release builds
+
+- On this workstation, Smart App Control is Off. The separate App Control for
+  Business (WDAC) policy `PersonalAppControl` enforces user-mode code integrity
+  with Intelligent Security Graph reputation and an allow rule for
+  `CN=Personal Development Signing`. Use the normal development account
+  without elevation. Routine builds require no policy changes.
+- Run `./build.ps1` from the repository root. It produces the optimized native
+  release at `out/menu-nook.exe` and runs `scripts/sign.ps1` after linking when
+  signing is configured. `MENU_NOOK_SIGN_THUMBPRINT` takes precedence over
+  `certificate_thumbprint` in
+  `%USERPROFILE%/.config/menu-nook/development-signing.json`. Configure one
+  before building a signed release. The certificate and its non-exportable
+  private key live in `Cert:\CurrentUser\My` under the development account.
+- Before installing, confirm the build reported successful signing for
+  `out/menu-nook.exe`. The signing helper verifies the configured signer and
+  accepts Authenticode `Valid` or the specific untrusted-root result expected
+  for this WDAC-trusted signer. Keep the certificate out of Trusted Root and
+  preserve vendor signatures on dependencies such as Erlang.
+- Run `./scripts/install.ps1 -Start` to update and launch the native tray.
+  The installer copies the signed executable to
+  `%LOCALAPPDATA%/Programs/Menu Nook/menu-nook.exe`, verifies its SHA-256 hash
+  against the build and preserves the existing tray configuration. Signature
+  verification happens at build time. Add `-Demo` when enrolling the packaged
+  Desktop Lab provider as described above.
+- For a policy block, check `CiTool.exe -lp` and the
+  `Microsoft-Windows-CodeIntegrity/Operational` log for the exact file and
+  policy. Workstation runbooks are in `../docs/20261205/windows_app_control/`
+  relative to this repository.
