@@ -37,11 +37,13 @@ defmodule NookDesktop.JarvisHost.Console do
   end
 
   defp dispatch(%{method: "GET"} = conn) do
-    case H.Session.get(conn.req_cookies[@cookie]) do
-      {:ok, session, previews} -> page(fetch_query_params(conn), session, previews)
-      _ -> respond(conn, 401, pairing())
+    if get_req_header(conn, "sec-fetch-site") == ["cross-site"] do
+      respond(conn, 403, "<p>Open Jarvis from Menu Nook.</p>")
+    else
+      open_page(conn)
     end
   end
+
   defp dispatch(%{method: "POST"} = conn) do
     with true <- same_origin?(conn),
          [type] <- get_req_header(conn, "content-type"),
@@ -55,12 +57,17 @@ defmodule NookDesktop.JarvisHost.Console do
   end
   defp dispatch(conn), do: respond(conn, 405, "<p>Method not allowed.</p>")
 
-  defp post(conn, %{"action" => "pair", "code" => code} = params) when map_size(params) == 2 do
-    case H.Session.pair(String.downcase(String.trim(code))) do
-      {:ok, session} ->
-        conn |> put_resp_cookie(@cookie, session.token, http_only: true, same_site: "Strict", max_age: 1800, path: "/jarvis", secure: false)
-        |> redirect_to(nil)
-      _ -> respond(conn, 403, pairing() <> "<p>Pairing rejected. Request a fresh code from the tray.</p>")
+  defp open_page(conn) do
+    conn = fetch_query_params(conn)
+
+    case H.Session.get(conn.req_cookies[@cookie]) do
+      {:ok, session, previews} -> page(conn, session, previews)
+      _ ->
+        {:ok, session} = H.Session.open()
+        conn
+        |> put_resp_cookie(@cookie, session.token, http_only: true, same_site: "Strict",
+          max_age: 1800, path: "/jarvis", secure: false)
+        |> page(session, %{})
     end
   end
   defp post(conn, params) do
@@ -194,7 +201,7 @@ defmodule NookDesktop.JarvisHost.Console do
     # Do not render any private projection after expiry or session rotation.
     case H.Session.get(session.token) do
       {:ok, _, _} -> render_page(conn, session, previews, project, notice)
-      _ -> respond(conn, 401, pairing())
+      _ -> respond(conn, 401, "<p>Session expired. Reload the console.</p>")
     end
   end
   defp render_page(conn, session, previews, project, notice) do
@@ -215,7 +222,7 @@ defmodule NookDesktop.JarvisHost.Console do
         form(session, selected, "confirm", hidden, "Confirm exact action") <>
         form(session, selected, "deny", hidden, "Deny") <> "</section>"
     end)
-    body = ["<h2>Private profile</h2><p>Keep legacy raw diagnostic capture paused while entering private content. Pair/Open from the native tray pauses it deliberately; resume capture only after ending the private session.</p><p>", e(notice), "</p>", pre(health), pre(status),
+    body = ["<h2>Private profile</h2><p>Keep legacy raw diagnostic capture paused while entering private content. Opening Jarvis from the tray pauses capture.</p><p>", e(notice), "</p>", pre(health), pre(status),
       "<p><a href=\"/jarvis#{if selected, do: "?project=" <> e(selected), else: ""}\">Refresh receipts</a></p>",
       form(session, selected, "pause", "", "Pause host"), form(session, selected, "resume", "", "Resume host"),
       form(session, selected, "logout", "", "End browser session"), "<h2>Projects</h2><ul>", navigation, "</ul>",
@@ -266,7 +273,6 @@ defmodule NookDesktop.JarvisHost.Console do
       form(session, id, "forget", input("forget_id", "Project ID", 64), "Forget project")]
   end
 
-  defp pairing, do: "<p>Use the native Menu Nook tray's Pair Jarvis console action. Enter its one-use code here.</p><form method=\"post\" action=\"/jarvis\"><input type=\"hidden\" name=\"action\" value=\"pair\"><label>Pairing code <input name=\"code\" required maxlength=\"16\" autocomplete=\"off\"></label><button>Pair</button></form>"
   defp form(session, project, action, fields, label) do
     "<form method=\"post\" action=\"/jarvis\">" <> hidden("csrf", session.csrf) <> hidden("action", action) <>
       hidden("project", project || "") <> fields <> "<button>#{e(label)}</button></form>"

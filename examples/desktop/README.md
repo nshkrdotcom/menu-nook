@@ -94,12 +94,10 @@ profile out of Git and delivery archives. `NOOK_JARVIS_DB` remains an explicit
 run override for isolated qualification; on Windows use `jarvis.sqlite3` in a
 validated private parent plus `NOOK_JARVIS_NATIVE` pointing to the matching
 built executable, and `NOOK_JARVIS_GIT` for the explicit Git executable.
-Native pairing uses the installed fixed profile and default dashboard port.
-
-Right-click the tray, **Pair Jarvis console**, enter the short-lived code in
-`http://127.0.0.1:47291/jarvis` after the next authenticated poll. The native
-pair/open action pauses legacy raw capture to avoid recording private typing;
-do not manually resume capture until ending the private browser session.
+Right-click the tray and choose **Open Jarvis console**. The tray pauses raw
+diagnostic capture and opens `http://127.0.0.1:47291/jarvis` directly.
+The console is accessible to browsers and processes on this trusted PC.
+Keep capture paused while entering private text.
 Enroll a deliberately selected ordinary local checkout (no UNC, junction or
 symlink components, linked worktrees or repository-configured clean filters).
 Pin it, scan, check the correlated receipt and save a reviewed checkpoint. The

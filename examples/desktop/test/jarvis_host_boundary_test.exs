@@ -28,25 +28,11 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     assert Activity.fresh?(old, %{old | boot: @host, revision: 1})
   end
 
-  test "one-use pairing, attempt bound and expiration; session rotates" do
+  test "local browser sessions rotate and can be revoked" do
     start_supervised!(Session)
-    first = String.duplicate("1", 16)
-    assert :ok = Session.offer(first, 60_000)
-    assert {:ok, session} = Session.pair(first)
+    assert {:ok, session} = Session.open()
     assert {:ok, ^session, %{}} = Session.get(session.token)
-    assert :ok = Session.offer(first, 60_000)
-    assert {:error, :pairing_denied} = Session.pair(first)
-    second = String.duplicate("2", 16)
-    assert :ok = Session.offer(second, 60_000)
-    for _ <- 1..5, do: assert({:error, :pairing_denied} = Session.pair("wrong"))
-    assert {:error, :pairing_denied} = Session.pair(second)
-    third = String.duplicate("3", 16)
-    assert :ok = Session.offer(third, 1)
-    Process.sleep(10)
-    assert {:error, :pairing_denied} = Session.pair(third)
-    fourth = String.duplicate("4", 16)
-    assert :ok = Session.offer(fourth, 60_000)
-    assert {:ok, rotated} = Session.pair(fourth)
+    assert {:ok, rotated} = Session.open()
     refute rotated.token == session.token
     assert {:error, :unauthenticated} = Session.get(session.token)
     assert :ok = Session.revoke(rotated.token)

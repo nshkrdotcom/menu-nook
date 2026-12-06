@@ -27,7 +27,7 @@ with the launch credential; no arbitrary argument or extra field. Native
 revision increases on real coarse state changes; heartbeats can repeat the
 revision. States: `active`, `idle`, `locked`, `unknown`; engagement is `0`/`1`,
 true only when active. Native pause stops sampling, discards queued intent,
-rotates boot and clears pairing; resume rotates boot and samples current state.
+rotates boot; resume rotates boot and samples current state.
 A request with a stale boot can discover the current boot but cannot admit a
 reminder. The host rejects stale challenge/role/version/revision, invalidates the
 canonical generation on loss/gap and uses a fresh `Jarvis.Host.Activity.seed/5`.
@@ -35,11 +35,9 @@ The UI pin is not transmitted by native activity. On transport loss, the host
 pauses portable work; after a fresh authenticated unpaused snapshot it may
 resume unless the user explicitly paused the host. No queue of native samples.
 
-A deliberate tray pairing action creates a random 16-hex-character one-use code
-and opens the fixed `/jarvis` URL (default installed port 47291). Pair remaining
-lifetime is bounded in milliseconds. Host accepts at most 45 seconds and five
-attempts; a successful pair rotates the server-owned browser session (30-minute
-absolute limit). Credential rotation clears any previously offered native code.
+The former pairing fields are reserved and the native sender emits `- 0`.
+The tray opens the loopback console directly. Browser sessions still expire
+after 30 minutes and bind previews to exact approvals.
 The console uses ordinary POST forms, same-origin and separate CSRF token;
 private data is escaped and never uses a LiveView reconnect or provider action.
 
@@ -54,7 +52,7 @@ admission and durable host acknowledgment, an at-least-once retry can display
 again; detail remains in the durable private inbox. Never manufacture `displayed`.
 
 The raw diagnostics feature is still opt-in at the provider and independent of
-this wire. Pair/Open/balloon click deliberately pause the legacy raw input
+this wire. Opening the console from the tray or balloon deliberately pause the legacy raw input
 producer before private typing. Do not manually resume raw capture until the
 private browser session is ended; complete separation during deliberate raw
 capture reenablement is a pending platform/privacy gate. Clipboard preview and

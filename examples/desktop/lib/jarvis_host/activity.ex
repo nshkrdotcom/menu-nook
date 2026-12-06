@@ -86,7 +86,6 @@ defmodule NookDesktop.JarvisHost.Activity do
   def fresh?(_, _), do: true
 
   defp lost(s) do
-    H.Session.clear_offer()
     s = disconnect(s)
     if s.live do
       Jarvis.pause(@server)
@@ -106,17 +105,14 @@ defmodule NookDesktop.JarvisHost.Activity do
     if changed_boot do
       Jarvis.pause(@server)
       H.Session.invalidate_previews()
-      H.Session.clear_offer()
     end
     if f.paused do
-      H.Session.clear_offer()
       if not s.transport_paused do
         Jarvis.pause(@server)
         H.Session.invalidate_previews()
       end
       %{disconnect(s) | frame: f, live: true, transport_paused: true}
     else
-      if f.pair, do: H.Session.offer(f.pair, f.pair_ms), else: H.Session.clear_offer()
       if (s.transport_paused or changed_boot) and not s.host_paused, do: Jarvis.resume(@server)
       if not is_nil(reminder) and f.accepted == reminder and not s.host_paused,
         do: Jarvis.acknowledge_notification(@server, reminder, "delivered_to_host")

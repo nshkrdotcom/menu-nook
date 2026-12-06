@@ -29,5 +29,16 @@ defmodule NookDesktop.DashboardEndpoint do
   plug(NookDesktop.DashboardRouter)
 
   defp require_loopback_host(%{host: "127.0.0.1"} = conn, _opts), do: conn
+  defp require_loopback_host(%{host: "localhost", method: method} = conn, _opts)
+       when method in ["GET", "HEAD"] do
+    port = config(:url)[:port]
+    path = if conn.request_path == "/jarvis", do: "/jarvis", else: "/"
+
+    conn
+    |> put_resp_header("location", "http://127.0.0.1:#{port}#{path}")
+    |> send_resp(307, "")
+    |> halt()
+  end
+
   defp require_loopback_host(conn, _opts), do: conn |> send_resp(400, "Invalid host") |> halt()
 end

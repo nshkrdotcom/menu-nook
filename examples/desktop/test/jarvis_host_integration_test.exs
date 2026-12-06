@@ -15,7 +15,7 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       end
     end
 
-    test "private HTTP console rejects unpaired, cross-origin, replay and bad CSRF" do
+    test "private HTTP console opens directly and rejects cross-origin requests and bad CSRF" do
       dir = Path.join(System.tmp_dir!(), "nook-http-" <> H.id())
       File.mkdir!(dir)
       unless match?({:win32, _}, :os.type()), do: File.chmod!(dir, 0o700)
@@ -31,19 +31,16 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
         |> Plug.Conn.put_req_header("origin", request_origin)
         |> Plug.Conn.put_req_header("content-type", "application/x-www-form-urlencoded")
       end
-      assert (get.() |> H.Console.call([])).status == 401
-      code = String.duplicate("c", 16)
-      assert :ok = H.Session.offer(code, 60_000)
-      pair = %{"action" => "pair", "code" => code}
-      assert (post.(pair, "https://example.invalid") |> H.Console.call([])).status == 403
-      paired = post.(pair, origin) |> H.Console.call([])
-      assert paired.status == 303
-      cookie = paired.resp_cookies["_nook_jarvis"]
-      assert cookie.http_only
-      assert (post.(pair, origin) |> H.Console.call([])).status == 403
-      private = get.() |> Plug.Test.put_req_cookie("_nook_jarvis", cookie.value) |> H.Console.call([])
+      assert (get.() |> Plug.Conn.put_req_header("sec-fetch-site", "cross-site") |> H.Console.call([])).status == 403
+      private = get.() |> H.Console.call([])
       assert private.status == 200
       assert private.resp_body =~ "Private profile"
+      cookie = private.resp_cookies["_nook_jarvis"]
+      assert cookie.http_only
+      assert (post.(%{"action" => "pause"}, "https://example.invalid")
+              |> Plug.Test.put_req_cookie("_nook_jarvis", cookie.value)
+              |> H.Console.call([])).status == 403
+      assert (post.(%{"action" => "pause"}, origin) |> H.Console.call([])).status == 403
       denied = post.(%{"action" => "pause", "csrf" => "wrong"}, origin)
         |> Plug.Test.put_req_cookie("_nook_jarvis", cookie.value) |> H.Console.call([])
       assert denied.status == 403
@@ -51,7 +48,7 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
     end
 
     @tag :real_checkout
-    test "real scan, paired approval, SQLite checkpoint and due reminder recover" do
+    test "real scan, session approval, SQLite checkpoint and due reminder recover" do
       checkout = System.fetch_env!("NOOK_JARVIS_SMOKE_CHECKOUT")
       git = System.fetch_env!("NOOK_JARVIS_GIT")
       parent = System.fetch_env!("NOOK_JARVIS_SMOKE_PRIVATE_PARENT")
@@ -59,8 +56,7 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       File.mkdir!(dir)
       unless match?({:win32, _}, :os.type()), do: File.chmod!(dir, 0o700)
       on_exit(fn -> File.rm_rf!(dir) end)
-      # Helper is used for real Windows scanning, but no native activity or
-      # pairing is simulated as a product claim. Start components explicitly.
+      # Use the actual Windows scan helper with explicitly started components.
       config = %{dir: dir, path: Path.join(dir, "jarvis.sqlite3"), git: git,
         model: nil, helper: System.get_env("NOOK_JARVIS_NATIVE")}
       start_supervised!({H.Registry, config})
@@ -73,9 +69,7 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       assert %{job: %{"status" => "verified"}, receipt: receipt} = settle(scan, 400)
       assert receipt
       assert {:ok, %{"facts" => %{"scan" => %{"branch" => _}}}} = Jarvis.recall(@server, project)
-      code = String.duplicate("a", 16)
-      assert :ok = H.Session.offer(code, 60_000)
-      assert {:ok, session} = H.Session.pair(code)
+      assert {:ok, session} = H.Session.open()
       op = H.id()
       assert {:ok, p} = Jarvis.prepare(@server, op, "checkpoint.save", 1, %{"project_id" => project, "text" => "smoke checkpoint"})
       assert :ok = H.Session.remember(session.token, p)

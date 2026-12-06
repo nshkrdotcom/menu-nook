@@ -20,10 +20,10 @@ static CRITICAL_SECTION guard;
 static HANDLE stop_event, server_thread;
 static BOOL enabled, paused, queued;
 static WCHAR profile[MAX_PATH];
-static char boot[33], pair_code[17], last_key[65], host_session[33];
+static char boot[33], last_key[65], host_session[33];
 static char seen[REMINDERS][65];
 static unsigned seen_count;
-static ULONGLONG pair_until, revision, last_request;
+static ULONGLONG revision, last_request;
 static const char *session_state = "unknown";
 static BOOL engaged;
 
@@ -261,7 +261,6 @@ static BOOL answer(char *request, DWORD len, char response[FRAME])
         StringCchCopyA(last_key, ARRAYSIZE(last_key), key);
         StringCchCopyA(host_session, ARRAYSIZE(host_session), tokens[2]);
         last_request = 0;
-        pair_code[0] = 0;
     }
     if (strcmp(host_session, tokens[2]) || sequence <= last_request) {
         LeaveCriticalSection(&guard);
@@ -280,12 +279,9 @@ static BOOL answer(char *request, DWORD len, char response[FRAME])
             accepted = tokens[5];
         }
     }
-    ULONGLONG now = GetTickCount64();
-    DWORD pair_ms = !paused && pair_code[0] && now < pair_until ? (DWORD)(pair_until - now) : 0;
-    const char *pair = pair_ms ? pair_code : "-";
-    HRESULT formatted = StringCchPrintfA(body, ARRAYSIZE(body), "J1 N %s %s %s %llu %s %u %u %s %lu %s",
+    HRESULT formatted = StringCchPrintfA(body, ARRAYSIZE(body), "J1 N %s %s %s %llu %s %u %u - 0 %s",
         host_session, tokens[3], boot, revision, paused ? "unknown" : session_state,
-        (unsigned)(!paused && engaged), (unsigned)paused, pair, pair_ms, accepted);
+        (unsigned)(!paused && engaged), (unsigned)paused, accepted);
     LeaveCriticalSection(&guard);
     ok = SUCCEEDED(formatted) && mac(key, body, expected) &&
         SUCCEEDED(StringCchPrintfA(response, FRAME, "%s %s\n", body, expected));
@@ -362,7 +358,6 @@ void jarvis_native_stop(HWND window)
     CloseHandle(server_thread);
     CloseHandle(stop_event);
     SecureZeroMemory(last_key, sizeof(last_key));
-    SecureZeroMemory(pair_code, sizeof(pair_code));
     DeleteCriticalSection(&guard);
     enabled = FALSE;
 }
@@ -415,7 +410,6 @@ void jarvis_native_toggle_pause(void)
     paused = !paused || !fresh;
     engaged = FALSE;
     session_state = "unknown";
-    pair_code[0] = 0;
     queued = FALSE;
     if (fresh) StringCchCopyA(boot, ARRAYSIZE(boot), next);
     ++revision;
@@ -426,23 +420,6 @@ void jarvis_native_toggle_pause(void)
 void jarvis_native_open(HWND window)
 {
     (void)ShellExecuteW(window, L"open", CONSOLE, NULL, NULL, SW_SHOWNORMAL);
-}
-
-void jarvis_native_pair(HWND window)
-{
-    if (!enabled || paused) return;
-    char code[17];
-    if (!random_hex(code, 8)) return;
-    EnterCriticalSection(&guard);
-    StringCchCopyA(pair_code, ARRAYSIZE(pair_code), code);
-    pair_until = GetTickCount64() + 60000u;
-    LeaveCriticalSection(&guard);
-    jarvis_native_open(window);
-    WCHAR message[256];
-    StringCchPrintfW(message, ARRAYSIZE(message), L"Enter this one-use code in the fixed Jarvis console after a few seconds:\n\n%hs\n\nExpires within one minute. Never share it. Raw diagnostic capture was paused; do not resume it while using private console.", code);
-    MessageBoxW(window, message, L"Pair Jarvis console", MB_OK | MB_ICONINFORMATION);
-    SecureZeroMemory(code, sizeof(code));
-    SecureZeroMemory(message, sizeof(message));
 }
 
 BOOL jarvis_native_take_reminder(void)

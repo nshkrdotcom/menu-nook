@@ -11,7 +11,7 @@
 #include <wchar.h>
 #include <wtsapi32.h>
 
-enum { TRAY_CALLBACK = WM_APP + 1, TRAY_ID = 1, MENU_OPEN = 100, MENU_EXIT, MENU_JARVIS_PAIR, MENU_JARVIS_PAUSE, MENU_JARVIS_OPEN,
+enum { TRAY_CALLBACK = WM_APP + 1, TRAY_ID = 1, MENU_OPEN = 100, MENU_EXIT, MENU_JARVIS_PAUSE, MENU_JARVIS_OPEN,
     JARVIS_TIMER = 40, JARVIS_WATCHDOG = 42 };
 
 static Settings settings;
@@ -101,7 +101,6 @@ static void show_menu(HWND window)
         providers_add_menu(menu);
         if (jarvis_native_enabled()) {
             AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-            AppendMenuW(menu, MF_STRING | (jarvis_native_paused() ? MF_GRAYED : 0), MENU_JARVIS_PAIR, L"Pair Jarvis console");
             AppendMenuW(menu, MF_STRING, MENU_JARVIS_OPEN, L"Open Jarvis console");
             AppendMenuW(menu, MF_STRING, MENU_JARVIS_PAUSE, jarvis_native_paused() ? L"Resume Jarvis activity" : L"Pause Jarvis activity");
         }
@@ -120,10 +119,6 @@ static void show_menu(HWND window)
                 L"Menu Nook", MB_OK | MB_ICONERROR);
         else if (command == MENU_EXIT)
             PostMessageW(window, WM_CLOSE, 0, 0);
-        else if (command == MENU_JARVIS_PAIR) {
-            capture_stop(); /* Private console text must not enter raw diagnostic capture. */
-            jarvis_native_pair(window);
-        }
         else if (command == MENU_JARVIS_OPEN) {
             capture_stop();
             jarvis_native_open(window);
