@@ -50,6 +50,8 @@ try {
   await until("document.querySelector('#pipe-status')?.dataset.connected === 'true'", "Named pipe connection");
   await sendInput();
   await until("document.querySelectorAll('#events tr').length > 0", "Native capture rows");
+  await until(String.raw`/^\d+s ago$/.test(document.querySelector("#last-input")?.textContent.trim())`, "Input-only activity clock");
+  assert(await evaluate(`!!document.querySelector('[phx-value-type="CLIP"]')`), "Clipboard filter is missing");
   await until(String.raw`/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/.test(document.querySelector("#events tr td")?.textContent.trim())`, "Local capture timestamp");
   await until(`document.querySelector("#events tr td").title.endsWith(" local time")`, "Browser-local time");
   assert.equal(await evaluate(`document.querySelector("#hide-move").getAttribute("aria-pressed")`), "true");

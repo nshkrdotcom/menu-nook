@@ -31,6 +31,7 @@ defmodule NookDesktop.CaptureStore do
       types: %{},
       apps: %{},
       active_app: nil,
+      last_input_at: nil,
       missed: 0,
       tray_restarts: 0,
       source_tracked: false,
@@ -86,7 +87,7 @@ defmodule NookDesktop.CaptureStore do
   end
 
   defp track_source(state, position) do
-    stats = %{state.stats | source_tracked: true, active_app: nil}
+    stats = %{state.stats | source_tracked: true, active_app: nil, last_input_at: nil}
     stats = if state.position, do: %{stats | tray_restarts: stats.tray_restarts + 1}, else: stats
     %{state | position: position, stats: stats}
   end
@@ -112,6 +113,11 @@ defmodule NookDesktop.CaptureStore do
   end
 
   defp count(stats, event) do
+    stats = %{stats | total: stats.total + 1, types: increment(stats.types, event.type)}
+    if event.type == "CLIP", do: stats, else: count_app(stats, event)
+  end
+
+  defp count_app(stats, event) do
     app = Map.get(stats.apps, event.app, %{counts: %{}, total: 0})
 
     app = %{
@@ -126,12 +132,24 @@ defmodule NookDesktop.CaptureStore do
         do: event.app,
         else: stats.active_app
 
+    last_input_at =
+      if event.type in ~w(KEY CLICK WHEEL MOVE) do
+        age =
+          if is_integer(event.utc_ms),
+            do: max(System.system_time(:millisecond) - event.utc_ms, 0),
+            else: 0
+
+        observed_at = System.monotonic_time(:millisecond) - age
+        max(stats.last_input_at || observed_at, observed_at)
+      else
+        stats.last_input_at
+      end
+
     %{
       stats
-      | total: stats.total + 1,
-        types: increment(stats.types, event.type),
-        apps: Map.put(stats.apps, event.app, app),
-        active_app: active_app
+      | apps: Map.put(stats.apps, event.app, app),
+        active_app: active_app,
+        last_input_at: last_input_at
     }
   end
 

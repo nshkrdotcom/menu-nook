@@ -2,9 +2,9 @@ defmodule NookDesktop.DashboardLive do
   use Phoenix.LiveView, layout: false
   alias NookDesktop.CaptureStore
 
-  @categories ~w(ALL KEY CLICK WHEEL MOVE FOCUS TITLE GEOM SESS/POWER/DISP)
+  @categories ~w(ALL KEY CLICK WHEEL MOVE FOCUS TITLE GEOM CLIP SESS/POWER/DISP)
   @system_types ~w(SESS POWER DISP)
-  @event_types ~w(KEY CLICK WHEEL MOVE FOCUS TITLE GEOM) ++ @system_types
+  @event_types ~w(KEY CLICK WHEEL MOVE FOCUS TITLE GEOM CLIP) ++ @system_types
   @row_limit 200
 
   @impl true
@@ -157,6 +157,11 @@ defmodule NookDesktop.DashboardLive do
     :exit, _ -> false
   end
 
+  defp input_age(%{connected: true}, last_input, now) when is_integer(last_input),
+    do: "#{div(max(now - last_input, 0), 1_000)}s ago"
+
+  defp input_age(_, _, _), do: "—"
+
   defp top_apps(apps) do
     Enum.sort_by(apps, fn {name, app} -> {-app.total, name} end) |> Enum.take(10)
   end
@@ -202,6 +207,12 @@ defmodule NookDesktop.DashboardLive do
       </header>
 
       <dl class="metrics">
+        <div>
+          <dt>Last input</dt>
+          <dd id="last-input" title="Time since the last observed keyboard or mouse event">
+            {input_age(@runtime, @stats.last_input_at, elem(@rate_sample, 0))}
+          </dd>
+        </div>
         <div><dt>Events / sec</dt><dd id="event-rate">{:erlang.float_to_binary(@rate, decimals: 1)}</dd></div>
         <div><dt>Total captured</dt><dd id="event-total">{@stats.total}</dd></div>
         <div><dt>Active app</dt><dd id="active-app" title={@stats.active_app}>{@stats.active_app || "—"}</dd></div>

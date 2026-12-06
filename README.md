@@ -103,6 +103,9 @@ Menu Nook includes an event-driven desktop capture module (`src/capture.c`) back
 - **Raw Input (`RIDEV_INPUTSINK`)**: System-wide keyboard and mouse events (buttons, wheel, and 50 ms coalesced movement).
 - **Window & App Context (`SetWinEventHook`)**: Active foreground app switches, exe path, window titles, and window geometry.
 - **System Events**: Session lock/unlock (`WM_WTSSESSION_CHANGE`), power suspend/resume, and display changes.
+- **Clipboard changes**: The dashboard shows formats and inspection status. **Last input** measures time since an observed keyboard or mouse event.
+
+Clipboard contents are off by default. To allow a same-user consumer to read the latest text or file-path preview, set `clipboard_content=1` under `[capture]` in the installed `tray.ini` and restart the tray. The preview uses a separate owner-only pipe. The dashboard and regular capture pipe receive metadata only. See [clipboard capture](protocol/clipboard.md) for limits and access details.
 
 Right-click the tray → **Capture (Local RAM)** → **Inspect Memory Buffer...** to open the live debug inspector, pause/resume capture, or clear the buffer. Nothing leaves local RAM.
 

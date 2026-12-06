@@ -3,6 +3,22 @@ defmodule NookDesktop.CaptureStoreTest do
 
   alias NookDesktop.CaptureStore
 
+  test "clipboard and focus events do not reset the session input clock" do
+    now = System.system_time(:millisecond)
+    event = %{"seq" => 1, "ts" => 10, "utc_ms" => now - 5_000, "t" => "MOVE", "app" => "test.exe"}
+    CaptureStore.ingest([event])
+    {_, %{last_input_at: time}} = CaptureStore.snapshot()
+    assert System.monotonic_time(:millisecond) - time >= 4_900
+
+    CaptureStore.ingest([
+      %{event | "seq" => 2, "utc_ms" => now, "t" => "FOCUS"},
+      %{event | "seq" => 3, "utc_ms" => now, "t" => "CLIP", "app" => "?"}
+    ])
+
+    assert {_, %{last_input_at: ^time, apps: %{"test.exe" => %{total: 2}}, total: 3}} =
+             CaptureStore.snapshot()
+  end
+
   setup do
     start_supervised!({Phoenix.PubSub, name: NookDesktop.PubSub})
     start_supervised!(CaptureStore)

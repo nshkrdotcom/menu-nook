@@ -5,6 +5,32 @@ defmodule NookDesktop.CaptureEventTest do
 
   @key %{"seq" => 1, "ts" => 42, "t" => "KEY", "app" => "test.exe", "b" => 25}
 
+  test "exposes clipboard metadata without copying content fields into the event" do
+    raw =
+      Map.merge(@key, %{
+        "t" => "CLIP",
+        "f" => 2,
+        "a" => -1,
+        "b" => 5,
+        "c" => -1,
+        "text" => "private"
+      })
+
+    assert [
+             %{
+               clipboard: %{
+                 sequence: 4_294_967_295,
+                 formats: ["text", "image"],
+                 status: "truncated"
+               }
+             } = row
+           ] =
+             CaptureEvent.normalize(raw)
+
+    refute Map.has_key?(row, :text)
+    refute row.detail =~ "private"
+  end
+
   test "legacy keys without a modifier mask remain plain" do
     assert [%{key: "P", mods: 0, detail: "P down · scan 0x19"}] =
              CaptureEvent.normalize(Map.put(@key, "a", ?P))

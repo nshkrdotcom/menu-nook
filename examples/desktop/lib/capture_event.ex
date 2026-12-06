@@ -53,6 +53,14 @@ defmodule NookDesktop.CaptureEvent do
   }
 
   @buttons ~w(Left Right Middle X1 X2)
+  @clipboard_formats [{1, "text"}, {2, "files"}, {4, "image"}, {8, "other"}]
+  @clipboard_status %{
+    0 => "metadata",
+    1 => "captured",
+    2 => "truncated",
+    3 => "unavailable",
+    4 => "superseded"
+  }
   @modifiers [
     {2, "Ctrl", [17, 162, 163]},
     {4, "Alt", [18, 164, 165]},
@@ -138,6 +146,27 @@ defmodule NookDesktop.CaptureEvent do
 
   defp details("POWER", flags, _, _, _, _, _), do: %{detail: "Event #{hex(flags)}"}
   defp details("DISP", bpp, w, h, _, _, _), do: %{detail: "#{w} × #{h} · #{bpp} bpp"}
+
+  defp details("CLIP", flags, sequence, mask, count, _, _) do
+    formats = for {bit, name} <- @clipboard_formats, (mask &&& bit) != 0, do: name
+    status = Map.get(@clipboard_status, flags, "unknown")
+    sequence = sequence &&& 0xFFFFFFFF
+    label = if formats == [], do: "Clipboard changed", else: Enum.join(formats, ", ")
+
+    measure =
+      cond do
+        count < 0 -> ""
+        (mask &&& 2) != 0 -> " · #{count} files"
+        (mask &&& 1) != 0 -> " · #{count} UTF-8 bytes"
+        true -> ""
+      end
+
+    %{
+      clipboard: %{sequence: sequence, formats: formats, status: status, count: count},
+      detail: "#{label} · #{status}#{measure} · clipboard ##{sequence}"
+    }
+  end
+
   defp details(_, flags, a, b, c, d, _), do: %{detail: "#{hex(flags)} · #{a}, #{b}, #{c}, #{d}"}
 
   defp key_name(vk) when vk in ?0..?9 or vk in ?A..?Z, do: <<vk>>
