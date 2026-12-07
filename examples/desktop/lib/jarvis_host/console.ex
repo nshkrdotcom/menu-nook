@@ -276,7 +276,7 @@ defmodule NookDesktop.JarvisHost.Console do
     else
       "<p>Refresh the current card and arm the pinned project to save a review checkpoint.</p>"
     end
-    note = ~s(<label>Optional note (volatile, 1024 bytes) <textarea name="note" maxlength="1024"></textarea></label>)
+    note = ~s|<label>Optional note (volatile, 1024 bytes) <textarea name="note" maxlength="1024"></textarea></label>|
     ["<h3>Pick up where you left off</h3>", if(changed, do: "<p>The tray card revision changed; refresh and review the current evidence.</p>", else: ""),
       "<pre>", e(H.Card.text(card)), "</pre><details><summary>Review scope and evidence</summary>", pre(card["scope"]), pre(card["evidence"]), "</details>", save,
       form(session, id, "note", note, "Use note for next automatic review"), form(session, id, "brief", note, "Refresh review manually"),
