@@ -12,18 +12,22 @@ defmodule NookDesktop.JarvisHost.Registry do
   def mark_forget(id), do: GenServer.call(__MODULE__, {:mark_forget, id})
   def projects, do: GenServer.call(__MODULE__, :projects)
   def enroll(path), do: GenServer.call(__MODULE__, {:enroll, path}, 30_000)
+  def preferences, do: GenServer.call(__MODULE__, :preferences)
+  def preferences(value), do: GenServer.call(__MODULE__, {:preferences, value})
   def remove(id), do: GenServer.call(__MODULE__, {:remove, id})
 
   @impl true
   def init(config) do
     Process.flag(:sensitive, true)
     with {:ok, db} <- SQL.open(Path.join(config.dir, "projects.sqlite3")),
-         :ok <- SQL.execute(db, "PRAGMA busy_timeout=100; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, forgetting INTEGER NOT NULL DEFAULT 0 CHECK(forgetting IN (0,1)));"),
+         :ok <- SQL.execute(db, "PRAGMA busy_timeout=100; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, forgetting INTEGER NOT NULL DEFAULT 0 CHECK(forgetting IN (0,1))); CREATE TABLE IF NOT EXISTS desktop_preferences(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);"),
          {:ok, stmt} <- SQL.prepare(db, "SELECT id,path,forgetting FROM projects LIMIT 257") do
       result = load(db, stmt, %{})
       SQL.release(db, stmt)
       case result do
-        {:ok, projects} when map_size(projects) <= 256 -> {:ok, %{db: db, projects: projects, config: config}}
+        {:ok, projects} when map_size(projects) <= 256 ->
+          s = %{db: db, projects: projects, config: config}
+          {:ok, Map.put(s, :preferences, load_preferences(s))}
         _ -> SQL.close(db); {:stop, :invalid_registry}
       end
     else
@@ -40,7 +44,51 @@ defmodule NookDesktop.JarvisHost.Registry do
     end
   end
 
+  defp models(s) do
+    Map.get_lazy(s.config, :models, fn ->
+      {:ok, names} = NookDesktop.JarvisConfig.models(s.config.model)
+      names
+    end)
+  end
+
+  defp load_preferences(s) do
+    default = %{pin: nil, model: List.first(models(s)), auto_review: Map.get(s.config, :auto_review, false)}
+    with {:ok, stmt} <- SQL.prepare(s.db, "SELECT payload FROM desktop_preferences WHERE id=1") do
+      try do
+        case SQL.step(s.db, stmt) do
+          {:row, [raw]} when is_binary(raw) and byte_size(raw) <= 1024 ->
+            case JSON.decode(raw) do
+              {:ok, %{"pin" => pin, "model" => model, "auto_review" => auto} = data}
+                  when map_size(data) == 3 and is_boolean(auto) ->
+                %{pin: if(Map.has_key?(active(s), pin), do: pin, else: nil),
+                  model: if(model in models(s), do: model, else: nil), auto_review: auto}
+              _ -> %{default | auto_review: false, model: nil}
+            end
+          :done -> default
+          _ -> %{default | auto_review: false, model: nil}
+        end
+      after
+        SQL.release(s.db, stmt)
+      end
+    else
+      _ -> %{default | auto_review: false, model: nil}
+    end
+  end
+
   @impl true
+  def handle_call(:preferences, _, s), do: {:reply, s.preferences, s}
+  def handle_call({:preferences, %{pin: pin, model: model, auto_review: auto} = value}, _, s) do
+    if map_size(value) == 3 and (is_nil(pin) or Map.has_key?(active(s), pin)) and
+        (is_nil(model) or model in models(s)) and is_boolean(auto) do
+      case write(s.db, "INSERT INTO desktop_preferences(id,payload) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", [JSON.encode!(value)]) do
+        :ok -> {:reply, :ok, %{s | preferences: value}}
+        error -> {:reply, error, s}
+      end
+    else
+      {:reply, {:error, :invalid_preferences}, s}
+    end
+  end
+
   def handle_call(:ids, _, s), do: {:reply, Map.keys(active(s)), s}
   def handle_call(:startup_ids, _, s), do: {:reply, Map.keys(s.projects), s}
   def handle_call(:pending_forgets, _, s), do: {:reply, for({id, %{forgetting: true}} <- s.projects, do: id), s}

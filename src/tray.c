@@ -11,13 +11,14 @@
 #include <wchar.h>
 #include <wtsapi32.h>
 
-enum { TRAY_CALLBACK = WM_APP + 1, TRAY_ID = 1, MENU_OPEN = 100, MENU_EXIT, MENU_JARVIS_PAUSE, MENU_JARVIS_OPEN,
+enum { TRAY_CALLBACK = WM_APP + 1, TRAY_ID = 1, MENU_OPEN = 100, MENU_EXIT, MENU_JARVIS_PAUSE, MENU_JARVIS_OPEN, MENU_JARVIS_CARD,
     JARVIS_TIMER = 40, JARVIS_WATCHDOG = 42 };
 
 static Settings settings;
 static UINT taskbar_created;
 static NOTIFYICONDATAW icon;
 static BOOL icon_added;
+static HICON base_icon, pending_icon, ready_icon;
 static unsigned long change_count;
 static BOOL watcher_ok;
 static BOOL jarvis_balloon;
@@ -36,11 +37,20 @@ static void update_tooltip(BOOL watching)
     else
         StringCchCopyW(icon.szTip, ARRAYSIZE(icon.szTip), L"Menu Nook - watcher unavailable");
 
-    if (providers_activity_armed())
+    HICON desired = base_icon;
+    if (jarvis_native_enabled()) {
+        WCHAR status[128] = {0};
+        jarvis_native_status(status, ARRAYSIZE(status));
+        StringCchCopyW(icon.szTip, ARRAYSIZE(icon.szTip), status);
+        if (wcsstr(status, L"Jarvis: Review pending") == status && pending_icon) desired = pending_icon;
+        if (wcsstr(status, L"Jarvis: Review ready") == status && ready_icon) desired = ready_icon;
+    } else if (providers_activity_armed())
         StringCchCatW(icon.szTip, ARRAYSIZE(icon.szTip), L" | Jarvis activity ON");
 
+    BOOL changed = icon.hIcon != desired;
+    icon.hIcon = desired;
     if (icon_added) {
-        icon.uFlags = NIF_TIP | NIF_SHOWTIP;
+        icon.uFlags = NIF_TIP | NIF_SHOWTIP | (changed ? NIF_ICON : 0);
         Shell_NotifyIconW(NIM_MODIFY, &icon);
     }
 }
@@ -101,6 +111,7 @@ static void show_menu(HWND window)
         providers_add_menu(menu);
         if (jarvis_native_enabled()) {
             AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+            AppendMenuW(menu, MF_STRING, MENU_JARVIS_CARD, L"Pick up where you left off");
             AppendMenuW(menu, MF_STRING, MENU_JARVIS_OPEN, L"Open Jarvis console");
             AppendMenuW(menu, MF_STRING, MENU_JARVIS_PAUSE, jarvis_native_paused() ? L"Resume Jarvis activity" : L"Pause Jarvis activity");
         }
@@ -123,8 +134,14 @@ static void show_menu(HWND window)
             capture_stop();
             jarvis_native_open(window);
         }
-        else if (command == MENU_JARVIS_PAUSE)
+        else if (command == MENU_JARVIS_CARD) {
+            capture_stop();
+            jarvis_native_card(window);
+        }
+        else if (command == MENU_JARVIS_PAUSE) {
             jarvis_native_toggle_pause();
+            update_tooltip(watcher_ok);
+        }
         else if (command && command != MENU_OPEN && !capture_command(window, command))
             providers_command(window, command);
     }
@@ -141,6 +158,10 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
     case TRAY_CALLBACK:
         if (LOWORD(lparam) == WM_CONTEXTMENU || LOWORD(lparam) == WM_RBUTTONUP)
             show_menu(window);
+        else if ((LOWORD(lparam) == NIN_SELECT || LOWORD(lparam) == NIN_KEYSELECT) && jarvis_native_enabled()) {
+            capture_stop();
+            jarvis_native_card(window);
+        }
         else if (LOWORD(lparam) == NIN_BALLOONUSERCLICK && jarvis_balloon) {
             jarvis_balloon = FALSE;
             capture_stop();
@@ -166,6 +187,8 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         if (wparam == JARVIS_WATCHDOG) providers_activity_watchdog();
         if (wparam == JARVIS_TIMER) {
             jarvis_native_sample(0);
+            jarvis_native_refresh();
+            update_tooltip(watcher_ok);
             if (icon_added && jarvis_native_take_reminder()) {
                 icon.uFlags = NIF_INFO;
                 icon.dwInfoFlags = NIIF_INFO;
@@ -182,7 +205,10 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
             providers_pause_activity();
         return 0;
     case WM_POWERBROADCAST:
-        if (wparam == PBT_APMSUSPEND) providers_pause_activity();
+        if (wparam == PBT_APMSUSPEND) {
+            providers_pause_activity();
+            jarvis_native_revoke();
+        }
         return TRUE;
     case WM_DESTROY:
         providers_pause_activity();
@@ -229,8 +255,10 @@ static int run_loop(HANDLE watcher)
         while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
             if (message.message == WM_QUIT)
                 goto done;
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
+            if (!jarvis_native_dialog_message(&message)) {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
         }
     }
 
@@ -266,7 +294,11 @@ static int run_tray(HINSTANCE instance)
     icon.hWnd = window;
     icon.uID = TRAY_ID;
     icon.uCallbackMessage = TRAY_CALLBACK;
-    icon.hIcon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(IDI_MENU_NOOK), IMAGE_ICON,
+    base_icon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(IDI_MENU_NOOK), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+    pending_icon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(IDI_JARVIS_PENDING), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+    ready_icon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(IDI_JARVIS_READY), IMAGE_ICON,
         GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     update_tooltip(watcher != INVALID_HANDLE_VALUE);
     add_icon();
@@ -277,8 +309,10 @@ static int run_tray(HINSTANCE instance)
     BOOL session_events = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
     BOOL watchdog = SetTimer(window, JARVIS_WATCHDOG, 1000, NULL) != 0;
     providers_start(window, settings.ini, session_events && watchdog);
-    if (jarvis_native_start(window))
-        SetTimer(window, JARVIS_TIMER, 500, NULL);
+    if (session_events && watchdog && jarvis_native_start(window)) {
+        if (!SetTimer(window, JARVIS_TIMER, 500, NULL)) jarvis_native_stop(window);
+        update_tooltip(watcher_ok);
+    }
     int result = run_loop(watcher);
     if (IsWindow(window))
         DestroyWindow(window);

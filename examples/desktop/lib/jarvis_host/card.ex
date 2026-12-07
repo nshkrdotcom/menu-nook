@@ -1,0 +1,61 @@
+defmodule NookDesktop.JarvisHost.Card do
+  @moduledoc "Versioned, bounded plain-text presentation; not an action or a display receipt."
+
+  def snapshot(project, label, card, recording?) do
+    state = cond do
+      not recording? -> "paused"
+      card["status"] in ["pending", "running"] -> "pending"
+      card["scope"] || card["checkpoint"] -> "ready"
+      true -> "recording"
+    end
+    body = if recording?, do: text(card), else: ""
+    data = %{project: project, label: clip(label || "", 128), state: state,
+      review_revision: if(recording? and card["scope"], do: card["revision"], else: nil),
+      text: clip(body, 3400)}
+    Map.put(data, :revision, digest(data))
+  end
+
+  def rearm do
+    data = %{project: nil, label: "", state: "rearm", review_revision: nil, text: ""}
+    Map.put(data, :revision, digest(data))
+  end
+
+  def text(card) do
+    previous = case card["checkpoint"] do
+      %{"text" => text} -> "Last approved checkpoint:\n" <> clip(text, 700) <> "\n\n"
+      _ -> ""
+    end
+    case card["deterministic"] do
+      %{} = facts ->
+        result = card["result"]
+        model = if result, do: "\n\nModel suggestion (not verified):\n" <> result["handoff"] <>
+          "\nNext: " <> result["next_step"], else: ""
+        reason = get_in(card, ["job", "reason"])
+        lines = Enum.map_join(facts["facts"], "\n", fn f ->
+          metadata = Enum.find(card["evidence"] || [], &(&1["id"] == List.first(f["evidence_ids"])))
+          origin = if metadata, do: " (#{metadata["source"]}, #{metadata["freshness"]}, UTC #{DateTime.from_unix!(metadata["observed_at_ms"], :millisecond) |> DateTime.to_iso8601()})", else: ""
+          "[" <> Enum.join(f["evidence_ids"], ", ") <> "] " <> f["text"] <> origin
+        end)
+        previous <> "Pick up where you left off\n" <> facts["handoff"] <> "\n" <>
+          "Next: " <> facts["next_step"] <> "\n\nObserved evidence:\n" <> lines <>
+          "\nCoverage: " <> facts["coverage_reason"] <> "\nReview: " <> card["status"] <>
+          (if reason, do: " (" <> reason <> ")", else: "") <> model
+      _ -> previous <> "No completed session yet. Pin a project and arm activity. " <>
+        "Automatic reviews qualify after five minutes of observed activity and three minutes of continuous idle."
+    end
+  end
+
+  def draft(card) do
+    result = card["result"] || card["deterministic"]
+    if result, do: clip(result["handoff"] <> "\nNext: " <> result["next_step"], 2048), else: ""
+  end
+
+  # Bound bytes without splitting UTF-8. Normalize control characters before native display.
+  def clip(value, limit) when is_binary(value) do
+    value = String.replace(value, ~r/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x{202a}-\x{202e}\x{2066}-\x{2069}]/u, " ")
+    value |> String.codepoints() |> Enum.reduce_while({[], 0}, fn cp, {acc, size} ->
+      if size + byte_size(cp) <= limit, do: {:cont, {[cp | acc], size + byte_size(cp)}}, else: {:halt, {acc, size}}
+    end) |> elem(0) |> Enum.reverse() |> IO.iodata_to_binary()
+  end
+  defp digest(value), do: :crypto.hash(:sha256, :erlang.term_to_binary(value, [:deterministic])) |> Base.encode16(case: :lower)
+end

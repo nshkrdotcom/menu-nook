@@ -14,7 +14,7 @@ defmodule NookDesktop.JarvisConfig do
       else: {:error, :invalid_local_models}
   end
 
-  def routes(names) do
+  def routes(names, qualified_models \\ []) do
     names
     |> Enum.with_index(1)
     |> Enum.map(fn {model, index} ->
@@ -26,7 +26,7 @@ defmodule NookDesktop.JarvisConfig do
 
       struct!(Jarvis.Cognition.Route,
         id: "ollama-local-#{index}", mode: :local, client: client,
-        destination: @endpoint, account: "local", qualified?: true, structured?: false)
+        destination: @endpoint, account: "local", qualified?: true, structured?: model in qualified_models)
     end)
   end
 

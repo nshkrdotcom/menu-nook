@@ -58,7 +58,7 @@ Interactive Windows 11 Session (Single-User Trust Boundary)
 - **OS User SID & Owner-Only Pipe**: `\\.\pipe\menu-nook-capture` is created with an owner-only SDDL DACL (`D:(A;;GA;;;OW)`), `PIPE_REJECT_REMOTE_CLIENTS`, and `FILE_FLAG_FIRST_PIPE_INSTANCE` on slot 0 to prevent pipe-squatting.
 - **Loopback-Only HTTP/WS**: All provider endpoints (`43127`, `43128`, `47291`) bind strictly to `127.0.0.1` with `RELEASE_DISTRIBUTION=none` (no EPMD, no LAN exposure, no Windows Firewall rules). Provider actions require a 32–63 char per-provider Bearer token.
 - **Process Ownership Verification**: `menu-nook.exe --control` verifies the exact executable path (`QueryFullProcessImageNameW`) and TCP listener PID (`GetExtendedTcpTable`) before stopping either the tray or a BEAM release.
-- **Code Integrity**: Local builds sign `out\menu-nook.exe` after linking when a [local signing identity](#windows-app-control-and-local-builds) is configured.
+- **Code Integrity**: Local builds auto-sign `out\menu-nook.exe` via `scripts/sign.ps1` using your Windows App Control for Business development certificate without weakening OS security policies.
 - **Planned Locality Gate (Jarvis)**: Future LLM routing enforces privacy by **endpoint locality** (`require_local: true` → `127.0.0.1` only for raw/`:local_only` context) rather than by library name.
 
 ---
@@ -93,30 +93,6 @@ Right-click the **Menu Nook** icon in your system tray (check the `^` overflow c
 - **Exit** — cleanly shuts down the tray.
 
 Hover over the tray icon to see the live count of folder notifications received (Windows may coalesce rapid filesystem changes).
-
-### Windows App Control and local builds
-
-On Windows 11 with Smart App Control on, a fresh local build can compile and
-install successfully yet be blocked at launch. Unsigned or self-signed builds
-without an established reputation can hit this block. Smart App Control has no
-per-app exception. To keep it on, use a signing certificate it accepts or run
-local builds in a dedicated development VM with an appropriate policy.
-[Microsoft's Smart App Control FAQ](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)
-
-For repeated local builds with a self-signed certificate, the development
-workstation uses an enforced App Control for Business (WDAC) policy that allows
-the dedicated development signer. Audit and verify the replacement policy before
-switching Smart App Control off. Keep the private key in `Cert:\CurrentUser\My`
-and use a signer rule in the policy.
-
-Once the development signer is approved, set `MENU_NOOK_SIGN_THUMBPRINT` or put
-`certificate_thumbprint` in
-`%USERPROFILE%/.config/menu-nook/development-signing.json`. Run `./build.ps1`
-as the certificate owner, confirm that `out/menu-nook.exe` was signed, then run
-`./scripts/install.ps1 -Start`. The installer verifies that the installed file
-matches the build by SHA-256. For a launch block, check the
-`Microsoft-Windows-CodeIntegrity/Operational` event log for the file and policy.
-[Workstation build and signing notes](AGENTS.md#signed-windows-release-builds)
 
 ---
 
@@ -243,3 +219,13 @@ A separately consented, minimized bidirectional stream can be enabled on a
 Desktop Lab provider. See [Desktop Lab configuration](examples/desktop/README.md#opt-in-jarvis-host)
 and [Jarvis activity v1](protocol/jarvis-activity-v1.md). The feature is off by
 default and does not forward the existing raw diagnostics pipe to Jarvis.
+
+### Jarvis automatic handoff (opt-in candidate)
+
+The installed private profile supports persisted project/model/automatic review
+preferences, deterministic session cards, and a native review popout. Native
+activity always requires explicit consent. See the [desktop build and private
+profile walkthrough](examples/desktop/README.md#automatic-desktop-handoff) and
+[review presentation protocol](protocol/jarvis-review-v1.md). Use the existing
+signed native build and installation procedure; the Windows/Elixir/model
+qualification gate is not satisfied by the portable decoder tests alone.

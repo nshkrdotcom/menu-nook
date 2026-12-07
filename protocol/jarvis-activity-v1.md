@@ -72,12 +72,15 @@ These are operator-configured candidates, not discovered installed models.
 Actual provider/model availability is only established by local completion.
 Use only local Ollama at 127.0.0.1:11434, cloud features disabled and verified.
 
-`NOOK_JARVIS_AUTO_BRIEF=1` requests one briefing of a newly closed idle interval,
-with one job in flight and a 60s minimum interval (otherwise use the manual tray
-briefing action). Evidence is only the project ID and latest closed episode.
-Busy, failed, old or skipped episodes are not replayed automatically. L0 activity
-and durable episode history do not require a model. The runtime keeps job and
-receipt metadata durable; generated commentary is volatile. No tool execution.
+`NOOK_JARVIS_AUTO_BRIEF=1` uses the existing activity poll to admit a single
+session review after at least five minutes of observed active time and three
+minutes of continuous idle. Nearby intervals are grouped. Manual review uses a
+current cutoff. Jarvis owns durable scope-based deduplication, one active job
+and one coalescing pending slot. The existing v1 preview and ack shape is
+unchanged. Activity-only deterministic evidence works without a model. The
+structured route is disabled until an operator qualifies one actual model.
+Cancelled, uncertain and skipped jobs are not replayed. Generated text and
+optional notes are volatile. No model tools or automatic effects.
 
 `GET /nook/v1/jarvis/status` is an authenticated local, no-store inspection API,
 not an unauthenticated browser console. It returns the selected model, current

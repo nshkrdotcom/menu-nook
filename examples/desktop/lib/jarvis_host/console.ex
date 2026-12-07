@@ -49,8 +49,10 @@ defmodule NookDesktop.JarvisHost.Console do
          [type] <- get_req_header(conn, "content-type"),
          true <- type == "application/x-www-form-urlencoded" or String.starts_with?(type, "application/x-www-form-urlencoded;"),
          {:ok, body, conn} <- read_body(conn, length: @max_body, read_length: @max_body, read_timeout: 2_000),
-         true <- byte_size(body) <= @max_body do
-      post(conn, URI.decode_query(body))
+         true <- byte_size(body) <= @max_body,
+         pairs <- Enum.to_list(URI.query_decoder(body)),
+         true <- length(pairs) == map_size(Map.new(pairs)) do
+      post(conn, Map.new(pairs))
     else
       _ -> respond(conn, 403, "<p>Request rejected.</p>")
     end
@@ -80,7 +82,7 @@ defmodule NookDesktop.JarvisHost.Console do
         conn |> delete_resp_cookie(@cookie, path: "/jarvis") |> redirect_to(nil)
       else
         project = params["project"]
-        outcome = if params["action"] in ["scan", "brief", "pin", "checkpoint", "reminder", "draft", "edit", "simulate", "run", "forget"] and project not in H.Registry.ids(),
+        outcome = if params["action"] in ["scan", "brief", "pin", "checkpoint", "reminder", "draft", "edit", "simulate", "run", "forget", "note", "review_checkpoint", "forget_session"] and project not in H.Registry.ids(),
           do: {:error, :unknown_project}, else: action(params["action"], project, params, token)
         case outcome do
           {:ok, selected, notice} -> page(conn, session, previews(token), selected, notice)
@@ -131,11 +133,29 @@ defmodule NookDesktop.JarvisHost.Console do
     operation = H.id()
     with true <- id in H.Registry.ids(), {:ok, _} <- Jarvis.scan(@server, operation, id), do: {:ok, id, "Scan submitted: #{operation}"}
   end
-  defp action("brief", id, _, _) do
-    operation = H.id()
-    request = struct!(Jarvis.Cognition.Request, id: operation, project_id: id, kind: :brief_project, route: "ollama-local")
-    with true <- id in H.Registry.ids(), {:ok, _} <- Jarvis.submit_cognition(@server, request), do: {:ok, id, "Local briefing submitted: #{operation}"}
+  defp action("model", _, %{"model" => model}, _), do: H.Activity.model(if(model == "", do: nil, else: model))
+  defp action("auto_review", _, %{"enabled" => value}, _) when value in ["0", "1"],
+    do: H.Activity.automatic(value == "1")
+  defp action("note", id, %{"note" => note}, _), do: H.Activity.note(id, note)
+  defp action("brief", id, params, _) do
+    note = Map.get(params, "note", "")
+    with {:ok, job} <- H.Activity.review(id, if(String.trim(note) == "", do: nil, else: note)),
+      do: {:ok, id, "Review reserved: #{job["id"] || "existing"}. Refresh for its current status."}
   end
+  defp action("review_checkpoint", id, %{"operation" => op, "revision" => revision, "note" => text} = params, token) do
+    status = H.Activity.status()
+    with true <- Enum.sort(Map.keys(params)) == Enum.sort(~w(csrf action project operation revision note)),
+         true <- status.pin == id and status.live and not status.host_paused and not status.transport_paused,
+         {:ok, preview} <- Jarvis.prepare_review_checkpoint(@server, op, id, revision, text) do
+      if Map.get(preview, :already_submitted), do: {:ok, id, "Already submitted; see receipt #{op}."},
+        else: H.Session.remember(token, preview)
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :review_requires_armed_pin}
+    end
+  end
+  defp action("forget_session", id, %{"session_id" => session_id}, _),
+    do: Jarvis.forget_session(@server, id, session_id)
   defp action("checkpoint", id, %{"note" => text}, token),
     do: prepare(token, "checkpoint.save", %{"project_id" => id, "text" => text})
   defp action("reminder", id, params, token) do
@@ -206,14 +226,14 @@ defmodule NookDesktop.JarvisHost.Console do
   end
   defp render_page(conn, session, previews, project, notice) do
     projects = H.Registry.projects()
-    selected = project || (if(is_struct(conn.query_params, Plug.Conn.Unfetched), do: nil, else: conn.query_params["project"])) || (Map.keys(projects) |> Enum.sort() |> List.first())
-    selected = if Map.has_key?(projects, selected), do: selected, else: nil
     status = H.Activity.status()
+    selected = project || (if(is_struct(conn.query_params, Plug.Conn.Unfetched), do: nil, else: conn.query_params["project"])) || status.pin || (Map.keys(projects) |> Enum.sort() |> List.first())
+    selected = if Map.has_key?(projects, selected), do: selected, else: nil
     navigation = Enum.map(projects, fn {id, path} ->
       "<li><a href=\"/jarvis?project=#{e(id)}\">#{e(Path.basename(path))} (#{e(id)})</a></li>"
     end)
     health = Jarvis.snapshot(@server) |> Map.take([:mode, :durable?, :storage_ok?, :routes])
-    project_body = if selected, do: project_view(session, selected), else: "<p>No selected project.</p>"
+    project_body = if selected, do: project_view(session, selected, status, if(is_struct(conn.query_params, Plug.Conn.Unfetched), do: nil, else: conn.query_params["review"])), else: "<p>No selected project.</p>"
     approval = Enum.map(previews, fn {id, preview} ->
       due = preview.body |> due_times() |> Enum.map(fn ms -> DateTime.from_unix!(ms, :millisecond) |> DateTime.to_iso8601() end)
       hidden = hidden("operation", id) <> hidden("digest", preview.digest)
@@ -227,7 +247,7 @@ defmodule NookDesktop.JarvisHost.Console do
       form(session, selected, "pause", "", "Pause host"), form(session, selected, "resume", "", "Resume host"),
       form(session, selected, "logout", "", "End browser session"), "<h2>Projects</h2><ul>", navigation, "</ul>",
       form(session, nil, "enroll", input("path", "Absolute local checkout root", 2048), "Enroll checkout"),
-      project_body, "<h2>Pending approvals</h2>", approval]
+      settings_panel(session, selected, status), project_body, "<h2>Pending approvals</h2>", approval]
     respond(conn, 200, body)
   end
 
@@ -235,7 +255,36 @@ defmodule NookDesktop.JarvisHost.Console do
   defp due_times(value) when is_list(value), do: Enum.flat_map(value, &due_times/1)
   defp due_times(_), do: []
 
-  defp project_view(session, id) do
+  defp settings_panel(session, id, status) do
+    options = [{"", "Deterministic only"} | Enum.map(status.routes, &{&1["model"], &1["model"]})]
+    select = Enum.map_join(options, "", fn {model, label} ->
+      ~s(<option value="#{e(model)}"#{if model == (status.model || ""), do: " selected", else: ""}>#{e(label)}</option>)
+    end)
+    ["<h2>Review preferences</h2><p>Choose a pinned checkout, a local model or deterministic-only, and automatic reviews. Native activity must be armed separately. Model reviews require operator qualification.</p>",
+      form(session, id, "model", ~s(<label>Local model <select name="model">#{select}</select></label>), "Save model"),
+      form(session, id, "auto_review", hidden("enabled", if(status.auto_review, do: "0", else: "1")), if(status.auto_review, do: "Disable automatic reviews", else: "Enable automatic reviews"))]
+  end
+
+  defp review_panel(session, id, status, expected) do
+    card = case Jarvis.review_card(@server, id) do {:ok, value} -> value; _ -> %{} end
+    rows = case Jarvis.review_history(@server, id) do {:ok, value} -> value; _ -> [] end
+    armed = status.pin == id and status.live and not status.host_paused and not status.transport_paused
+    changed = is_binary(expected) and expected != card["revision"]
+    save = if armed and not changed and card["scope"] do
+      form(session, id, "review_checkpoint", hidden("revision", card["revision"]) <> hidden("operation", H.id()) <>
+        ~s(<label>Edit checkpoint <textarea name="note" maxlength="2048" required>#{e(H.Card.draft(card))}</textarea></label>), "Preview exact checkpoint")
+    else
+      "<p>Refresh the current card and arm the pinned project to save a review checkpoint.</p>"
+    end
+    note = ~s(<label>Optional note (volatile, 1024 bytes) <textarea name="note" maxlength="1024"></textarea></label>)
+    ["<h3>Pick up where you left off</h3>", if(changed, do: "<p>The tray card revision changed; refresh and review the current evidence.</p>", else: ""),
+      "<pre>", e(H.Card.text(card)), "</pre><details><summary>Review scope and evidence</summary>", pre(card["scope"]), pre(card["evidence"]), "</details>", save,
+      form(session, id, "note", note, "Use note for next automatic review"), form(session, id, "brief", note, "Refresh review manually"),
+      "<h3>Session history (last 12)</h3>", pre(Enum.take(rows, 12)),
+      form(session, id, "forget_session", input("session_id", "Closed session ID to forget", 64), "Forget session")]
+  end
+
+  defp project_view(session, id, status, expected) do
     recall = case Jarvis.recall(@server, id) do
       {:ok, value} -> value
       _ -> %{}
@@ -257,9 +306,9 @@ defmodule NookDesktop.JarvisHost.Console do
     workflow_fields = input("workflow", "Existing workflow ID", 64) <> input("revision", "Current revision", 2)
     ["<h2>Selected project</h2><p>", e(id), "</p>",
       form(session, id, "pin", "", "Pin project"), form(session, id, "clear_pin", "", "Clear pin"),
-      form(session, id, "scan", "", "Scan actual checkout"),
+      form(session, id, "scan", "", "Scan actual checkout"), review_panel(session, id, status, expected),
       "<h3>Authoritative facts / focus / checkpoint</h3><p>Absent scan facts are not zero. Stale facts are marked by the runtime.</p>", pre(recall),
-      form(session, id, "checkpoint", note, "Preview checkpoint"), form(session, id, "brief", "", "Request local briefing"),
+      form(session, id, "checkpoint", note, "Preview checkpoint"),
       "<h3>Reminder inbox (durable)</h3>", pre(reminders),
       "<p>Enter an explicit UTC offset for the selected civil time. Ambiguous DST times need a chosen offset; named-zone validation is not provided.</p>",
       form(session, id, "reminder", reminder_fields, "Preview reminder"),

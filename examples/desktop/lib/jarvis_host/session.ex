@@ -74,7 +74,19 @@ defmodule NookDesktop.JarvisHost.Session do
       result = if yes, do: Jarvis.confirm(@server, id, digest), else: Jarvis.deny(@server, id)
       {:reply, result, %{s | previews: Map.delete(s.previews, id)}}
     else
-      _ -> {:reply, {:error, :preview_denied}, s}
+      _ ->
+        # Only replay an already durable matching receipt, never confirm an
+        # unseen pending preview after its browser binding was removed.
+        result = if valid?(s, token) and yes do
+          case Jarvis.job(@server, id) do
+            {:ok, %{job: %{"digest" => ^digest}, receipt: receipt}} when not is_nil(receipt) ->
+              Jarvis.confirm(@server, id, digest)
+            _ -> {:error, :preview_denied}
+          end
+        else
+          {:error, :preview_denied}
+        end
+        {:reply, result, s}
     end
   end
   def handle_call({:revoke, token}, _, s) do

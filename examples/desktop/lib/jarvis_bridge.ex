@@ -8,8 +8,7 @@ defmodule NookDesktop.JarvisBridge do
   @compile {:no_warn_undefined, [Jarvis, Jarvis.Host.Stream]}
   alias Jarvis.Host.Stream
   @server NookDesktop.Jarvis
-  @brief_interval 60_000
-  @terminal ~w(completed stale failed uncertain cancelled canceled deleted)
+  @terminal ~w(completed stale failed uncertain cancelled canceled deleted unavailable skipped)
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   def open(owner), do: call({:open, owner})
@@ -33,12 +32,11 @@ defmodule NookDesktop.JarvisBridge do
     runtime = GenServer.whereis(server)
     %{routes: routes} = Jarvis.snapshot(server)
     routes = Enum.filter(routes, &(&1["mode"] == "local"))
-    {:ok, recall} = Jarvis.recall(server, project)
+    {:ok, _} = Jarvis.recall(server, project)
 
     {:ok, %{server: server, runtime_ref: Process.monitor(runtime), project: project,
             routes: routes, route: List.first(routes), owner: nil, owner_ref: nil,
-            stream: nil, epoch: nil, activity: "paused", job: nil, brief: "none",
-            seen_episode: get_in(recall, ["last_episode", "id"]), last_attempt: nil,
+            stream: nil, epoch: nil, activity: "paused", job: nil, brief: "none", seen_auto: nil,
             auto?: Keyword.get(opts, :auto_brief, false)}}
   end
 
@@ -82,7 +80,7 @@ defmodule NookDesktop.JarvisBridge do
     actions = Enum.map(state.routes, fn route ->
       %{id: "jarvis.model." <> route["id"], label: "Select " <> route["model"]}
     end)
-    actions = actions ++ [%{id: "jarvis.brief", label: "Brief latest activity interval"}]
+    actions = actions ++ [%{id: "jarvis.brief", label: "Review current session"}]
     {:reply, %{status: status, actions: actions}, state}
   end
 
@@ -98,7 +96,7 @@ defmodule NookDesktop.JarvisBridge do
     state = refresh_job(state)
     route = Enum.find(state.routes, &(&1["id"] == id))
     if route && state.brief != "pending",
-      do: {:reply, :ok, %{state | route: route, job: nil, brief: "none"}},
+      do: {:reply, :ok, %{stop_activity(state) | route: route, job: nil, brief: "none"}},
       else: {:reply, {:error, :model_unavailable_or_busy}, state}
   end
 
@@ -137,18 +135,12 @@ defmodule NookDesktop.JarvisBridge do
     end
   end
 
-  defp stop_activity(%{stream: nil, job: nil} = state), do: %{state | activity: "paused", brief: "none"}
+  defp stop_activity(%{stream: nil, job: nil} = state), do: %{state | activity: "paused", brief: "none", seen_auto: nil}
 
   defp stop_activity(state) do
     if state.stream, do: Stream.close(state.stream)
     if state.brief == "pending" and state.job, do: Jarvis.cancel(state.server, state.job)
-    # Mark existing episodes as seen after a break; never auto-brief a prior
-    # interrupted or historical interval on a new consent epoch.
-    seen = case Jarvis.recall(state.server, state.project) do
-      {:ok, recall} -> get_in(recall, ["last_episode", "id"])
-      _ -> state.seen_episode
-    end
-    %{state | stream: nil, activity: "paused", job: nil, brief: "none", seen_episode: seen}
+    %{state | stream: nil, activity: "paused", job: nil, brief: "none"}
   end
 
   defp release(state) do
@@ -158,57 +150,47 @@ defmodule NookDesktop.JarvisBridge do
 
   defp refresh_job(%{brief: "pending", job: id} = state) do
     case Jarvis.job(state.server, id) do
-      {:ok, %{job: %{"status" => "completed"}, result: %{result: %{kind: :commentary}}}} ->
+      {:ok, %{job: %{"status" => status}}} when status in ["completed", "unavailable"] ->
         %{state | brief: "ready"}
       {:ok, %{job: %{"status" => status}}} when status in @terminal ->
-        %{state | brief: if(status == "completed", do: "failed", else: status)}
+        %{state | brief: if(status == "skipped", do: "stale", else: status)}
       {:ok, _} -> state
       _ -> %{state | brief: "failed"}
     end
   end
-
   defp refresh_job(state), do: state
 
-  defp brief_result(%{brief: "ready"} = state) do
-    case Jarvis.job(state.server, state.job) do
-      {:ok, %{result: %{result: %{kind: :commentary, text: text}, evidence_refs: refs, route: route}}} ->
+  defp brief_result(%{brief: "ready", job: id} = state) do
+    case Jarvis.review_card(state.server, state.project) do
+      {:ok, %{"job" => %{"id" => ^id}, "deterministic" => facts} = card} ->
+        model = card["result"]
+        value = model || facts
+        text = (if model, do: "Model suggestion: ", else: "Deterministic: ") <>
+          value["handoff"] <> " Next: " <> value["next_step"]
         clipped = clip(text, 1_000)
-        %{kind: "commentary", text: clipped, truncated: byte_size(clipped) < byte_size(text),
-          evidence: refs, route: route}
+        %{kind: if(model, do: "commentary", else: "deterministic"), text: clipped,
+          truncated: byte_size(clipped) < byte_size(text), evidence: Enum.map(card["evidence"], & &1["id"]),
+          route: state.route}
       _ -> nil
     end
   end
-
   defp brief_result(_), do: nil
 
   defp clip(text, limit), do: text |> String.codepoints() |> Enum.take(limit) |> Enum.join()
 
-  defp maybe_brief(%{auto?: true, activity: "idle", brief: status} = state) when status != "pending" do
-    case Jarvis.recall(state.server, state.project) do
-      {:ok, %{"last_episode" => %{"id" => id, "reason" => "session_inactive"}}} when id != state.seen_episode ->
-        state = %{state | seen_episode: id}
-        if due?(state), do: elem(submit_brief(state), 1), else: state
+  defp maybe_brief(%{auto?: true, activity: activity} = state) when activity in ["active", "idle"] do
+    case Jarvis.review(state.server, state.project, state.route && state.route["id"], :automatic) do
+      {:ok, %{"id" => id}} when id != state.seen_auto -> refresh_job(%{state | job: id, brief: "pending", seen_auto: id})
       _ -> state
     end
   end
-
   defp maybe_brief(state), do: state
-  defp due?(%{last_attempt: nil}), do: true
-  defp due?(state), do: System.monotonic_time(:millisecond) - state.last_attempt >= @brief_interval
 
-  defp submit_brief(%{activity: activity, route: route, brief: status} = state)
-       when activity in ["active", "idle"] and not is_nil(route) and status != "pending" do
-    if due?(state) do
-      id = "brief-" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
-      state = %{state | last_attempt: System.monotonic_time(:millisecond)}
-      case Stream.brief(state.server, state.project, route["id"], id) do
-        {:ok, %{status: :accepted}} -> {:ok, %{state | job: id, brief: "pending"}}
-        _ -> {:error, %{state | job: nil, brief: "failed"}}
-      end
-    else
-      {:error, state}
+  defp submit_brief(%{activity: activity} = state) when activity in ["active", "idle"] do
+    case Jarvis.review(state.server, state.project, state.route && state.route["id"], :manual) do
+      {:ok, %{"id" => id}} -> {:ok, refresh_job(%{state | job: id, brief: "pending"})}
+      _ -> {:error, state}
     end
   end
-
   defp submit_brief(state), do: {:error, state}
 end

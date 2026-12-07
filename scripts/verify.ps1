@@ -44,6 +44,12 @@ try {
     if ($LASTEXITCODE) { throw 'Jarvis wire fixture did not compile.' }
     & ./out/jarvis-wire-check.exe
     if ($LASTEXITCODE) { throw 'Jarvis wire fixture failed.' }
+    $reviewCompile = 'cl /nologo /TC /std:c17 /W4 /WX /Foout\\ /Feout\jarvis-review-wire-check.exe tests\jarvis_review_wire_check.c src\jarvis_review_wire.c'
+    & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $reviewCompile)
+    if ($LASTEXITCODE) { throw 'Jarvis review wire fixture did not compile.' }
+    & ./out/jarvis-review-wire-check.exe
+    if ($LASTEXITCODE) { throw 'Jarvis review wire fixture failed.' }
+
 
     . ./scripts/nook-lifecycle.ps1
     $nook = New-NookContext $root

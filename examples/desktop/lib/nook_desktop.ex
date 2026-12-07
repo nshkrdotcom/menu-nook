@@ -52,7 +52,9 @@ defmodule NookDesktop do
         {:ok, models} = NookDesktop.JarvisConfig.models(
           System.get_env("NOOK_JARVIS_OLLAMA_MODELS") || System.get_env("NOOK_JARVIS_OLLAMA_MODEL")
         )
-        routes = NookDesktop.JarvisConfig.routes(models)
+        qualified = if System.get_env("NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED") == "1" and length(models) == 1,
+          do: models, else: []
+        routes = NookDesktop.JarvisConfig.routes(models, qualified)
 
         [
           {Jarvis,

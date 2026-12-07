@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$Git,
-    [string]$Model
+    [string]$Model,
+    [switch]$AutoReview,
+    [switch]$StructuredReviewQualified
 )
 $ErrorActionPreference = 'Stop'
 # Explicit local user opt-in. Stop Desktop Lab and the tray first, and install
@@ -14,7 +16,15 @@ $enrollment = Get-NookDemoEnrollment $nook
 if ($enrollment -and (Get-NookDemoListener $enrollment)) { throw 'Stop Desktop Lab before provisioning Jarvis.' }
 $gitExe = (Resolve-Path -LiteralPath $Git).Path
 if ((Split-Path $gitExe -Leaf) -ine 'git.exe' -or !(Test-Path -LiteralPath $gitExe -PathType Leaf)) { throw 'Select the trusted installed Git for Windows executable.' }
-if ($Model -and ($Model.Length -gt 128 -or $Model -notmatch '^[A-Za-z0-9][A-Za-z0-9_.:/-]*$')) { throw 'Enter an exact installed local model name.' }
+if ($Model -and ($Model.Length -gt 128 -or $Model -notmatch '^[A-Za-z0-9][A-Za-z0-9_.:/, -]*$')) { throw 'Enter an exact installed local model name.' }
+$knownModels = @('qwen3:8b', 'qwen3:14b', 'qwen3-vl:8b-instruct')
+$names = @()
+if ($Model) {
+    $names = @($Model.Split(',') | ForEach-Object { $_.Trim() })
+    if (@($names | Where-Object { $_ -cnotin $knownModels }).Count -or @($names | Select-Object -Unique).Count -ne $names.Count) { throw 'Choose distinct supported exact model tags.' }
+    $Model = $names -join ','
+}
+if ($StructuredReviewQualified -and $names.Count -ne 1) { throw 'Qualification requires exactly one individually tested local model.' }
 $dir = Join-Path $env:LOCALAPPDATA 'Menu Nook\Jarvis'
 # Refuse reparse points on every existing ancestor before writing.
 for ($cursor = $dir; $cursor; $cursor = Split-Path $cursor -Parent) {
@@ -53,7 +63,7 @@ if (Test-Path -LiteralPath $configPath) {
     $old = Get-Item -LiteralPath $configPath -Force
     if ($old.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Refusing a reparse-point configuration.' }
 }
-$config = @{ git = $gitExe; model = $(if ($Model) { $Model } else { $null }) } | ConvertTo-Json -Compress
+$config = @{ git = $gitExe; model = $(if ($Model) { $Model } else { $null }); auto_review = [bool]$AutoReview; structured_review = [bool]$StructuredReviewQualified } | ConvertTo-Json -Compress
 [IO.File]::WriteAllText($configPath, $config, [Text.UTF8Encoding]::new($false))
 $check = Start-Process -FilePath $nook.Tray -ArgumentList @('--jarvis-profile-check', ('"{0}"' -f $dir)) -Wait -PassThru -WindowStyle Hidden
 if ($check.ExitCode -ne 0) { throw 'Configuration created but native validation failed. Keep the profile stopped.' }

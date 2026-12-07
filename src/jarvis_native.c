@@ -1,4 +1,6 @@
 #include "jarvis_native.h"
+#include "jarvis_review_wire.h"
+#include "../res/resource.h"
 #include <aclapi.h>
 #include <sddl.h>
 #include <bcrypt.h>
@@ -11,7 +13,10 @@
 #include <wchar.h>
 
 #define PIPE_NAME L"\\\\.\\pipe\\menu-nook-jarvis-v1"
-#define FRAME 512
+#define ACTIVITY_FRAME 512
+#define FRAME JARVIS_REVIEW_FRAME
+#define CONSENT_TTL 10000ULL
+#define CARD_TTL 10000ULL
 #define MAX_SCAN 262144u
 #define REMINDERS 2048u
 #define CONSOLE L"http://127.0.0.1:47291/jarvis"
@@ -26,6 +31,21 @@ static unsigned seen_count;
 static ULONGLONG revision, last_request;
 static const char *session_state = "unknown";
 static BOOL engaged;
+static ULONGLONG last_exchange, last_card_at;
+static JarvisReviewFrame review_card;
+static WCHAR review_text[JARVIS_REVIEW_TEXT * 2 + 1], review_label[JARVIS_REVIEW_LABEL + 1];
+static char dismissed_revision[65], displayed_revision[65];
+static HWND card_window;
+
+static void clear_card_locked(void)
+{
+    SecureZeroMemory(&review_card, sizeof(review_card));
+    SecureZeroMemory(review_text, sizeof(review_text));
+    SecureZeroMemory(review_label, sizeof(review_label));
+    SecureZeroMemory(dismissed_revision, sizeof(dismissed_revision));
+    last_card_at = 0;
+}
+
 
 static BOOL random_hex(char *output, ULONG bytes)
 {
@@ -40,6 +60,19 @@ static BOOL random_hex(char *output, ULONG bytes)
     output[2u * bytes] = 0;
     SecureZeroMemory(value, sizeof(value));
     return TRUE;
+}
+
+/* Called only with guard held. Native consent is independent of BEAM. */
+static void revoke_locked(void)
+{
+    char next[33];
+    paused = TRUE;
+    engaged = FALSE;
+    session_state = "unknown";
+    queued = FALSE;
+    clear_card_locked();
+    if (random_hex(next, 16)) StringCchCopyA(boot, ARRAYSIZE(boot), next);
+    ++revision;
 }
 
 static BOOL hex(const char *s, size_t len)
@@ -239,7 +272,7 @@ static BOOL answer(char *request, DWORD len, char response[FRAME])
     char key[65] = {0}, expected[65] = {0}, body[FRAME];
     char *tokens[6], *context = NULL;
     BOOL ok = FALSE;
-    if (len < 1 || len >= FRAME || request[len - 1] != '\n' || memchr(request, 0, len)) return FALSE;
+    if (len < 1 || len >= ACTIVITY_FRAME || request[len - 1] != '\n' || memchr(request, 0, len)) return FALSE;
     request[len - 1] = 0;
     char *proof = strrchr(request, ' ');
     if (!proof || !hex(proof + 1, 64) || !read_key(key)) goto done;
@@ -258,6 +291,7 @@ static BOOL answer(char *request, DWORD len, char response[FRAME])
     if (!sequence) goto done;
     EnterCriticalSection(&guard);
     if (strcmp(last_key, key)) {
+        if (!paused) revoke_locked();
         StringCchCopyA(last_key, ARRAYSIZE(last_key), key);
         StringCchCopyA(host_session, ARRAYSIZE(host_session), tokens[2]);
         last_request = 0;
@@ -267,6 +301,7 @@ static BOOL answer(char *request, DWORD len, char response[FRAME])
         goto done;
     }
     last_request = sequence;
+    last_exchange = GetTickCount64();
     const char *accepted = "-";
     if (!paused && !strcmp(tokens[4], boot) && strcmp(tokens[5], "-")) {
         BOOL duplicate = FALSE;
@@ -291,6 +326,66 @@ done:
     return ok;
 }
 
+/* Separate authenticated J2 presentation request; no changes to J1 grammar. */
+static BOOL answer_review(char *request, DWORD len, char response[FRAME])
+{
+    char key[65] = {0}, expected[65] = {0}, body[ACTIVITY_FRAME];
+    JarvisReviewFrame frame = {0};
+    WCHAR text[JARVIS_REVIEW_TEXT + 1] = {0}, label[JARVIS_REVIEW_LABEL + 1] = {0};
+    BOOL ok = FALSE;
+    if (len < 1 || len >= FRAME || request[len - 1] != '\n' || memchr(request, 0, len)) return FALSE;
+    request[len - 1] = 0;
+    char *proof = strrchr(request, ' ');
+    if (!proof || !hex(proof + 1, 64) || !read_key(key)) goto done;
+    *proof++ = 0;
+    if (!mac(key, request, expected) || !equals_secret(proof, expected, 64) ||
+        !jarvis_review_decode(request, strlen(request), &frame)) goto done;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, frame.label, -1, label, (int)ARRAYSIZE(label)) ||
+        (!frame.unchanged && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, frame.text, -1, text, (int)ARRAYSIZE(text)))) goto done;
+    EnterCriticalSection(&guard);
+    if (paused || strcmp(last_key, key) || strcmp(frame.session, host_session) ||
+        strcmp(frame.boot, boot) || frame.sequence <= last_request || !last_exchange ||
+        GetTickCount64() - last_exchange >= CONSENT_TTL) {
+        LeaveCriticalSection(&guard);
+        goto done;
+    }
+    if (frame.unchanged && (strcmp(frame.revision, review_card.revision) ||
+        strcmp(frame.state, review_card.state) || strcmp(frame.project, review_card.project) ||
+        strcmp(frame.review_revision, review_card.review_revision) || strcmp(frame.label, review_card.label))) {
+        LeaveCriticalSection(&guard);
+        goto done;
+    }
+    last_request = frame.sequence;
+    if (!strcmp(frame.state, "rearm")) revoke_locked();
+    else {
+        if (!frame.unchanged) {
+            if (strcmp(frame.revision, review_card.revision)) SecureZeroMemory(dismissed_revision, sizeof(dismissed_revision));
+            SecureZeroMemory(&review_card, sizeof(review_card));
+            review_card = frame;
+            StringCchCopyW(review_label, ARRAYSIZE(review_label), label);
+            SecureZeroMemory(review_text, sizeof(review_text));
+            size_t j = 0;
+            for (size_t i = 0; text[i] && j + 2 < ARRAYSIZE(review_text); ++i) {
+                if (text[i] == L'\n' && (i == 0 || text[i - 1] != L'\r')) review_text[j++] = L'\r';
+                review_text[j++] = text[i];
+            }
+            review_text[j] = 0;
+        }
+        last_card_at = GetTickCount64();
+    }
+    LeaveCriticalSection(&guard);
+    ok = SUCCEEDED(StringCchPrintfA(body, ARRAYSIZE(body), "J2 N %s %llu %s %s accepted",
+        frame.session, (unsigned long long)frame.sequence, frame.boot, frame.revision)) &&
+        mac(key, body, expected) && SUCCEEDED(StringCchPrintfA(response, FRAME, "%s %s\n", body, expected));
+done:
+    SecureZeroMemory(key, sizeof(key));
+    SecureZeroMemory(expected, sizeof(expected));
+    SecureZeroMemory(&frame, sizeof(frame));
+    SecureZeroMemory(text, sizeof(text));
+    SecureZeroMemory(label, sizeof(label));
+    return ok;
+}
+
 static DWORD WINAPI server(LPVOID unused)
 {
     (void)unused;
@@ -306,7 +401,8 @@ static DWORD WINAPI server(LPVOID unused)
         char request[FRAME], response[FRAME];
         DWORD n = 0, written = 0;
         if (connect_pipe(pipe)) {
-            if (io(pipe, FALSE, request, sizeof(request), &n, 700, stop_event) && answer(request, n, response) &&
+            if (io(pipe, FALSE, request, sizeof(request), &n, 700, stop_event) &&
+                (n > 3 && !memcmp(request, "J2 ", 3) ? answer_review(request, n, response) : answer(request, n, response)) &&
                 io(pipe, TRUE, response, (DWORD)strlen(response), &written, 700, stop_event)) {
                 /* Wait for the bridge to read before disconnect discards buffered bytes. */
                 char ack[2];
@@ -336,7 +432,7 @@ BOOL jarvis_native_start(HWND window)
     InitializeCriticalSection(&guard);
     stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
     revision = 1;
-    paused = FALSE;
+    paused = TRUE; /* startup never grants consent */
     enabled = TRUE;
     if (!stop_event || !(server_thread = CreateThread(NULL, 0, server, NULL, 0, NULL))) {
         if (stop_event) CloseHandle(stop_event);
@@ -344,30 +440,61 @@ BOOL jarvis_native_start(HWND window)
         DeleteCriticalSection(&guard);
         return FALSE;
     }
-    WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
-    jarvis_native_sample(0);
+    (void)window; /* tray owns WTS registration and watchdog */
     return TRUE;
 }
 
 void jarvis_native_stop(HWND window)
 {
     if (!enabled) return;
-    WTSUnRegisterSessionNotification(window);
+    (void)window;
     SetEvent(stop_event);
     WaitForSingleObject(server_thread, INFINITE);
     CloseHandle(server_thread);
     CloseHandle(stop_event);
     SecureZeroMemory(last_key, sizeof(last_key));
+    if (card_window) DestroyWindow(card_window);
+    clear_card_locked();
     DeleteCriticalSection(&guard);
     enabled = FALSE;
 }
 
 BOOL jarvis_native_enabled(void) { return enabled; }
-BOOL jarvis_native_paused(void) { return paused; } /* UI thread owns writes. */
+BOOL jarvis_native_paused(void)
+{
+    if (!enabled) return TRUE;
+    EnterCriticalSection(&guard);
+    BOOL result = paused;
+    LeaveCriticalSection(&guard);
+    return result;
+}
+
+void jarvis_native_revoke(void)
+{
+    if (!enabled) return;
+    EnterCriticalSection(&guard);
+    if (!paused) revoke_locked();
+    LeaveCriticalSection(&guard);
+    if (card_window) DestroyWindow(card_window);
+}
+
+static void refresh_dialog(void);
 
 void jarvis_native_sample(UINT event)
 {
-    if (!enabled || paused) return;
+    if (!enabled) return;
+    if (event == WTS_SESSION_LOCK || event == WTS_CONSOLE_DISCONNECT ||
+        event == WTS_REMOTE_DISCONNECT || event == WTS_SESSION_LOGOFF) {
+        jarvis_native_revoke();
+        return;
+    }
+    EnterCriticalSection(&guard);
+    ULONGLONG now = GetTickCount64();
+    if (!paused && (!last_exchange || now - last_exchange >= CONSENT_TTL)) revoke_locked();
+    if (last_card_at && now - last_card_at >= CARD_TTL) clear_card_locked();
+    BOOL stopped = paused;
+    LeaveCriticalSection(&guard);
+    if (stopped) { refresh_dialog(); return; }
     const char *state = "unknown";
     BOOL active = FALSE;
     if (event == WTS_SESSION_LOCK) state = "locked";
@@ -384,7 +511,7 @@ void jarvis_native_sample(UINT event)
                 else if (flags == WTS_SESSIONSTATE_UNLOCK) {
                     LASTINPUTINFO input = {sizeof(input), 0};
                     if (GetLastInputInfo(&input)) {
-                        active = GetTickCount() - input.dwTime < 60u * 1000u;
+                        active = GetTickCount() - input.dwTime < 30u * 1000u;
                         state = active ? "active" : "idle";
                     }
                 }
@@ -393,7 +520,8 @@ void jarvis_native_sample(UINT event)
         if (buffer) WTSFreeMemory(buffer);
     }
     EnterCriticalSection(&guard);
-    if (strcmp(state, session_state) || active != engaged) {
+    if (!paused && (strcmp(state, "locked") == 0 || strcmp(state, "unknown") == 0)) revoke_locked();
+    else if (!paused && (strcmp(state, session_state) || active != engaged)) {
         session_state = state;
         engaged = active;
         ++revision;
@@ -404,22 +532,177 @@ void jarvis_native_sample(UINT event)
 void jarvis_native_toggle_pause(void)
 {
     if (!enabled) return;
+    if (!jarvis_native_paused()) { jarvis_native_revoke(); return; }
     char next[33];
-    BOOL fresh = random_hex(next, 16);
     EnterCriticalSection(&guard);
-    paused = !paused || !fresh;
-    engaged = FALSE;
-    session_state = "unknown";
-    queued = FALSE;
-    if (fresh) StringCchCopyA(boot, ARRAYSIZE(boot), next);
-    ++revision;
+    if (last_exchange && GetTickCount64() - last_exchange < CONSENT_TTL && random_hex(next, 16)) {
+        paused = FALSE;
+        engaged = FALSE;
+        session_state = "unknown";
+        queued = FALSE;
+        clear_card_locked();
+        StringCchCopyA(boot, ARRAYSIZE(boot), next);
+        ++revision;
+    }
     LeaveCriticalSection(&guard);
-    if (!paused) jarvis_native_sample(0);
+    jarvis_native_sample(0);
 }
 
 void jarvis_native_open(HWND window)
 {
     (void)ShellExecuteW(window, L"open", CONSOLE, NULL, NULL, SW_SHOWNORMAL);
+}
+
+static BOOL card_fresh_locked(void)
+{
+    return !paused && last_card_at && GetTickCount64() - last_card_at < CARD_TTL &&
+        strcmp(review_card.state, "paused") != 0;
+}
+
+void jarvis_native_status(WCHAR *out, size_t cap)
+{
+    if (!enabled || !cap) return;
+    EnterCriticalSection(&guard);
+    const WCHAR *state = paused ? L"Paused" : !card_fresh_locked() ? L"Waiting" :
+        !strcmp(review_card.state, "pending") ? L"Review pending" :
+        !strcmp(review_card.state, "ready") && strcmp(dismissed_revision, review_card.revision) ? L"Review ready" : L"Recording";
+    if (!paused && last_card_at && !strcmp(review_card.state, "paused")) state = L"Host paused";
+    StringCchPrintfW(out, cap, L"Jarvis: %s%s%s", state, *review_label ? L" | " : L"", review_label);
+    LeaveCriticalSection(&guard);
+}
+
+static void refresh_dialog(void)
+{
+    if (!card_window) return;
+    WCHAR status[180], body[ARRAYSIZE(review_text)];
+    char revision_copy[65];
+    BOOL valid, save;
+    jarvis_native_status(status, ARRAYSIZE(status));
+    EnterCriticalSection(&guard);
+    valid = card_fresh_locked();
+    save = valid && *review_card.review_revision && *review_card.project;
+    StringCchCopyA(revision_copy, ARRAYSIZE(revision_copy), valid ? review_card.revision : "-");
+    StringCchCopyW(body, ARRAYSIZE(body), valid ? review_text : L"No current review. Open the private console to configure Jarvis or resume activity.");
+    LeaveCriticalSection(&guard);
+    if (strcmp(displayed_revision, revision_copy)) {
+        SetDlgItemTextW(card_window, IDC_JARVIS_BODY, body);
+        SendDlgItemMessageW(card_window, IDC_JARVIS_BODY, EM_SETSEL, 0, 0);
+        StringCchCopyA(displayed_revision, ARRAYSIZE(displayed_revision), revision_copy);
+    }
+    SetDlgItemTextW(card_window, IDC_JARVIS_STATE, status);
+    EnableWindow(GetDlgItem(card_window, IDC_JARVIS_COPY), valid && *body);
+    EnableWindow(GetDlgItem(card_window, IDC_JARVIS_SAVE), save);
+    SecureZeroMemory(body, sizeof(body));
+}
+
+void jarvis_native_refresh(void)
+{
+    if (!enabled) return;
+    refresh_dialog();
+}
+
+static void card_copy(HWND window)
+{
+    WCHAR text[ARRAYSIZE(review_text)];
+    EnterCriticalSection(&guard);
+    BOOL valid = card_fresh_locked() && !strcmp(displayed_revision, review_card.revision);
+    StringCchCopyW(text, ARRAYSIZE(text), valid ? review_text : L"");
+    LeaveCriticalSection(&guard);
+    if (*text && OpenClipboard(window)) {
+        SIZE_T bytes = (wcslen(text) + 1) * sizeof(WCHAR);
+        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (memory) {
+            void *target = GlobalLock(memory);
+            if (target) {
+                memcpy(target, text, bytes);
+                GlobalUnlock(memory);
+                if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory)) memory = NULL;
+            }
+            if (memory) GlobalFree(memory);
+        }
+        CloseClipboard();
+    }
+    SecureZeroMemory(text, sizeof(text));
+}
+
+static void card_console(HWND window, BOOL save)
+{
+    char project[65], revision_copy[65];
+    EnterCriticalSection(&guard);
+    BOOL valid = card_fresh_locked() && !strcmp(displayed_revision, review_card.revision);
+    StringCchCopyA(project, ARRAYSIZE(project), valid ? review_card.project : "");
+    StringCchCopyA(revision_copy, ARRAYSIZE(revision_copy), valid ? review_card.review_revision : "");
+    LeaveCriticalSection(&guard);
+    WCHAR url[512];
+    if (save && (!*project || !*revision_copy)) return;
+    if (*project && SUCCEEDED(StringCchPrintfW(url, ARRAYSIZE(url), L"%s?project=%hs%s%hs",
+        CONSOLE, project, save ? L"&review=" : L"", save ? revision_copy : "")))
+        (void)ShellExecuteW(window, L"open", url, NULL, NULL, SW_SHOWNORMAL);
+    else jarvis_native_open(window);
+}
+
+static INT_PTR CALLBACK card_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    (void)lparam;
+    switch (message) {
+    case WM_INITDIALOG:
+        card_window = window;
+        displayed_revision[0] = 0;
+        refresh_dialog();
+        return TRUE;
+    case WM_COMMAND:
+        switch (LOWORD(wparam)) {
+        case IDC_JARVIS_COPY: card_copy(window); return TRUE;
+        case IDC_JARVIS_SAVE: card_console(window, TRUE); return TRUE;
+        case IDC_JARVIS_HISTORY: card_console(window, FALSE); return TRUE;
+        case IDC_JARVIS_DISMISS:
+            EnterCriticalSection(&guard);
+            if (card_fresh_locked() && !strcmp(displayed_revision, review_card.revision))
+                StringCchCopyA(dismissed_revision, ARRAYSIZE(dismissed_revision), review_card.revision);
+            LeaveCriticalSection(&guard);
+            /* fall through */
+        case IDCANCEL: DestroyWindow(window); return TRUE;
+        }
+        break;
+    case WM_CLOSE: DestroyWindow(window); return TRUE;
+    case WM_DESTROY:
+        SetDlgItemTextW(window, IDC_JARVIS_BODY, L"");
+        card_window = NULL;
+        displayed_revision[0] = 0;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+void jarvis_native_card(HWND owner)
+{
+    if (!enabled) return;
+    if (!card_window) {
+        card_window = CreateDialogParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_JARVIS_CARD), owner, card_proc, 0);
+        if (!card_window) return;
+        POINT point;
+        if (GetCursorPos(&point)) {
+            MONITORINFO monitor = {sizeof(monitor)};
+            RECT bounds;
+            if (GetMonitorInfoW(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST), &monitor) && GetWindowRect(card_window, &bounds)) {
+                int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+                int x = point.x - width, y = point.y - height;
+                if (x < monitor.rcWork.left) x = monitor.rcWork.left;
+                if (y < monitor.rcWork.top) y = monitor.rcWork.top;
+                if (x + width > monitor.rcWork.right) x = monitor.rcWork.right - width;
+                if (y + height > monitor.rcWork.bottom) y = monitor.rcWork.bottom - height;
+                SetWindowPos(card_window, HWND_TOP, x, y, 0, 0, SWP_NOSIZE);
+            }
+        }
+    }
+    refresh_dialog();
+    ShowWindow(card_window, SW_SHOW);
+    SetForegroundWindow(card_window);
+}
+
+BOOL jarvis_native_dialog_message(MSG *message)
+{
+    return card_window && IsDialogMessageW(card_window, message);
 }
 
 BOOL jarvis_native_take_reminder(void)

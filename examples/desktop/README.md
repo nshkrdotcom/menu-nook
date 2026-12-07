@@ -81,7 +81,7 @@ and packaged release first, then stop both and explicitly provision Jarvis:
 $Git = (Get-Command git.exe -CommandType Application).Source
 ollama list
 # Use an actual installed model name, or omit -Model for no inference.
-.\scripts\enable-jarvis.ps1 -Git $Git -Model '<installed-local-model>'
+.\scripts\enable-jarvis.ps1 -Git $Git -Model 'qwen3:8b' -AutoReview
 .\scripts\nook-control.ps1 -Action StartBoth
 ```
 
@@ -129,7 +129,7 @@ for the stream.
 - `NOOK_JARVIS_PROJECT`: opaque operator-selected ID, e.g. `workbench` (not a path).
 - `NOOK_JARVIS_OLLAMA_MODELS`: comma-separated local model candidates, e.g.
   `qwen3-vl:8b-instruct,qwen3:8b`. `NOOK_JARVIS_OLLAMA_MODEL` is a singular fallback.
-- `NOOK_JARVIS_AUTO_BRIEF=1`: optional bounded briefing on a newly closed idle interval.
+- `NOOK_JARVIS_AUTO_BRIEF=1`: optional bounded review on a qualified grouped session close.
 
 With the provider enrolled, add `jarvis_activity=1` to its private `tray.ini`
 section and restart the native tray. This starts a separate authenticated,
@@ -145,3 +145,30 @@ activity ledger still operates. See [the wire contract](../../protocol/jarvis-ac
 This is source-level implementation; live Windows release, private ACLs,
 SQLite driver, actual GPU completion and native display are qualification gates.
 No file scanner, screenshot/audio adapter or browser pairing is added here.
+
+### Automatic desktop handoff
+
+In the installed private console, enroll and pin one checkout, select a
+configured local model (or deterministic only), and enable automatic reviews.
+These preferences are retained separately from native recording consent. After
+both processes are running, explicitly arm activity from the tray. Do not
+auto-arm at startup, after lock/suspend, or after transport loss. Five minutes
+of observed active time and three minutes of uninterrupted idle qualify a
+session. Short idle intervals merge. The tray uses an amber pending dot and a
+green ready dot; left click or the keyboard selection opens the card. Copy,
+Dismiss, and Evidence/history are local controls; Save checkpoint opens the
+private console with the exact review revision for edit and approval. Return to
+the pinned project to see the last approved checkpoint. Use the manual review
+and optional volatile note in the console to troubleshoot or refresh. A read-only
+Git snapshot is labeled with observation time; it does not prove work performed.
+
+The supported candidate tags are `qwen3:8b`, `qwen3:14b`, and
+`qwen3-vl:8b-instruct`. A model selection is not a readiness assertion. Until
+one exact tag has been tested against the packaged local Ollama adapter, leave
+`-StructuredReviewQualified` off. After qualification, provision only that tag
+with the switch (or for the explicit isolated launch set
+`NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED=1`). The deterministic review remains
+available when inference is unavailable. Never enable a remote fallback.
+See [review presentation v1](../../protocol/jarvis-review-v1.md) for the separate
+J2 contract. The signed build, SQLite migration, local inference, and native
+walkthrough remain required before claiming platform qualification.

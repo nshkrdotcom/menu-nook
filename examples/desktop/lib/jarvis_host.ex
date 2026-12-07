@@ -54,25 +54,39 @@ defmodule NookDesktop.JarvisHost do
         with {:ok, data} <- File.read(Path.join(dir, "profile.json")),
              true <- byte_size(data) <= 4096,
              {:ok, %{"git" => git, "model" => model} = config} <- JSON.decode(data),
-             true <- map_size(config) == 2 and is_binary(git) and (is_nil(model) or is_binary(model)) do
+             true <- Enum.all?(Map.keys(config), &(&1 in ~w(git model auto_review structured_review))) and
+               is_binary(git) and (is_nil(model) or is_binary(model)) and
+               is_boolean(Map.get(config, "auto_review", false)) and
+               is_boolean(Map.get(config, "structured_review", false)) do
           config
         else
           _ -> raise("Invalid Jarvis profile configuration")
         end
       else
-        %{"git" => System.get_env("NOOK_JARVIS_GIT"), "model" => System.get_env("NOOK_JARVIS_OLLAMA_MODEL")}
+        %{"git" => System.get_env("NOOK_JARVIS_GIT"),
+          "model" => System.get_env("NOOK_JARVIS_OLLAMA_MODELS") || System.get_env("NOOK_JARVIS_OLLAMA_MODEL"),
+          "auto_review" => System.get_env("NOOK_JARVIS_AUTO_BRIEF") == "1",
+          "structured_review" => System.get_env("NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED") == "1"}
       end
 
-    %{path: path, dir: dir, git: settings["git"], model: settings["model"], helper: helper}
+    {:ok, models} = NookDesktop.JarvisConfig.models(settings["model"])
+    # Qualification is explicit and applies only to one exact configured tag.
+    qualified = if Map.get(settings, "structured_review", false) and length(models) == 1, do: models, else: []
+    %{path: path, dir: dir, git: settings["git"], model: settings["model"], models: models,
+      auto_review: Map.get(settings, "auto_review", false), qualified_models: qualified, helper: helper}
   end
 
   def routes(nil), do: []
-  def routes(model) do
-    endpoint = "http://127.0.0.1:11434"
-    client = Inference.Client.new!(adapter: Inference.Adapters.Ollixir, model: model,
-      adapter_opts: [base_url: endpoint])
-    [struct!(Jarvis.Cognition.Route, id: "ollama-local", mode: :local, client: client,
-      destination: endpoint, account: "local", qualified?: true, structured?: false)]
+  def routes(model) when is_binary(model) do
+    {:ok, models} = NookDesktop.JarvisConfig.models(model)
+    NookDesktop.JarvisConfig.routes(models)
+  end
+  def routes(config) when is_map(config) do
+    models = Map.get_lazy(config, :models, fn ->
+      {:ok, names} = NookDesktop.JarvisConfig.models(config.model)
+      names
+    end)
+    NookDesktop.JarvisConfig.routes(models, Map.get(config, :qualified_models, []))
   end
 
   def id, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
@@ -107,7 +121,7 @@ defmodule NookDesktop.JarvisHost.Supervisor do
   def start_runtime(config) do
     with {:ok, pid} <- Jarvis.start_link(name: NookDesktop.Jarvis, profile: "desktop", sources: ["desktop"],
       projects: H.Registry.startup_ids(), store: {Jarvis.Store.SQLite, config.path},
-      executor: {H.Scanner, H.Registry}, routes: H.routes(config.model), source_ttl_ms: 15_000) do
+      executor: {H.Scanner, H.Registry}, routes: H.routes(config), source_ttl_ms: 15_000) do
       case recover_forgets(pid, H.Registry.pending_forgets()) do
         :ok -> {:ok, pid}
         _ ->

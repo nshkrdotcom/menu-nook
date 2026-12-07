@@ -29,6 +29,24 @@ defmodule NookDesktop.JarvisHost.Wire do
     end
   end
   def response(_, _, _, _), do: {:error, :invalid_frame}
+  # J2 is a separate presentation contract, never an activity-v1 field.
+  def review_request(key, session, seq, boot, card, prior_revision) do
+    payload = if card.revision == prior_revision, do: "=", else: encode(card.text)
+    body = Enum.join(["J2", "H", session, seq, boot, card.state, card.revision,
+      card.project || "-", card.review_revision || "-", encode(card.label), payload], " ")
+    body <> " " <> mac(key, body) <> "\n"
+  end
+
+  def review_response(key, session, seq, boot, revision, raw) when is_binary(raw) and byte_size(raw) <= 512 do
+    body = Enum.join(["J2", "N", session, seq, boot, revision, "accepted"], " ")
+    expected = body <> " " <> mac(key, body) <> "\n"
+    if byte_size(raw) == byte_size(expected) and Plug.Crypto.secure_compare(raw, expected),
+      do: :ok, else: {:error, :invalid_review_ack}
+  end
+  def review_response(_, _, _, _, _, _), do: {:error, :invalid_review_ack}
+  defp encode(""), do: "-"
+  defp encode(text), do: Base.encode16(text, case: :lower)
+
   defp optional("-"), do: nil
   defp optional(value), do: value
   defp hex?(value, n), do: byte_size(value) == n and Regex.match?(~r/\A[0-9a-f]+\z/, value)

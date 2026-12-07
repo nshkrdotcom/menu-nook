@@ -20,6 +20,20 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     assert String.starts_with?(request, "J1 H #{@host} 1 #{@boot} opaque-id ")
   end
 
+  test "review frames authenticate scope and distinguish unchanged presentation" do
+    alias NookDesktop.JarvisHost.Card
+    card = Card.snapshot("work", "Work", %{"status" => "no_session"}, true)
+    raw = Wire.review_request(@key, @host, 3, @boot, card, nil)
+    assert String.starts_with?(raw, "J2 H #{@host} 3 #{@boot} recording #{card.revision} work - 576f726b ")
+    unchanged = Wire.review_request(@key, @host, 4, @boot, card, card.revision)
+    assert String.contains?(unchanged, " 576f726b = ")
+    response = frame("J2 N #{@host} 3 #{@boot} #{card.revision} accepted")
+    assert :ok = Wire.review_response(@key, @host, 3, @boot, card.revision, response)
+    assert {:error, :invalid_review_ack} = Wire.review_response(@key, @host, 4, @boot, card.revision, response)
+    assert {:error, :invalid_review_ack} = Wire.review_response(@key, @host, 3, @host, card.revision, response)
+    assert Card.snapshot("work", "Work", %{}, false).text == ""
+  end
+
   test "native revisions never go backward or change state at the same revision" do
     old = %{boot: @boot, revision: 4, state: :active, engaged: true, paused: false}
     refute Activity.fresh?(old, %{old | revision: 3})
