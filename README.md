@@ -207,12 +207,6 @@ mix run --no-halt
 
 Enroll `instance=status-example` on `port=43128` with the same token in a free `[providerN]` section in `tray.ini`.
 
----
-
-## License
-
-[MIT](LICENSE) © 2026 nshkrdotcom
-
 ### Opt-in Jarvis activity
 
 A separately consented, minimized bidirectional stream can be enabled on a
@@ -229,3 +223,9 @@ profile walkthrough](examples/desktop/README.md#automatic-desktop-handoff) and
 [review presentation protocol](protocol/jarvis-review-v1.md). Use the existing
 signed native build and installation procedure; the Windows/Elixir/model
 qualification gate is not satisfied by the portable decoder tests alone.
+
+---
+
+## License
+
+[MIT](LICENSE) © 2026 nshkrdotcom
