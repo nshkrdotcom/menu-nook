@@ -126,3 +126,25 @@ create a session or call the runtime, and responds `no-store`. It is a local
 development metadata surface, not an authentication boundary against other
 local processes. Never bind it to a non-loopback interface. The operator does
 not need to open the UI, attach a remote BEAM shell or hand-create a fixture.
+
+
+## Checkout convergence and retained coverage (D018)
+
+`checkout_position/2` now includes a query-only `coverage` projection for the
+in-progress commit or completed frontier, computed from retained evidence, not
+the limited presentation window. `path_coverage_complete` requires a contiguous
+retained prefix from offset zero through the declared path count. Legacy partial
+sampling is explicitly unknown. `included_in_prefix` and `withheld_in_prefix`
+are not text-completeness claims; `complete_text` is conservative. Accepted
+counts are unique retained semantic anchors with related accepted contexts.
+Never confuse a durable frontier, latest observed HEAD, completed examination,
+model acceptance, or actual usefulness. A cleared/evicted prefix is not complete.
+
+The installed qualifier waits for matching observed frontiers and target-page
+interpretations (up to its existing report deadline), not merely any retained
+summary and one settled scan. Review per-project frontier/target, retained prefix
+and sampled/withheld counts, accepted pages and working status alongside the
+metadata-only trace. A reconciled scan is advancing, not current. Do not reset
+frontiers, expand grants, expose raw traces or treat a timeout as success. The
+trace endpoint remains independent of runtime calls. Keep `OPEN` results open;
+older history and sustainable retention are separate functional requirements.

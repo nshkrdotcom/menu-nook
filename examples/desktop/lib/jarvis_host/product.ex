@@ -13,7 +13,7 @@ defmodule NookDesktop.JarvisHost.Product do
     checkout_frontier_changed checkout_page_changed checkout_source_not_authorized storage_unavailable
     checkout_page_in_progress checkout_recovery_base_unretained store_write_failed)a
 
-  def records(view) do
+  def records(view, target \\ nil) do
     view
     |> Map.get("interpretations", [])
     |> Enum.filter(fn row ->
@@ -21,6 +21,10 @@ defmodule NookDesktop.JarvisHost.Product do
         get_in(row, ["context", "evidence", Access.at(0), "data", "source_id"]) == "checkout" and
         is_nil(row["correction"]) and
         Jarvis.Core.WorldModel.Knowledge.checkout_context_related?(row["context"])
+    end)
+    |> Enum.sort_by(fn row ->
+      commit = get_in(row, ["context", "evidence", Access.at(0), "data", "commit"])
+      if is_binary(target) and commit == target, do: 0, else: 1
     end)
     |> Enum.take(3)
   end
@@ -33,14 +37,73 @@ defmodule NookDesktop.JarvisHost.Product do
         {:ok, view} -> view
         _ -> %{}
       end
-      reconciliation = case Jarvis.checkout_position(@server, id) do
-        {:ok, position} -> position["reconciliation"]
-        _ -> nil
+      position = case Jarvis.checkout_position(@server, id) do
+        {:ok, position} -> position
+        _ -> %{}
       end
-      %{id: id, label: Path.basename(projects[id] || "Project"), records: records(view),
-        reconciliation: reconciliation, status: status.results[id], model_available: is_binary(status.route)}
+      target = get_in(position, ["coverage", "target"])
+      %{id: id, label: Path.basename(projects[id] || "Project"), records: records(view, target),
+        position: position, reconciliation: position["reconciliation"], status: status.results[id],
+        model_available: is_binary(status.route)}
     end)
   end
+
+  @doc "Classify live acquisition separately from retained model commentary."
+  def progress(entry) do
+    position = Map.get(entry, :position, %{})
+    coverage = position["coverage"] || %{}
+    status = Map.get(entry, :status)
+    frontier = position["frontier"]
+    history = case status do
+      %{history: :current, observed_frontier: ^frontier} when is_binary(frontier) ->
+        if is_nil(position["progress"]), do: "current", else: "advancing"
+      %{history: {:committed, _, _}} -> "advancing"
+      %{history: {:reconciled, _, _}} -> "advancing"
+      nil -> "pending"
+      _ -> "blocked"
+    end
+    tip = cond do
+      not is_map(position["coverage"]) -> "unavailable"
+      coverage["retained_pages"] in [nil, 0] -> "no-evidence"
+      coverage["semantic_pages"] == 0 -> "no-evidence"
+      coverage["accepted_pages"] == coverage["semantic_pages"] -> "accepted"
+      not entry.model_available -> "unavailable"
+      true -> "pending"
+    end
+    working = case status do
+      %{working: :no_changed_files} -> "clean"
+      %{working: :sample_admitted} -> "sampled"
+      %{working: {:partial_samples, _, _}} -> "partial"
+      nil -> "pending"
+      _ -> "blocked"
+    end
+    %{history: history, tip: tip, working: working}
+  end
+
+  def position_message(entry) do
+    position = Map.get(entry, :position, %{})
+    coverage = position["coverage"] || %{}
+    progress = progress(entry)
+    frontier = short_revision(position["frontier"])
+    target = short_revision(coverage["target"])
+    examined = case coverage do
+      %{"contiguous_examined" => n, "paths" => total} when is_integer(n) and is_integer(total) -> "#{n}/#{total} contiguous paths examined in retained evidence (#{coverage["included_in_prefix"] || 0} sampled, #{coverage["withheld_in_prefix"] || 0} withheld)"
+      %{"legacy_sampling" => true} -> "legacy path sampling; exact examined coverage unknown"
+      _ -> "retained path coverage unknown"
+    end
+    "History: #{progress.history}; frontier #{frontier}; target #{target}. " <>
+      "#{examined}; #{coverage["accepted_pages"] || 0}/#{coverage["semantic_pages"] || 0} retained semantic pages accepted. " <>
+      "Working scan: #{progress.working}. Last settled scan: #{scan_time(status_time(entry))}. " <>
+      "Earlier history and complete text coverage are not established."
+  end
+
+  defp status_time(%{status: %{finished_at_ms: ms}}), do: ms
+  defp status_time(_), do: nil
+  defp scan_time(ms) when is_integer(ms), do: DateTime.from_unix!(ms, :millisecond) |> DateTime.to_iso8601()
+  defp scan_time(_), do: "unknown"
+
+  defp short_revision(value) when is_binary(value), do: String.slice(value, 0, 12)
+  defp short_revision(_), do: "none"
 
   def message(%{model_available: false}), do: "Observing authorized changes; local interpretation is unavailable or disabled."
   def message(%{status: %{history: {:history_unavailable, reason}}}),

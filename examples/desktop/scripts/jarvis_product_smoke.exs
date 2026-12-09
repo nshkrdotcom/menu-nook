@@ -61,6 +61,10 @@ defmodule NookJarvisProductSmoke do
       print_summary(final)
       {:ok, new_head} = Jarvis.checkout_frontier(@server, project)
       true = new_head != head
+      {:ok, %{"frontier" => ^new_head, "coverage" => %{"target" => ^new_head,
+        "retained_pages" => 1, "contiguous_examined" => 1, "path_coverage_complete" => true,
+        "semantic_pages" => 1, "accepted_pages" => 1}}} = Jarvis.checkout_position(@server, project)
+      IO.puts("PASS: exact committed target coverage and accepted anchor projection")
       false = Jarvis.snapshot(@server).sources["desktop"].connected?
       IO.puts("PASS: clean checkout advances durable history frontier")
     rescue

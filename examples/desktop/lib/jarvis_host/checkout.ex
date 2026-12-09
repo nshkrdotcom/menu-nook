@@ -236,8 +236,17 @@ defmodule NookDesktop.JarvisHost.Checkout do
     end
     Trace.emit(:checkout_finished, Map.merge(worker_fields(worker), status_fields(history_status, :history)))
     Trace.emit(:checkout_finished, Map.merge(worker_fields(worker), status_fields(work_status, :working)))
-    put_result(s, project, %{history: history_status, working: work_status})
+    s = if advancing_history?(history_status), do: %{s | next: System.monotonic_time(:millisecond) + @heartbeat}, else: s
+    put_result(s, project, %{history: history_status, working: work_status,
+      observed_frontier: if(history_status == :current, do: worker.previous, else: nil),
+      finished_at_ms: System.system_time(:millisecond)})
   end
+
+  # Make actual admitted backlog progress promptly. Idle or failed scans
+  # retain the normal interval. maybe_launch/1 still rotates projects.
+  defp advancing_history?({:reconciled, _, _}), do: true
+  defp advancing_history?({:committed, _, _}), do: true
+  defp advancing_history?(_), do: false
 
   defp worker_fields(worker), do: %{component: :checkout, project: worker.project, trace: worker.trace,
     generation: worker.generation, frontier: worker.previous,

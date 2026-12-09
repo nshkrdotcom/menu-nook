@@ -150,6 +150,22 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       assert H.World.latest(view).accepted == relevant
     end
 
+    test "retained results do not qualify an advancing or blocked live frontier" do
+      commit = String.duplicate("a", 40)
+      entry = %{model_available: true, status: %{history: {:reconciled, commit, commit}, working: :no_changed_files},
+        position: %{"frontier" => commit, "progress" => nil, "coverage" => %{"target" => commit,
+          "retained_pages" => 2, "semantic_pages" => 2, "accepted_pages" => 1,
+          "paths" => 9, "contiguous_examined" => 4}}}
+      assert %{history: "advancing", tip: "pending", working: "clean"} = H.Product.progress(entry)
+      assert H.Product.position_message(entry) =~ "4/9 contiguous paths examined"
+      entry = put_in(entry[:status], %{history: :current, observed_frontier: commit, working: :no_changed_files})
+      assert %{history: "current", tip: "pending"} = H.Product.progress(entry)
+      entry = put_in(entry[:position]["coverage"]["accepted_pages"], 2)
+      assert %{history: "current", tip: "accepted"} = H.Product.progress(entry)
+      entry = put_in(entry[:position]["frontier"], String.duplicate("b", 40))
+      assert %{history: "blocked"} = H.Product.progress(entry)
+    end
+
     test "ordinary projection never displays timing-only commentary" do
       assert [] == H.Product.records(%{"interpretations" => [%{"status" => "accepted", "context" => %{"purpose" => "interpret_episode"}}]})
       assert H.Product.message(%{model_available: false}) =~ "unavailable"

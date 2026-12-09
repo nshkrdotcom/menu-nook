@@ -270,8 +270,12 @@ defmodule NookDesktop.JarvisHost.Console do
           e(H.Product.coverage(row)), "</p></section>"]
       end)
       scan = if is_nil(entry.status), do: "pending", else: "settled"
-      ["<article class=\"jarvis-work-result\" data-state=\"", state, "\" data-scan=\"", scan, "\"><h2>", e(entry.label),
-       "</h2><p>", e(H.Product.message(entry)), "</p><p>Trace project: ", e(entry.id), "</p>",
+      progress = H.Product.progress(entry)
+      ["<article class=\"jarvis-work-result\" data-state=\"", state, "\" data-scan=\"", scan,
+       "\" data-history=\"", progress.history, "\" data-tip=\"", progress.tip,
+       "\" data-working=\"", progress.working, "\"><h2>", e(entry.label),
+       "</h2><p>", e(H.Product.message(entry)), "</p><p>", e(H.Product.position_message(entry)),
+       "</p><p>Trace project: ", e(entry.id), "</p>",
        if(entry.reconciliation, do: ["<p>History realignments: ", e(entry.reconciliation["count"]),
          "; prior evidence retained. Earlier gaps are not automatically backfilled.</p>"], else: []), records, "</article>"]
     end)

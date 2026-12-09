@@ -249,15 +249,28 @@ try {
     $deadline = (Get-Date).AddMinutes(6)
     $accepted = @()
     $settled = @()
+    $current = @()
+    $tipAccepted = @()
+    $workingOk = @()
     $lastReport = ''
+    $nextReport = Get-Date
     do {
         $response = Invoke-WebRequest -Uri 'http://127.0.0.1:47291/jarvis' -UseBasicParsing -TimeoutSec 10 -MaximumRedirection 0
-        $articles = [regex]::Matches($response.Content,'(?s)<article class="jarvis-work-result" data-state="(accepted|learning)" data-scan="(pending|settled)">.*?</article>')
+        $articles = [regex]::Matches($response.Content,'(?s)<article class="jarvis-work-result" data-state="(accepted|learning)" data-scan="(pending|settled)" data-history="(pending|advancing|current|blocked)" data-tip="(accepted|pending|no-evidence|unavailable)" data-working="(pending|clean|sampled|partial|blocked)">.*?</article>')
         $accepted = @($articles | Where-Object { $_.Groups[1].Value -eq 'accepted' })
         $settled = @($articles | Where-Object { $_.Groups[2].Value -eq 'settled' })
-        $report = "Installed report: $($settled.Count)/$($articles.Count) checkout attempts settled; $($accepted.Count)/$($articles.Count) projects with qualified context results."
-        if ($report -ne $lastReport) { Write-Host $report; $lastReport = $report }
-        if ($articles.Count -eq 0 -or ($settled.Count -eq $articles.Count -and $accepted.Count -eq $articles.Count)) { break }
+        $current = @($articles | Where-Object { $_.Groups[3].Value -eq 'current' })
+        $blocked = @($articles | Where-Object { $_.Groups[3].Value -eq 'blocked' })
+        $tipAccepted = @($current | Where-Object { $_.Groups[4].Value -eq 'accepted' })
+        $tipWaiting = @($current | Where-Object { $_.Groups[4].Value -eq 'pending' })
+        $workingOk = @($articles | Where-Object { $_.Groups[5].Value -in @('clean','sampled') })
+        $report = "Installed report: $($settled.Count)/$($articles.Count) scans settled; $($current.Count)/$($articles.Count) frontiers match last observed HEAD; $($tipAccepted.Count)/$($articles.Count) targets with all retained semantic pages accepted; $($blocked.Count) blocked; $($accepted.Count) with retained commentary."
+        if ($report -ne $lastReport -or (Get-Date) -ge $nextReport) {
+            Write-Host $report
+            $lastReport = $report
+            $nextReport = (Get-Date).AddSeconds(15)
+        }
+        if ($articles.Count -eq 0 -or ($current.Count -eq $articles.Count -and $tipWaiting.Count -eq 0)) { break }
         Start-Sleep -Seconds 5
     } while ((Get-Date) -lt $deadline)
     foreach ($article in $articles) {
@@ -265,11 +278,11 @@ try {
         $text = [Net.WebUtility]::HtmlDecode([regex]::Replace($text,'<[^>]+>',''))
         Write-Host $text.Trim()
     }
-    if ($articles.Count -gt 0 -and $settled.Count -eq $articles.Count -and $accepted.Count -eq $articles.Count) {
-        Write-Host 'Installed retained work interpretations and fresh checkout attempt status available. Evaluate specificity, correctness and coverage.'
+    if ($articles.Count -gt 0 -and $current.Count -eq $articles.Count -and $tipAccepted.Count -eq $articles.Count -and $workingOk.Count -eq $articles.Count) {
+        Write-Host 'Observed frontiers caught up and retained target semantic pages accepted. Earlier coverage, working interpretation and real usefulness remain separate checks.'
     } else {
-        Write-Host "OPEN: installed work understanding ($($accepted.Count)/$($articles.Count) projects with qualified context results; $($settled.Count)/$($articles.Count) checkout attempts settled)."
-        if ($articles.Count -eq 0) { Write-Host 'No active authorized scopes, or Jarvis is globally paused.' }
+        Write-Host "OPEN: live checkout convergence or target interpretation incomplete ($($current.Count)/$($articles.Count) observed frontiers current; $($tipAccepted.Count)/$($articles.Count) targets accepted; $($workingOk.Count)/$($articles.Count) working scans clean or sampled)."
+        if ($articles.Count -eq 0) { Write-Host 'No active authorized scopes, Jarvis globally paused, or installed report contract unavailable.' }
     }
     Write-SafeTrace
 } catch {
