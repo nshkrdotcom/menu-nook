@@ -110,6 +110,8 @@ try {
     Check-Exit 'Fixture hooks isolation'
     & $git -C $fixture config commit.gpgsign false
     Check-Exit 'Fixture signing isolation'
+    & $git -C $fixture config core.autocrlf false
+    Check-Exit 'Fixture line-ending isolation'
     [IO.File]::WriteAllText((Join-Path $fixture 'retry_policy.ex'), "defmodule RetryPolicy do`n  def retry_limit, do: 3`nend`n", [Text.UTF8Encoding]::new($false))
     & $git -C $fixture add retry_policy.ex
     Check-Exit 'Fixture stage'
