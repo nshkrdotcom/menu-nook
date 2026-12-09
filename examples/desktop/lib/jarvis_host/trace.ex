@@ -37,7 +37,7 @@ defmodule NookDesktop.JarvisHost.Trace do
     important = Enum.filter(filtered, fn row ->
       row["event"] in ~w(runtime_start_phase runtime_start_failed runtime_started interpretation_queued
         interpretation_started interpretation_admission interpretation_finished inference_finished
-        citation_validation worker_exception worker_failed store_failure report_failed) or
+        citation_validation worker_exception worker_failed store_failure store_history report_failed) or
       row["status"] in ~w(error failed cancelled interrupted denied timeout off_current_chain)
     end)
     selected = (Enum.take(important, -128) ++ Enum.take(filtered, -32))

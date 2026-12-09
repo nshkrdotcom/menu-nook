@@ -161,7 +161,12 @@ defmodule NookDesktop.JarvisHost.Product do
       "; #{length(off_chain)} outside observed first-parent chain (retained, not reacquired): " <>
         Enum.map_join(off_chain, ", ", &short_revision(&1["commit"]))
     pressure = if used >= capacity, do: "; retained work capacity exhausted; new material admission blocked", else: ""
-    "Retained history repair: #{status}; #{count} incomplete revisions; #{used}/#{capacity} retained work rows#{candidate}#{deferred}#{failure}#{pressure}."
+    interpretation = case repair do
+      %{"interpretation_count" => used, "interpretation_capacity" => total} ->
+        "; #{used}/#{total} retained profile interpretation rows"
+      _ -> ""
+    end
+    "Retained history repair: #{status}; #{count} incomplete revisions; #{used}/#{capacity} retained work rows#{interpretation}#{candidate}#{deferred}#{failure}#{pressure}."
   end
   defp backfill_message(_, _), do: "Retained history repair status unavailable."
 

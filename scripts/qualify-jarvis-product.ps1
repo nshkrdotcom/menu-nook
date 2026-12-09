@@ -75,7 +75,7 @@ function Write-SafeTrace {
             $_.event -in @('runtime_start_phase','runtime_start_failed','runtime_started',
                 'interpretation_queued','interpretation_started','interpretation_admission',
                 'interpretation_finished','inference_finished','citation_validation',
-                'worker_exception','worker_failed','store_failure','report_failed') -or
+                'worker_exception','worker_failed','store_failure','store_history','report_failed') -or
             $_.status -in @('error','failed','cancelled','interrupted','denied','timeout','off_current_chain')
         })
         $events = @((@($important | Select-Object -Last 128) +

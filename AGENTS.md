@@ -243,16 +243,16 @@ failures. A missing/orphaned object or policy denial is not a reason to reset
 HEAD. Compare latest forward and repair statuses separately. Repair results
 cannot qualify a stale or blocked live frontier. Never log patches or paths.
 
-The current single-snapshot ledger has interim headroom of 256 work rows
-(previously 64) and the existing 16 MB SQLite payload guard. Optional repair
-is append-only, rejects a full row window and preflights the serialized
-snapshot against 15 MB, reserving 1 MB for live writes/interpretations. These
-are development storage bounds, not the desired lifetime memory contract.
-Ordinary forward retention still has its existing bounded eviction policy;
-older commits not retained, full patch coverage, durable scalable memory,
-and fair long-term semantic retention remain implementation requirements.
-Do not silently discard user data, increase authority, replay forgotten
-history, or declare the product complete on `no_retained_gaps`.
+D025 stores work and interpretation payloads as indexed SQLite rows. The
+remaining metadata snapshot has its own 16 MB bound; optional repair reserves
+1 MB of that budget. Current in-VM ceilings are 1024 work and 1024 interpretation
+records per profile. Checkout material and attempt admission are non-evicting;
+legacy rolling admissions may not evict checkout evidence or attempts. These
+are development bounds, not the desired lifetime memory contract. Older
+never-retained commits, full text, lazy indexed retrieval and fair long-term
+semantic retention remain implementation requirements. Never silently discard
+user data, increase authority, replay forgotten history, or declare the product
+complete on `no_retained_gaps`.
 
 ## Installed startup and report readiness (D022)
 
@@ -304,3 +304,54 @@ interpretation window and scalable longitudinal archive remain open.
 
 `Write-SafeTrace` now preserves up to 128 important lifecycle/failure events plus the last 32 filtered recent events, deduplicated by sequence and ordered, with explicit omission/importance counts. Full bounded metadata is still saved to `out/jarvis-trace-last.json`. A previous provider boot's event ring may no longer exist, so durable target status is authoritative for its latest outcome. Never request raw prompts, patches, raw model completions or private profile uploads to diagnose this class of failure.
 Disposable fixture `Trace.print/0` uses the same importance/tail policy. Accepted page-local recovery is explicitly labeled in the report with its original failed context metadata.
+
+
+## D025 row-store migration and longitudinal diagnostics
+
+`Jarvis.Store.SQLite` preserves the schema-1 **logical** ledger contract. A new
+physical envelope `jarvis_history_rows_v1` in `jarvis_ledger.payload` holds the
+remaining metadata, the exact newest-first work ID order, and sorted
+interpretation IDs. `jarvis_history_rows` stores each original work row and
+frozen interpretation row by `(kind,id)`, indexed by project. The first
+successful revision write switches an existing inline snapshot to this envelope
+in one `BEGIN IMMEDIATE` transaction. Do not migrate on a read, rebuild IDs,
+re-infer old summaries, or reset the profile. The compare-and-swap revision,
+row inserts/updates/deletes, and envelope update commit or roll back together.
+A legacy snapshot plus nonempty row table, a malformed envelope, missing/extra
+rows or mismatched row identities must fail closed. Opening an empty table alone
+is not a completed migration. `save/4` is the internal single-owner delta path
+using the runtime's last committed logical ledger; `save/3` reconstructs the
+prior state transactionally. No raw SQL errors, row payloads or database paths
+may enter diagnostic output.
+
+`store_history` with `stage=load` records whether the persisted format is
+normalized and both row counts; `stage=migration` establishes the atomic switch;
+`stage=delta` identifies material row updates/deletes. Inspect `revision`,
+`previous_revision`, `work_count`, `interpretation_count`, `rows_written`,
+`rows_deleted`, `bytes` (metadata envelope, not total file size) and `duration_ms`.
+Compare these with the corresponding `store_save` and checkout/interpretation
+settlement. A metadata-only write need not emit `store_history`. Safe failure
+categories distinguish `history_header_invalid`, `history_manifest_mismatch`,
+`history_row_invalid`, `legacy_rows_present`, `ledger_invalid`, row-size and
+row-write/delete failures, revision conflicts, and commit errors. Preserve
+these events in qualification prints. The installed report's work and
+interpretation counts are profile-wide, not per-project totals.
+
+**Rollback boundary:** the old executable must not open a migrated profile;
+the envelope is intentionally invalid to a legacy ledger reader. Qualification
+already makes an ACL-preserving, stopped-provider private backup before
+install. Keep it local. If rollback is necessary, stop both processes and use
+the matching pre-migration executable and pre-migration profile backup as a
+pair; account for newer work before any restore. Do not overwrite the migrated
+profile or request its contents for diagnosis. `secure_delete=ON` and logical
+row deletion are maintained, but WAL, filesystem snapshots and private backups
+are not claimed to be physically erased. Forgetting must delete both kinds of
+rows atomically and retain the existing no-replay frontier semantics.
+
+The current row store is a storage foundation, not a fully lazy archive. It
+still materializes the bounded logical ledger at startup and retains the frozen
+context copies inside interpretation rows. The next storage steps are indexed
+paged retrieval/selection, evidence-reference normalization where lossless,
+and performance and capacity qualification on realistic histories. Never
+substitute a larger limit for those requirements or infer that the current
+history outside retained revisions has been learned.
