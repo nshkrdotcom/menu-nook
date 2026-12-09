@@ -261,10 +261,53 @@ fixture. `-Install` deploys after qualification. The optional explicit
 checkout roots supplied by the operator; it does not grant arbitrary commands
 or other resources. Omit it to preserve current grants without changes.
 The script reports actual installed work interpretations without opening a
-browser. The initial history pass covers the newest twelve first-parent
-commits; intervening subsequent commits are admitted in order. Partial
-coverage and unavailable history are reported; not all history is retained.
+browser. The initial history pass covers the newest twelve first-parent commits.
+Independent backward traversal then discovers earlier authorized revisions;
+intervening forward commits retain priority. Unavailable or withheld evidence
+is explicitly reported.
 
+## Jarvis: private work understanding
+
+With the existing standing checkout grants and local model, Jarvis learns
+continuously from authorized repositories, including when no browser is open
+or desktop capture is active. Forward acquisition stays responsive while a
+separate durable cursor walks older first-parent history. Retained history
+gaps, exact staged/unstaged changes, clipped-source follow-up and verification
+receipts are handled independently. Archive storage preserves earlier settled
+work instead of replacing it with new observations.
+
+Open the private Jarvis console from Menu Nook to see recent work, ask a
+natural-language question across authorized projects, follow up on an answer,
+open its original evidence, browse indexed work and resource timelines, or
+retain a correction. Investigation notices identify the actual missing
+resource or evidence and its receipt. No daily scan, pin, arm, idle, model
+selection or approval is necessary for standing-authorized checkout learning.
+Settings/diagnostics remain separate from the ordinary experience. Jarvis
+cannot run arbitrary model-generated commands, extend its own grants or
+send work to an external provider.
+
+The existing integrated qualification installs the signed tray and local
+provider, records actual passed qualification gates for the exact authorized
+committed revisions, and registers a current-user login startup shortcut for
+that enrolled private profile. No elevated service or execution-policy change
+is introduced. Existing persistent pause and revocation settings are honored.
+The shortcut is not proof of an actual subsequent sign-in; the console reports
+runtime readiness separately.
+
+For an existing qualified profile, apply the consolidated repo changes,
+format and commit Jarvis, commit Menu Nook, then run:
+
+```powershell
+Set-Location "$HOME\projects\menu-nook"
+.\scripts\qualify-jarvis-product.ps1 -Install
+```
+
+This keeps the existing scopes and makes a local private backup before
+migration. Do not open the new archive-v3 database with an older executable.
+The expanded fixture covers real older Git history, native staged/unstaged
+reads, the configured local model, cross-session recall and original links,
+clipped-patch investigation, and pause/revocation/restart. Qualification of
+these new paths is pending the actual Windows run.
 
 ---
 

@@ -348,10 +348,84 @@ row deletion are maintained, but WAL, filesystem snapshots and private backups
 are not claimed to be physically erased. Forgetting must delete both kinds of
 rows atomically and retain the existing no-replay frontier semantics.
 
-The current row store is a storage foundation, not a fully lazy archive. It
-still materializes the bounded logical ledger at startup and retains the frozen
-context copies inside interpretation rows. The next storage steps are indexed
-paged retrieval/selection, evidence-reference normalization where lossless,
-and performance and capacity qualification on realistic histories. Never
-substitute a larger limit for those requirements or infer that the current
-history outside retained revisions has been learned.
+The current row store is a storage foundation, not a fully lazy archive.
+D026 adds lossless reference normalization and indexed bounded range selection
+as described below. The bounded logical ledger still materializes at startup.
+Never substitute a larger limit for actual capacity qualification or infer
+that history outside retained revisions has been learned.
+
+## D026 reference-normalized history and indexed retained recall
+
+Physical format `jarvis_history_refs_v2` (trace `format_version: 2`) stores a
+work-evidence reference in an interpretation's frozen context only if the
+complete original is equal to an independently retained work row in the same
+project. Exact order, context ID, original evidence ID, result, prior prose,
+status and correction semantics do not change. Non-work or unavailable
+originals remain inline; if a valid surviving context loses a separate work
+row, that frozen value is inlined in the same revision transaction. Existing
+runtime pruning and explicit forgetting policies still apply; never resurrect
+forgotten work or bypass pruning to save a reference. Rehydrate before logical
+ledger validation, check canonical packing, and reject missing, cross-project,
+substituted or malformed references. Never replace a reference with a guess.
+
+Read format 0 (inline) and D025 format 1 (row payloads) unchanged. Migration
+occurs on the next successful revision commit, not on open; revision CAS,
+row delta and header update are atomic. The additional read index can be
+created at open without changing the history representation. In a D025->D026
+metadata-only migration, only interpretations whose work copies become refs
+need row writes. `store_history` load/migration/delta now includes
+`format_version`, `previous_format` (write events), `reference_count`, row
+counts, revision and timing. `history_reference_invalid` identifies invalid
+physical refs or packing; `ledger_invalid` also covers digest/semantic
+validation of expanded records. Check the actual boot and revision, not an
+old successful migration. If startup makes no material commit, a v1 load can
+remain v1 until the next legitimate commit. Do not manufacture one or reset
+history. D025 binaries cannot open v2. The existing automated private backup
+and matched-binary rollback rules apply again; never open v2 with D025 or
+upload a profile/backup. Preserve the original private profile and grants.
+
+Existing `Jarvis.history/5` reads the bounded work slice from the same private
+SQLite connection and revision, selecting only the requested project and
+half-open UTC range, newest `(observed_at_ms,id)` first, maximum 32 rows.
+`jarvis_work_time` is a partial expression index; merge selected work rows
+with the other existing in-memory evidence kinds, with exact matched count and
+truncation. The existing enrollment/read semantics and Memory-store path are
+unchanged. A recognized legacy inline snapshot uses the original pure
+projection; other read failures fail closed, not a stale/empty fallback.
+`store_history` stage `select` gives project, revision, `selected_count`,
+`matched_count` (work rows only), elapsed time; `store_failure` stage `select`
+reports a safe reason. No query text, source text, context content or payloads
+enter diagnostics. The original public history result remains authorized
+content, not a diagnostics endpoint. History summary selection count accounts
+for the enlarged work capacity; model input is still limited to six records
+and its existing byte budget. Full startup, scheduling and summary selection
+still materialize bounded logical history; indexed range selection is not a
+fully lazy archive, arbitrary pagination, or unbounded memory.
+
+For cognition, source string literals, test fixtures, example JSON and mock
+model replies are evidence, not conclusions or instructions. Describe the
+surrounding behavior and test assertions; do not adopt sample prose or claim
+actual passing tests from source. Preserve existing citation and successive
+working-observation validation. The real fixture adds a committed test with
+queue depth 17 and unrelated example commentary, requires actual queue/test
+assertion understanding, then checks v2 reference load and indexed retained
+recall across restart. This is a controlled semantic gate, not universal
+semantic proof. Old accepted summaries are not silently rewritten.
+
+## D027 integrated work product
+
+The D025-installed profile receives one cumulative D026+D027 delivery. Keep
+ordinary questions, evidence links, corrections and resource memory under the
+existing loopback session and CSRF policy; only the existing qualification
+projection is session-free. Use the trusted fixed native Git operations for
+older first-parent selection, separate index and unstaged observations and
+bounded follow-up. Never execute a model-authored command or locator. Respect
+global pause and exact standing grants, and never expand capture modalities.
+The qualifier records executed gates only after checking exact qualified
+revisions, a stopped provider and a private backup; preserve that ordering.
+Current-user login registration must not require elevation or policy changes.
+Distinguish registration from successful sign-in. Read `store_history` format
+3 migration, hot/cold counts, typed gap outcomes, and evidence-linked query
+results separately from current-frontier acceptance. Preserve all previous
+strict release, native signature, real model and privacy tests. Debug from
+actual Windows output; source-only review is not execution qualification.

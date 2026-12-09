@@ -211,6 +211,56 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       assert {:ok, _} = File.rm_rf(dir)
     end
 
+    @tag :real_checkout
+    @tag timeout: 180_000
+    test "older first-parent history beyond bootstrap and split working changes" do
+      git = System.fetch_env!("NOOK_JARVIS_TEST_GIT")
+      helper = System.fetch_env!("NOOK_JARVIS_TEST_NATIVE")
+      dir = Path.join(System.tmp_dir!(), "nook-older-history-" <> H.id())
+      repo = Path.join(dir, "repo")
+      profile = Path.join(dir, "profile")
+      hooks = Path.join(dir, "hooks")
+      Enum.each([repo, profile, hooks], &File.mkdir_p!/1)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      run = fn args ->
+        {out, 0} = System.cmd(git, ["-C", repo, "-c", "core.hooksPath=" <> hooks,
+          "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false" | args], stderr_to_stdout: true,
+          env: [{"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_CONFIG_GLOBAL", "NUL"}])
+        String.trim(out)
+      end
+      run.(["init", "-b", "main"])
+      for n <- 1..14 do
+        File.write!(Path.join(repo, "policy.ex"), "defmodule Policy do\n  def limit, do: #{n}\nend\n")
+        run.(["add", "policy.ex"])
+        run.(["-c", "user.name=Jarvis Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Version #{n}"])
+      end
+      head = run.(["rev-parse", "HEAD"])
+      root = run.(["rev-list", "--max-parents=0", "HEAD"])
+      config = %{dir: profile, path: Path.join(profile, "jarvis.sqlite3"), git: git, model: nil, helper: helper}
+      start_supervised!({H.Registry, config})
+      {:ok, project, :new} = H.Registry.enroll(repo)
+      :ok = H.Registry.checkout_grant(project, true)
+      assert {:ok, 13} = H.Scanner.first_parent_distance(repo, config, head, root)
+      assert {:ok, ^root} = H.Scanner.ancestor_at(repo, config, head, 13)
+      assert {:ok, nil} = H.Scanner.parent_at(repo, config, root)
+      File.write!(Path.join(repo, "policy.ex"), "defmodule Policy do\n  def limit, do: 15\nend\n")
+      run.(["add", "policy.ex"])
+      File.write!(Path.join(repo, "policy.ex"), "defmodule Policy do\n  def limit, do: 16\nend\n")
+      assert {:ok, {staged, unstaged}} = H.Scanner.split_diff(repo, config, "policy.ex")
+      assert staged =~ "def limit, do: 15"
+      assert unstaged =~ "def limit, do: 16"
+      stop_supervised!(H.Registry)
+      start_supervised!({H.Supervisor, config})
+      position = wait_position(project, &(&1["frontier"] == head and get_in(&1, ["older", "state"]) == "complete"), 150_000)
+      assert position["older"]["child"] == root
+      {:ok, page} = Jarvis.memory_page(NookDesktop.Jarvis, project, limit: 31)
+      commits = for row <- page["records"], row["data"]["representation"] == "git_commit", do: row["data"]["commit"]
+      assert length(Enum.uniq(commits)) == 14
+      stop_supervised!(H.Supervisor)
+      start_supervised!({H.Supervisor, config})
+      assert %{"older" => %{"state" => "complete"}} = wait_position(project, &(&1["frontier"] == head), 15_000)
+    end
+
     defp wait_position(project, predicate, timeout) do
       deadline = System.monotonic_time(:millisecond) + timeout
       poll_position(project, predicate, deadline)

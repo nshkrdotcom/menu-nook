@@ -1,4 +1,4 @@
-param([switch]$Start, [switch]$Demo)
+param([switch]$Start, [switch]$Demo, [switch]$JarvisAtLogin, [switch]$DisableJarvisAtLogin)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -78,6 +78,22 @@ $shortcut.Arguments = '--control'
 $shortcut.WorkingDirectory = $nook.Install
 $shortcut.IconLocation = "$($nook.Tray),0"
 $shortcut.Save()
+
+$startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Menu Nook Jarvis.lnk'
+if ($JarvisAtLogin -and $DisableJarvisAtLogin) { throw 'Conflicting login startup options.' }
+if ($DisableJarvisAtLogin) { Remove-Item -LiteralPath $startup -Force -ErrorAction SilentlyContinue }
+if ($JarvisAtLogin) {
+    if (!(Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Menu Nook\Jarvis\profile.json')) -or
+        !(Get-NookDemoEnrollment $nook)) { throw 'Existing enrolled private Jarvis profile required for login startup.' }
+    $login = $shell.CreateShortcut($startup)
+    $login.TargetPath = Join-Path $PSHOME 'powershell.exe'
+    $login.Arguments = ('-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}" -Action StartDashboard' -f (Join-Path $root 'scripts\nook-control.ps1'))
+    $login.WorkingDirectory = $root
+    $login.Save()
+    $saved = $shell.CreateShortcut($startup)
+    if ($saved.TargetPath -ne $login.TargetPath -or $saved.Arguments -ne $login.Arguments) { throw 'Login startup shortcut did not match.' }
+    Write-Host 'PASS: current-user Jarvis dashboard login startup registered (sign-in execution not yet tested)'
+}
 
 if ($Start) { Start-NookTray $nook }
 "Installed Menu Nook and Menu Nook Control at $($nook.Install)"

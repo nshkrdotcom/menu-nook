@@ -19,7 +19,7 @@ $vars = @('Path','MIX_HOME','MIX_ENV','NOOK_JARVIS_APP_PATH','NOOK_JARVIS_GIT_RE
     'NOOK_JARVIS_SMOKE_CHECKOUT','NOOK_JARVIS_SMOKE_PRIVATE_PARENT',
     'NOOK_JARVIS_PREVIOUS_FIXTURE',
     'NOOK_JARVIS_TEST_GIT','NOOK_JARVIS_TEST_NATIVE',
-    'NOOK_JARVIS_PRODUCT_SCOPES','NOOK_JARVIS_PRODUCT_AUTHORITY')
+    'NOOK_JARVIS_PRODUCT_SCOPES','NOOK_JARVIS_PRODUCT_AUTHORITY','NOOK_JARVIS_QUALIFICATION_RECEIPTS')
 $saved = @{}
 foreach ($v in $vars) { $saved[$v] = [Environment]::GetEnvironmentVariable($v, 'Process') }
 function Check-Exit([string]$Operation) {
@@ -122,6 +122,10 @@ try {
         Check-Exit 'Repository status'
         if ($dirty) { throw "Commit the tracked source changes first: $r" }
     }
+    $qualifiedJarvis = (& $git -C $jarvis rev-parse HEAD).Trim()
+    Check-Exit 'Jarvis qualification identity'
+    $qualifiedNook = (& $git -C $root rev-parse HEAD).Trim()
+    Check-Exit 'Menu Nook qualification identity'
     $scopes = @($AuthorizeCheckoutHistoryAndLocalRetention | ForEach-Object {
         (Resolve-Path -LiteralPath $_).Path
     } | Select-Object -Unique)
@@ -265,7 +269,7 @@ try {
     }
     Gate $stage
     $stage = 'install'
-    & (Join-Path $root 'scripts\install.ps1')
+    & (Join-Path $root 'scripts\install.ps1') -JarvisAtLogin
     if ($scopes.Count -gt 0) {
         $stage = 'explicit-standing-authorization'
         Write-Host ('Authorizing bounded committed and changed checkout text, local retention and local inference for: ' + ($scopes -join '; '))
@@ -278,6 +282,24 @@ try {
         } finally { Pop-Location }
         Clear-FixtureEnvironment
     }
+    $stage = 'qualification-receipts'
+    foreach ($item in @(@{path=$jarvis; commit=$qualifiedJarvis},@{path=$root; commit=$qualifiedNook})) {
+        $actual = (& $git -C $item.path rev-parse HEAD).Trim()
+        Check-Exit 'Qualified revision recheck'
+        $dirty = & $git -C $item.path status --porcelain --untracked-files=no
+        Check-Exit 'Qualified tracked source recheck'
+        if ($actual -ne $item.commit -or $dirty) { throw 'Qualified source changed before receipt admission.' }
+    }
+    $run = [Guid]::NewGuid().ToString('N')
+    $env:NOOK_JARVIS_QUALIFICATION_RECEIPTS = ConvertTo-Json -Compress -InputObject @(
+        @{path=$jarvis; commit=$qualifiedJarvis; check='jarvis_release_quality'; run_id=$run},
+        @{path=$root; commit=$qualifiedNook; check='menu_nook_product_qualification'; run_id=$run})
+    Push-Location (Join-Path $root 'examples\desktop')
+    try {
+        & $mix run --no-start scripts/jarvis_record_qualification.exs
+        Check-Exit 'Private qualified revision receipts'
+    } finally { Pop-Location; Remove-Item Env:NOOK_JARVIS_QUALIFICATION_RECEIPTS -ErrorAction SilentlyContinue }
+    Gate $stage
     $stage = 'startup'
     & (Join-Path $root 'scripts\nook-control.ps1') -Action StartBoth
     $started = $true

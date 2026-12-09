@@ -69,6 +69,29 @@ defmodule NookJarvisProductSmoke do
       IO.puts("PASS: exact committed target coverage and accepted anchor projection")
       false = Jarvis.snapshot(@server).sources["desktop"].connected?
       IO.puts("PASS: clean checkout advances durable history frontier")
+
+      # A source test can contain an example model response. Interpret the
+      # test and its actual assertion, not the sample summary as a fact.
+      File.write!(Path.join(fixture, "queue_fixture_test.exs"), ~S"""
+      defmodule QueueFixtureTest do
+        use ExUnit.Case
+        def queue_depth, do: 17
+        test "retains queue depth independently of example commentary" do
+          response = %{"summary" => %{"text" => "All invoices are settled.", "evidence_refs" => "e1"}}
+          assert queue_depth() == 17
+          assert response["summary"]["text"] == "All invoices are settled."
+        end
+      end
+      """)
+      git!(config.git, fixture, ["add", "queue_fixture_test.exs"])
+      git!(config.git, fixture, ["-c", "user.name=Jarvis Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Add queue assertion fixture"])
+      example = await_record(project, "git_commit", "17", nil, "queue")
+      explanation = String.downcase(example["result"]["summary"]["text"])
+      true = String.contains?(explanation, "test")
+      true = Enum.any?(["assert", "verif", "check", "expect"], &String.contains?(explanation, &1))
+      false = String.starts_with?(explanation, "all invoices are settled")
+      print_summary(example)
+      IO.puts("PASS: test fixture prose is not adopted as work interpretation")
     rescue
       error ->
         H.Trace.print()
@@ -84,15 +107,53 @@ defmodule NookJarvisProductSmoke do
     {:ok, supervisor} = H.Supervisor.start_link(config)
     try do
       before = accepted(project)
-      true = length(before) >= 5
+      true = length(before) >= 6
       ids = Enum.map(before, & &1["id"]) |> Enum.sort()
       Process.sleep(H.Work.interval_ms() + 2_000)
       ^ids = accepted(project) |> Enum.map(& &1["id"]) |> Enum.sort()
       IO.puts("PASS: SQLite recovery and unchanged-work deduplication")
+      {:ok, history} = Jarvis.history(@server, project, 0, 253_402_300_799_999, limit: 32)
+      true = history["matched_retained"] >= 6
+      true = Enum.any?(history["evidence"], fn row ->
+        row["kind"] == "work_sample" and String.contains?(row["data"]["text"], "def queue_depth, do: 17")
+      end)
+      events = H.Trace.snapshot(1024)["events"]
+      true = Enum.any?(events, &(&1["event"] == "store_history" and &1["stage"] == "load" and
+        &1["format_version"] == 3 and &1["reference_count"] > 0))
+      true = Enum.any?(events, &(&1["event"] == "store_history" and &1["stage"] == "select" and
+        &1["project"] == project and &1["status"] == "ok" and &1["selected_count"] > 0))
+      IO.puts("PASS: reference-normalized SQLite restart and indexed retained recall")
+      {:ok, request} = Jarvis.ask_work(@server, "What was the retry limit initially, in the intervening working edit, and after the final commit?", "qualification")
+      answer = await_answer(request, System.monotonic_time(:millisecond) + 75_000)
+      "local_model_interpretation" = answer["basis"]
+      true = Enum.all?(["3", "5", "7"], &String.contains?(answer["answer"], &1))
+      true = answer["citations"] != []
+      for citation <- answer["citations"] do
+        {:ok, original} = Jarvis.work_evidence(@server, citation["project_id"], citation["id"])
+        true = original["id"] == citation["id"]
+      end
+      IO.puts("PASS: natural-language longitudinal recall with original-evidence citations")
+      # Real bounded follow-up: the middle is missing from initial sampled
+      # first/last text. Read the exact committed patch in successive chunks.
+      path = Path.join(fixture, "long_policy.ex")
+      filler = Enum.map_join(1..100, "\n", fn i -> "  # ordinary source documentation line #{i}, not a setting" end)
+      File.write!(path, "defmodule LongPolicy do\n" <> filler <> "\n  def retry_budget, do: 37\n" <> filler <> "\nend\n")
+      git!(config.git, fixture, ["add", "long_policy.ex"])
+      git!(config.git, fixture, ["-c", "user.name=Jarvis Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Add longer policy"])
+      fragment = await_fragment(project, System.monotonic_time(:millisecond) + 210_000)
+      {:ok, original} = Jarvis.work_evidence(@server, project, fragment["data"]["anchor_id"])
+      true = original["data"]["representation"] == "git_commit"
+      false = String.contains?(original["data"]["text"], "def retry_budget, do: 37")
+      IO.puts("PASS: autonomous typed follow-up recovers omitted middle of exact committed evidence")
+      {:ok, threads} = Jarvis.work_threads(@server, project)
+      true = Enum.any?(threads["threads"], &(&1["label"] == "long_policy.ex"))
       :ok = H.Checkout.grant(project, false)
+      accepted_before_revoke = accepted(project) |> Enum.map(& &1["id"]) |> Enum.sort()
+      {:error, _} = Jarvis.work_answer(@server, request, "qualification")
+      {:error, _} = Jarvis.work_evidence(@server, project, fragment["id"])
       write(resource, 11)
       Process.sleep(H.Work.interval_ms() + 2_000)
-      ^ids = accepted(project) |> Enum.map(& &1["id"]) |> Enum.sort()
+      ^accepted_before_revoke = accepted(project) |> Enum.map(& &1["id"]) |> Enum.sort()
       [] = H.Registry.checkout_policy().projects
       IO.puts("PASS: revoked scope admits no new interpretation")
       :ok = H.Checkout.pause()
@@ -132,6 +193,28 @@ defmodule NookJarvisProductSmoke do
     end
     IO.puts("PASS: SQLite quick_check")
     IO.puts("JARVIS_INDEPENDENT_PRODUCT_FIXTURE_PASSED")
+  end
+
+  defp await_answer(id, deadline) do
+    case Jarvis.work_answer(@server, id, "qualification") do
+      {:ok, %{"status" => "answered"} = answer} -> answer
+      {:ok, %{"status" => "pending"}} ->
+        if System.monotonic_time(:millisecond) >= deadline, do: raise("work answer did not settle")
+        Process.sleep(500)
+        await_answer(id, deadline)
+      other -> raise("work answer unavailable: #{inspect(other |> elem(0))}")
+    end
+  end
+
+  defp await_fragment(project, deadline) do
+    {:ok, page} = Jarvis.memory_page(@server, project, term: "retry_budget", limit: 31)
+    case Enum.find(page["records"], &(&1["data"]["representation"] == "git_context" and String.contains?(&1["data"]["text"], "def retry_budget, do: 37"))) do
+      nil ->
+        if System.monotonic_time(:millisecond) >= deadline, do: raise("exact follow-up fragment not retained")
+        Process.sleep(500)
+        await_fragment(project, deadline)
+      row -> row
+    end
   end
 
   defp verify_working_comparison(record, concept, current, previous) do

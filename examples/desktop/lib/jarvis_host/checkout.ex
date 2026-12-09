@@ -73,14 +73,17 @@ defmodule NookDesktop.JarvisHost.Checkout do
     Process.send_after(self(), :poll, @heartbeat)
     {:noreply, s}
   end
-  def handle_info({:checkout_result, token, history, work}, %{worker: %{token: token} = worker} = s) do
+  def handle_info({:checkout_result, token, history, work, investigation}, %{worker: %{token: token} = worker} = s) do
     Process.demonitor(worker.monitor, [:flush])
     s = %{s | worker: nil}
     # Recheck persistent authority before admission. A changed authority also
     # invalidates the runtime generation, which is checked on every batch.
     s = sync(s)
     if worker.generation == s.generation and worker.project in s.projects and not s.paused do
-      next = Trace.with_context(worker_fields(worker), fn -> settle(s, worker, history, work) end)
+      next = Trace.with_context(worker_fields(worker), fn ->
+        next = settle(s, worker, history, work)
+        settle_investigation(next, worker, investigation)
+      end)
       {:noreply, next}
     else
       Trace.emit(:checkout_cancelled, Map.merge(worker_fields(worker), %{reason: :authority_invalidated}))
@@ -195,18 +198,29 @@ defmodule NookDesktop.JarvisHost.Checkout do
                       result
                     end)
                     {:backfill, candidate["commit"], result}
+                  {{:ok, nil, 0}, nil} ->
+                    case position["older"] do
+                      %{"state" => "pending", "child" => child} = older when is_binary(previous) ->
+                        {:older, child, H.Work.acquire_older(project, previous, H.Registry, older)}
+                      _ -> history
+                    end
                   _ -> history
                 end
                 work = H.Work.acquire_project(H.Work.project_grant(project), H.Registry, cursor, :checkout)
-                send(owner, {:checkout_result, token, history, work})
+                investigation = case {history, position["investigation"]} do
+                  {{:ok, nil, 0}, %{} = request} -> {request["id"], H.Work.acquire_investigation(project, previous, H.Registry, request)}
+                  {{kind, _, _}, %{} = request} when kind in [:older, :backfill] -> {request["id"], H.Work.acquire_investigation(project, previous, H.Registry, request)}
+                  _ -> nil
+                end
+                send(owner, {:checkout_result, token, history, work, investigation})
               rescue
                 error ->
                   Trace.exception(:worker_exception, error, __STACKTRACE__, %{stage: :checkout_acquisition})
-                  send(owner, {:checkout_result, token, {:error, :history_acquisition_failed}, {:error, :work_acquisition_failed}})
+                  send(owner, {:checkout_result, token, {:error, :history_acquisition_failed}, {:error, :work_acquisition_failed}, nil})
               catch
                 kind, _ ->
                   Trace.emit(:worker_exception, %{stage: :checkout_acquisition, reason: kind})
-                  send(owner, {:checkout_result, token, {:error, :history_acquisition_failed}, {:error, :work_acquisition_failed}})
+                  send(owner, {:checkout_result, token, {:error, :history_acquisition_failed}, {:error, :work_acquisition_failed}, nil})
               end
             end)
           end, [:link, :monitor])
@@ -250,6 +264,13 @@ defmodule NookDesktop.JarvisHost.Checkout do
     end
     {s, history_status, backfill_status} = case history do
       {:ok, nil, 0} -> {s, :current, :not_scheduled}
+      {:older, child, {:ok, sample}} ->
+        data = %{project_id: project, sample: sample, previous: worker.previous, child: child}
+        case send_batch(s, [{:checkout_older, data}]) do
+          {:ok, next} -> {next, :current, {:older, sample["coverage"]}}
+          {:error, reason} -> {s, :current, {:admission_failed, reason}}
+        end
+      {:older, _child, {:error, reason}} -> {s, :current, {:history_unavailable, reason}}
       {:backfill, _commit, {:ok, sample}} ->
         data = %{project_id: project, sample: sample, previous: worker.previous}
         case send_batch(s, [{:checkout_backfill, data}]) do
@@ -278,8 +299,8 @@ defmodule NookDesktop.JarvisHost.Checkout do
       {:error, reason} -> {s, {:history_unavailable, reason}, :not_scheduled}
     end
     {s, work_status} = case work do
-      {:ok, samples, cursor, status, facts, _active} ->
-        entries = [{:project_status, %{project_id: project, facts: facts}} | Enum.map(samples, fn sample ->
+      {:ok, samples, cursor, status, facts, manifest} ->
+        entries = [{:project_status, %{project_id: project, facts: facts}}, {:checkout_manifest, manifest} | Enum.map(samples, fn sample ->
           {:work_sample, %{project_id: project, sample: sample}}
         end)]
         case send_batch(s, entries) do
@@ -309,7 +330,7 @@ defmodule NookDesktop.JarvisHost.Checkout do
       else: Map.put(s.deferred_backfill, project, %{frontier: worker.previous, commits: off_chain,
         expires_at: expires_at})
     s = %{s | deferred_backfill: deferred}
-    s = if advancing_history?(history_status), do: %{s | next: System.monotonic_time(:millisecond) + @heartbeat}, else: s
+    s = if advancing_history?(history_status) or match?({:older, _}, backfill_status), do: %{s | next: System.monotonic_time(:millisecond) + @heartbeat}, else: s
     put_result(s, project, %{history: history_status, working: work_status, backfill: backfill_status, off_chain: off_chain,
       backfill_commit: backfill_commit, observed_frontier: if(history_status == :current, do: worker.previous, else: nil),
       finished_at_ms: System.system_time(:millisecond)})
@@ -317,6 +338,26 @@ defmodule NookDesktop.JarvisHost.Checkout do
 
   # Make actual admitted backlog progress promptly. Idle or failed scans
   # retain the normal interval. maybe_launch/1 still rotates projects.
+  defp settle_investigation(s, _worker, nil), do: s
+  defp settle_investigation(s, worker, {id, result}) do
+    {sample, reason} = case result do
+      {:ok, sample} -> {sample, nil}
+      {:error, reason} -> {nil, Jarvis.Core.WorldModel.Investigation.reason(reason)}
+    end
+    data = %{project_id: worker.project, previous: worker.previous, request_id: id, sample: sample, reason: reason}
+    case send_batch(s, [{:checkout_investigation, data}]) do
+      {:ok, next} ->
+        Trace.emit(:history_page, %{component: :checkout, stage: :investigation, project: worker.project,
+          resource: id, status: if(sample, do: :acquired, else: :failed), reason: reason,
+          offset: if(sample, do: sample["offset"]), bytes: if(sample, do: byte_size(sample["text"]))})
+        if sample, do: %{next | next: System.monotonic_time(:millisecond)}, else: next
+      {:error, cause} ->
+        Trace.emit(:history_page, %{component: :checkout, stage: :investigation, project: worker.project,
+          resource: id, status: :error, reason: cause})
+        s
+    end
+  end
+
   defp advancing_history?({:reconciled, _, _}), do: true
   defp advancing_history?({:committed, _, _}), do: true
   defp advancing_history?(_), do: false
@@ -325,6 +366,7 @@ defmodule NookDesktop.JarvisHost.Checkout do
     generation: worker.generation, frontier: worker.previous,
     duration_ms: System.monotonic_time(:millisecond) - worker.started}
 
+  defp status_fields({:older, coverage}, stage), do: status_fields({:committed, 0, coverage}, stage)
   defp status_fields({:committed, remaining, coverage}, stage), do: %{stage: stage, status: :committed,
     chain_count: remaining, paths: coverage["paths"], offset: coverage["offset"], examined: coverage["examined"],
     included: coverage["included"], withheld: coverage["withheld"], remaining: coverage["remaining"], partial: coverage["partial"]}

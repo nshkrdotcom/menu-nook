@@ -167,3 +167,17 @@ reports the failed discovery stage and class without including Git stderr,
 paths or source text. Partial resource results explicitly identify failed
 reads; a valid status observation remains usable. Permission and scope
 checks still apply before acquisition and result admission.
+
+## D027 checkout work integration
+
+No change to the existing native observation/review wire or its permission
+boundary is implied by work memory. The trusted provider's independent
+checkout source submits validated manifest, backward-page, investigation and
+executed-verification observations to the single Jarvis runtime under its
+existing registration/generation. Fixed native Git reads select exact
+revision/ancestor, index and unstaged evidence; they are not a generic command
+channel. Original evidence, local answers, corrections and archive remain
+private to the authorized provider; a review or desktop grant is not checkout
+content authorization. Model output is never a locator or executable action.
+The ordinary local web projection exposes evidence links and questions; the
+existing session-free qualification report does not create an answer session.

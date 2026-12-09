@@ -240,3 +240,17 @@ with a pinned checkout, armed activity and the qualified automatic model.
 No per-file or application setup, manual scan, manual cognition or forced
 idle is required. Deployment preserves the existing profile and model.
 Revocation stops new acquisition; forgetting retained records is separate.
+
+## Integrated private Jarvis work memory
+
+The enrolled private profile and existing checkout grants drive independent
+forward and backward history, split staged/unstaged observations, bounded
+follow-up reads, durable archive and local structured-model understanding.
+Ordinary `/jarvis` provides questions, original-evidence links, corrections,
+resource threads and paged retained memory; settings and diagnostics remain
+separate. No desktop capture, editor selection or manual idle gate is required.
+All reads and answers remain within existing scope, persistent pause and
+session checks. The root integrated qualifier preserves a private backup,
+qualifies the model and native operations, records executed gate receipts for
+exact revisions, and installs login startup registration. Actual D027 Windows
+qualification remains pending.

@@ -155,7 +155,7 @@ defmodule NookDesktop.JarvisHost.Work do
     with true <- project_grant?(grant),
          project = grant["project_id"],
          :ok <- permitted(registry, project, scope),
-         {:ok, root, config, facts, paths} <- H.Scanner.work_changes(project, registry),
+         {:ok, root, config, facts, paths, head} <- H.Scanner.work_changes(project, registry, true),
          true <- is_binary(Map.get(config, :helper)),
          {selected, next_cursor} = select_paths(paths, cursor),
          results = Enum.map(selected, fn {relative, kind} ->
@@ -184,7 +184,20 @@ defmodule NookDesktop.JarvisHost.Work do
       Trace.emit(:history_page, %{component: :work, stage: :working_selection, project: project,
         paths: length(paths), examined: length(selected), included: length(samples),
         withheld: length(selected) - length(samples), excluded: length(paths) - length(active), remaining: max(0, length(active) - length(selected))})
-      {:ok, samples, next_cursor, status, facts, active}
+      if scope == :checkout do
+        # A second status confirms the identity and membership after reads.
+        # Individual diff samples remain observations, not an atomic tree.
+        case H.Scanner.work_changes(project, registry, true) do
+          {:ok, ^root, ^config, ^facts, ^paths, ^head} ->
+            manifest = %{project_id: project, head: head, resources: active |> Enum.uniq() |> Enum.sort() |> Enum.take(2048),
+              complete: length(active) == length(paths) and length(active) <= 2048 and
+                (active != [] or Enum.all?(~w(staged modified untracked conflicted), &(facts[&1] == 0)))}
+            {:ok, samples, next_cursor, status, facts, manifest}
+          _ -> {:error, :working_snapshot_changed}
+        end
+      else
+        {:ok, samples, next_cursor, status, facts, active}
+      end
     else
       false -> {:error, :invalid_grant_or_helper}
       {:error, _} = error -> error
@@ -210,7 +223,7 @@ defmodule NookDesktop.JarvisHost.Work do
   def acquire_history(project, previous, registry, progress \\ nil, recovery_bases \\ []) do
     Process.flag(:sensitive, true)
     with :ok <- permitted(registry, project, :checkout),
-         {:ok, root, config, facts, chain} <- history_target(project, previous, registry, progress, recovery_bases) do
+         {:ok, root, config, facts, chain, remaining} <- history_target(project, previous, registry, progress, recovery_bases) do
       case chain do
         [] -> {:ok, nil, 0}
         [{commit, parent} | rest] ->
@@ -224,7 +237,7 @@ defmodule NookDesktop.JarvisHost.Work do
             Trace.emit(:history_page, %{component: :work, project: project, commit: commit, parent: parent,
               offset: offset, paths: coverage["paths"], examined: coverage["examined"], included: coverage["included"],
               withheld: coverage["withheld"], remaining: coverage["remaining"], partial: coverage["partial"], status: :acquired})
-            {:ok, sample, length(rest)}
+            {:ok, sample, remaining + length(rest)}
           end
       end
     end
@@ -241,8 +254,8 @@ defmodule NookDesktop.JarvisHost.Work do
         "paths" => count, "next" => offset}) do
     Process.flag(:sensitive, true)
     with :ok <- permitted(registry, project, :checkout),
-         {:ok, root, config, facts, chain} <- H.Scanner.history(project, commit, registry, frontier),
-         :ok <- backfill_tip(chain, commit, frontier),
+         {:ok, root, config, facts} <- retained_history_scope(project, frontier, registry, commit),
+         {:ok, ^parent} <- H.Scanner.parent_at(root, config, commit),
          {:ok, paths} <- H.Scanner.history_step(:commit_paths, H.Scanner.commit_paths(root, config, commit)),
          true <- (length(paths) == count and offset >= 0 and offset < count) || {:error, :history_page_changed},
          :ok <- permitted(registry, project, :checkout),
@@ -263,13 +276,50 @@ defmodule NookDesktop.JarvisHost.Work do
     :exit, _ -> {:error, :history_registry_unavailable}
   end
 
-  defp backfill_tip(chain, commit, frontier) do
-    tip = case List.last(chain) do {revision, _} -> revision; nil -> commit end
-    if tip == frontier, do: :ok, else: {:error, :checkout_frontier_changed}
+  @doc "Acquire one page of an older, never-retained first-parent revision."
+  def acquire_older(project, frontier, registry, %{"state" => "pending", "child" => child,
+      "next" => commit, "offset" => offset, "paths" => count}) do
+    Process.flag(:sensitive, true)
+    with :ok <- permitted(registry, project, :checkout),
+         {:ok, root, config, facts, []} <- H.Scanner.history(project, frontier, registry, frontier),
+         {:ok, _distance} <- H.Scanner.first_parent_distance(root, config, frontier, child),
+         {:ok, ^commit} <- H.Scanner.parent_at(root, config, child),
+         {:ok, parent} <- H.Scanner.parent_at(root, config, commit),
+         {:ok, paths} <- H.Scanner.commit_paths(root, config, commit),
+         true <- (is_nil(count) or count == length(paths)) and offset <= length(paths),
+         :ok <- permitted(registry, project, :checkout),
+         {:ok, sample} <- commit_sample(project, root, config, commit, parent, paths, facts, registry, offset),
+         :ok <- permitted(registry, project, :checkout),
+         :ok <- unchanged_scope(registry, project, root, config) do
+      {:ok, sample}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :older_history_changed}
+    end
+  rescue
+    error ->
+      Trace.exception(:worker_exception, error, __STACKTRACE__, %{component: :work, stage: :older_history})
+      {:error, :history_acquisition_failed}
+  catch
+    :exit, _ -> {:error, :history_registry_unavailable}
+  end
+
+  defp retained_history_scope(project, frontier, registry, commit) do
+    case H.Scanner.history(project, commit, registry, frontier) do
+      {:ok, root, config, facts, _} -> {:ok, root, config, facts}
+      {:error, {:history_stage, :revision_list, :output_limit}} ->
+        with {:ok, root, config, facts, []} <- H.Scanner.history(project, frontier, registry, frontier),
+             {:ok, _} <- H.Scanner.history_step(:chain, H.Scanner.first_parent_distance(root, config, frontier, commit)),
+          do: {:ok, root, config, facts}
+      error -> error
+    end
   end
 
   defp history_target(project, previous, registry, nil, recovery_bases) do
     case H.Scanner.history(project, previous, registry) do
+      {:ok, root, config, facts, chain} -> {:ok, root, config, facts, chain, 0}
+      {:error, {:history_stage, :revision_list, :output_limit}} = error when is_binary(previous) ->
+        bounded_history_target(project, previous, registry, recovery_bases, error)
       {:error, {:history_stage, stage, reason}} = error when is_binary(previous) and
           ((stage == :chain and reason == :history_discontinuity) or
            (stage == :tip and reason == :history_discontinuity_or_changed)) ->
@@ -278,11 +328,30 @@ defmodule NookDesktop.JarvisHost.Work do
     end
   end
 
+  defp bounded_history_target(project, previous, registry, recovery_bases, original_error) do
+    with {:ok, root, config, facts, chain} <- H.Scanner.history(project, nil, registry),
+         {head, _} <- List.last(chain),
+         {:ok, distance} <- H.Scanner.first_parent_distance(root, config, head, previous) do
+      if distance == 0 do
+        {:ok, root, config, facts, [], 0}
+      else
+        with {:ok, next} <- H.Scanner.ancestor_at(root, config, head, distance - 1),
+             {:ok, ^previous} <- H.Scanner.parent_at(root, config, next) do
+          {:ok, root, config, facts, [{next, previous}], distance - 1}
+        else
+          _ -> original_error
+        end
+      end
+    else
+      _ -> reconcile_history(project, previous, registry, recovery_bases, original_error)
+    end
+  end
+
   # A previously admitted historical object is immutable. Finish its pages
   # even if HEAD has moved; subsequent discovery still checks ancestry.
   defp history_target(project, _previous, registry, %{"commit" => commit, "parent" => parent}, _recovery_bases) do
     with {:ok, root, config, facts, _paths} <- H.Scanner.work_changes(project, registry) do
-      {:ok, root, config, facts, [{commit, parent}]}
+      {:ok, root, config, facts, [{commit, parent}], 0}
     end
   end
 
@@ -292,9 +361,8 @@ defmodule NookDesktop.JarvisHost.Work do
   defp reconcile_history(project, previous, registry, bases, original_error) do
     with :ok <- permitted(registry, project, :checkout),
          {:ok, root, config, _facts, chain} <- H.Scanner.history(project, nil, registry),
-         {:ok, base, head} <- recovery_base(chain, previous, bases),
-         {:ok, ^root, ^config, _facts, verified} <- H.Scanner.history(project, base, registry),
-         :ok <- verify_recovery_tip(verified, base, previous, head),
+         {:ok, base, head} <- verified_recovery_base(root, config, chain, previous, bases),
+         {:ok, ^root, ^config, _facts, []} <- H.Scanner.history(project, head, registry, head),
          :ok <- permitted(registry, project, :checkout),
          :ok <- unchanged_scope(registry, project, root, config) do
       Trace.emit(:history_chain, %{component: :work, stage: :reconciliation, status: :candidate,
@@ -325,10 +393,25 @@ defmodule NookDesktop.JarvisHost.Work do
     end
   end
 
-  defp verify_recovery_tip(chain, base, previous, head) do
-    tip = case List.last(chain) do {commit, _} -> commit; nil -> base end
-    if tip == head and not Enum.any?(chain, fn {commit, _} -> commit == previous end),
-      do: :ok, else: {:error, :head_changed_during_reconciliation}
+  defp verified_recovery_base(root, config, chain, previous, bases) do
+    case recovery_base(chain, previous, bases) do
+      {:ok, _, _} = result -> result
+      {:error, :no_verified_retained_base} ->
+        {head, _} = List.last(chain)
+        # Recent and indexed cold bases are ordered by retained recency.
+        # Every proposed base is checked against this immutable observed HEAD.
+        result = Enum.take(bases, 64) |> Enum.reduce([], fn base, acc ->
+          case H.Scanner.first_parent_distance(root, config, head, base) do
+            {:ok, distance} -> [{distance, base} | acc]
+            _ -> acc
+          end
+        end) |> Enum.min(fn -> nil end)
+        case result do
+          {_, base} when base != previous -> {:ok, base, head}
+          _ -> {:error, :no_verified_retained_base}
+        end
+      error -> error
+    end
   end
 
   defp page_offset(_paths, nil), do: {:ok, 0}
@@ -422,8 +505,19 @@ defmodule NookDesktop.JarvisHost.Work do
     end
   end
 
+  defp tracked_diff(root, config, relative, facts) do
+    if facts["staged"] > 0 do
+      with {:ok, {staged, unstaged}} <- H.Scanner.split_diff(root, config, relative) do
+        if staged == "", do: {:ok, unstaged},
+          else: {:ok, "Staged (HEAD to index):\n" <> staged <> "\nUnstaged (index to worktree):\n" <> unstaged}
+      end
+    else
+      H.Scanner.work_diff(root, config, relative)
+    end
+  end
+
   defp project_read(project, root, config, relative, :tracked, facts) do
-    case H.Scanner.work_diff(root, config, relative) do
+    case tracked_diff(root, config, relative, facts) do
       {:ok, raw} when byte_size(raw) > 0 ->
         if String.valid?(raw) and String.contains?(raw, "\n@@"),
           do: project_sample(project, relative, "git_diff", raw, facts),
@@ -447,6 +541,55 @@ defmodule NookDesktop.JarvisHost.Work do
       {:ok, raw} -> project_sample(project, relative, "file_excerpt", raw, facts)
       error -> error
     end
+  end
+
+  @doc "Read one bounded fragment of an exact already observed resource, not a model-supplied operation."
+  def acquire_investigation(project, frontier, registry, request) do
+    Process.flag(:sensitive, true)
+    path = request["label"]
+    with true <- safe_project_path?(path) || {:error, :resource_withheld},
+         :ok <- permitted(registry, project, :checkout),
+         {:ok, root, config, facts, []} <- H.Scanner.history(project, frontier, registry, frontier),
+         {:ok, raw} <- investigation_read(root, config, facts, frontier, request),
+         true <- safe_acquired?(raw) || {:error, :resource_withheld},
+         digest = hash(raw),
+         true <- (is_nil(request["expected_digest"]) or request["expected_digest"] == digest) || {:error, :resource_changed},
+         true <- (is_nil(request["digest"]) or request["digest"] == digest) || {:error, :resource_changed},
+         offset = request["offset"],
+         true <- (is_integer(offset) and offset >= 0 and offset < byte_size(raw)) || {:error, :invalid_chunk},
+         text = raw |> binary_part(offset, min(@project_excerpt_bytes, byte_size(raw) - offset)) |> trim_utf8_end(),
+         true <- byte_size(text) > 0 || {:error, :invalid_chunk},
+         :ok <- permitted(registry, project, :checkout),
+         :ok <- unchanged_scope(registry, project, root, config),
+         {:ok, ^root, ^config, _, []} <- H.Scanner.history(project, frontier, registry, frontier) do
+      {:ok, %{"application" => nil, "resource_id" => hash(request["id"] <> ":" <> Integer.to_string(offset)),
+        "label" => path, "revision" => hash(text), "text" => text, "scan" => facts,
+        "representation" => "git_context", "complete" => offset == 0 and byte_size(text) == byte_size(raw),
+        "content_sha256" => digest, "anchor_id" => request["anchor"], "request_id" => request["id"],
+        "commit" => request["commit"], "offset" => offset, "total_bytes" => byte_size(raw)}}
+    else
+      {:error, reason} -> {:error, Jarvis.Core.WorldModel.Investigation.reason(reason)}
+      _ -> {:error, :resource_changed}
+    end
+  rescue
+    _ -> {:error, :resource_unavailable}
+  catch
+    :exit, _ -> {:error, :resource_unavailable}
+  end
+
+  defp investigation_read(root, config, _facts, frontier, %{"commit" => commit, "label" => path}) when is_binary(commit) do
+    with {:ok, _} <- H.Scanner.first_parent_distance(root, config, frontier, commit),
+         {:ok, paths} <- H.Scanner.commit_paths(root, config, commit),
+         true <- path in paths || {:error, :resource_withheld} do
+      H.Scanner.commit_diff(root, config, commit, path)
+    end
+  end
+
+  defp investigation_read(root, config, facts, _frontier, %{"label" => path, "representation" => kind}) do
+    read = fn -> if kind == "git_diff", do: tracked_diff(root, config, path, facts),
+      else: H.Process.run(config.helper, ["--jarvis-work-excerpt", root, path], timeout: 3_000) end
+    with {:ok, first} <- read.(), {:ok, second} <- read.(),
+         true <- first == second || {:error, :resource_changed}, do: {:ok, first}
   end
 
   defp read(helper, root, relative), do: H.Process.run(helper, ["--jarvis-work-read", root, relative], timeout: 3_000)

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+- Integrate durable older first-parent traversal and retained gap repair.
+- Capture verified changed-resource membership and separate index/unstaged
+  observations; follow clipped originals through bounded typed reads.
+- Present natural-language local work recall, exact original citations,
+  resource timelines, explicit corrections and outstanding investigations.
+- Support private archive-v3 migration, executed qualification receipts,
+  current-user login registration and integrated product regression gates.
+- Preserve standing grants, pause, origin/session/CSRF and native scope.
+
 ### Added
 - Native x64 Windows 11 tray launcher and folder watcher (`src/tray.c`, `src/settings.c`) built with MSVC Build Tools and PowerShell (`build.ps1`).
 - Language-neutral local HTTP provider protocol (`protocol/provider-v1.md`) with WinHTTP + vendored `yyjson` client (`src/providers.c`).

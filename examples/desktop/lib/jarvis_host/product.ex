@@ -32,7 +32,7 @@ defmodule NookDesktop.JarvisHost.Product do
   def entries do
     status = H.Checkout.status()
     projects = H.Registry.projects()
-    Enum.map(status.projects, fn id ->
+    Enum.map(if(status.paused, do: [], else: status.projects), fn id ->
       view = case H.World.frame(@server, id) do
         {:ok, view} -> view
         _ -> %{}
@@ -130,7 +130,28 @@ defmodule NookDesktop.JarvisHost.Product do
       "#{examined}; #{coverage["accepted_pages"] || 0}/#{coverage["semantic_pages"] || 0} retained semantic pages accepted. " <>
       "Working scan: #{progress.working}. Last settled scan: #{scan_time(status_time(entry))}. " <>
       backfill_message(entry, position["backfill"]) <>
-      " Earlier history outside retained revisions and complete text coverage are not established."
+      " " <> longitudinal_message(entry)
+  end
+
+  def longitudinal_message(entry) do
+    position = Map.get(entry, :position, %{})
+    archive = position["archive"] || %{}
+    older = position["older"] || %{}
+    inv = position["investigations"] || %{}
+    history = case older["state"] do
+      "complete" -> "Older first-parent traversal reached a root; withheld or clipped text remains explicitly separate."
+      "pending" -> "Older traversal pending at #{short_revision(older["next"])} (offset #{older["offset"]})."
+      "forgotten" -> "Earlier traversal stopped at the forgetting boundary."
+      _ -> "Older traversal not established."
+    end
+    attention = cond do
+      (inv["failed"] || 0) > 0 -> "Some follow-up reads could not be verified; do not treat missing content as understood."
+      inv["next"] == true -> "Jarvis has an evidence-bound follow-up read queued."
+      true -> "No additional clipped-resource read currently selected."
+    end
+    verification = if position["verification"], do: " Executed qualification passed for this exact commit.", else: " No executed qualification receipt for this exact revision."
+    "#{history} Cold memory: #{archive["work"] || 0} work and #{archive["interpretation"] || 0} interpretation records. " <>
+      "Follow-up reads: #{inv["complete"] || 0} complete, #{inv["pending"] || 0} in progress, #{inv["failed"] || 0} failed. #{attention}#{verification}"
   end
 
   defp backfill_message(entry, %{"status" => status, "incomplete_commits" => count,

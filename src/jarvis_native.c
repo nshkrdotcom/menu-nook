@@ -788,7 +788,9 @@ static int exchange(void)
    verified ordinary target handle open while Git reads the worktree. */
 typedef enum {
     SCAN_STATUS, SCAN_CONFIG, SCAN_WORK_STATUS, SCAN_WORK_DIFF,
-    SCAN_HISTORY, SCAN_COMMIT_PATHS, SCAN_COMMIT_DIFF
+    SCAN_HISTORY, SCAN_COMMIT_PATHS, SCAN_COMMIT_DIFF,
+    SCAN_HISTORY_ONE, SCAN_HISTORY_DISTANCE, SCAN_HISTORY_ANCESTOR,
+    SCAN_INDEX_DIFF, SCAN_UNSTAGED_DIFF
 } ScanKind;
 /* Fixed, non-content failure classes. Do not return Git stderr, which can
    contain private checkout names or configuration values. */
@@ -821,7 +823,8 @@ static int scan(const WCHAR *git, const WCHAR *root, ScanKind kind, const WCHAR 
     HANDLE target = INVALID_HANDLE_VALUE;
     if (!ordinary_path(git, FALSE, exe) || !checkout(root, path) ||
         _wcsicmp(wcsrchr(exe, L'\\') ? wcsrchr(exe, L'\\') + 1 : exe, L"git.exe")) return SCAN_INVALID_ROOT;
-    if (kind == SCAN_HISTORY || kind == SCAN_COMMIT_PATHS || kind == SCAN_COMMIT_DIFF) {
+    if (kind == SCAN_HISTORY || kind == SCAN_COMMIT_PATHS || kind == SCAN_COMMIT_DIFF ||
+        kind == SCAN_HISTORY_ONE || kind == SCAN_HISTORY_DISTANCE || kind == SCAN_HISTORY_ANCESTOR) {
         WCHAR metadata[MAX_PATH], checked[MAX_PATH];
         const WCHAR *directories[] = {L"objects", L"objects\\pack", L"refs"};
         for (size_t i = 0; i < ARRAYSIZE(directories); ++i) {
@@ -839,6 +842,21 @@ static int scan(const WCHAR *git, const WCHAR *root, ScanKind kind, const WCHAR 
             if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
                 L"rev-list --first-parent --parents --reverse %s..HEAD --", commit_revision))) return SCAN_COMMAND_LIMIT;
         }
+    } else if (kind == SCAN_HISTORY_ONE) {
+        if (!revision_id(commit_revision)) return SCAN_INVALID_TARGET;
+        if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
+            L"rev-list --first-parent --parents --max-count=1 %s --", commit_revision))) return SCAN_COMMAND_LIMIT;
+    } else if (kind == SCAN_HISTORY_DISTANCE) {
+        if (!revision_id(commit_revision) || !revision_id(relative)) return SCAN_INVALID_TARGET;
+        if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
+            L"rev-list --first-parent --count %s..%s --", relative, commit_revision))) return SCAN_COMMAND_LIMIT;
+    } else if (kind == SCAN_HISTORY_ANCESTOR) {
+        if (!revision_id(commit_revision) || !relative || !wcslen(relative) || wcslen(relative) > 9) return SCAN_INVALID_TARGET;
+        for (const WCHAR *digit = relative; *digit; ++digit) {
+            if (*digit < L'0' || *digit > L'9') return SCAN_INVALID_TARGET;
+        }
+        if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
+            L"rev-parse --verify %s~%s^{commit}", commit_revision, relative))) return SCAN_COMMAND_LIMIT;
     } else if (kind == SCAN_COMMIT_PATHS) {
         if (!revision_id(commit_revision)) return SCAN_INVALID_TARGET;
         if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
@@ -847,12 +865,13 @@ static int scan(const WCHAR *git, const WCHAR *root, ScanKind kind, const WCHAR 
         if (!revision_id(commit_revision) || !relative || !safe_relative(relative, TRUE)) return SCAN_INVALID_TARGET;
         if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
             L"show --format= --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --diff-merges=first-parent --unified=3 %s -- \"%s\"", commit_revision, relative))) return SCAN_COMMAND_LIMIT;
-    } else if (kind == SCAN_WORK_DIFF) {
+    } else if (kind == SCAN_WORK_DIFF || kind == SCAN_INDEX_DIFF || kind == SCAN_UNSTAGED_DIFF) {
         BY_HANDLE_FILE_INFORMATION info;
         target = open_work_file(path, relative, TRUE, &info);
         if (target == INVALID_HANDLE_VALUE) return SCAN_INVALID_TARGET;
         if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
-                L"diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --unified=3 HEAD -- \"%s\"", relative))) {
+                L"diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --unified=3 %s -- \"%s\"",
+                kind == SCAN_INDEX_DIFF ? L"--cached HEAD" : kind == SCAN_UNSTAGED_DIFF ? L"" : L"HEAD", relative))) {
             CloseHandle(target);
             return SCAN_COMMAND_LIMIT;
         }
@@ -1046,6 +1065,11 @@ int jarvis_native_helper(int argc, WCHAR **argv)
     if (argc == 5 && !wcscmp(argv[1], L"--jarvis-work-diff")) return scan(argv[2], argv[3], SCAN_WORK_DIFF, argv[4], NULL);
     if (argc == 4 && !wcscmp(argv[1], L"--jarvis-config")) return scan(argv[2], argv[3], SCAN_CONFIG, NULL, NULL);
     if (argc == 5 && !wcscmp(argv[1], L"--jarvis-history")) return scan(argv[2], argv[3], SCAN_HISTORY, NULL, argv[4]);
+    if (argc == 5 && !wcscmp(argv[1], L"--jarvis-history-one")) return scan(argv[2], argv[3], SCAN_HISTORY_ONE, NULL, argv[4]);
+    if (argc == 6 && !wcscmp(argv[1], L"--jarvis-history-distance")) return scan(argv[2], argv[3], SCAN_HISTORY_DISTANCE, argv[5], argv[4]);
+    if (argc == 6 && !wcscmp(argv[1], L"--jarvis-history-ancestor")) return scan(argv[2], argv[3], SCAN_HISTORY_ANCESTOR, argv[5], argv[4]);
+    if (argc == 5 && !wcscmp(argv[1], L"--jarvis-index-diff")) return scan(argv[2], argv[3], SCAN_INDEX_DIFF, argv[4], NULL);
+    if (argc == 5 && !wcscmp(argv[1], L"--jarvis-unstaged-diff")) return scan(argv[2], argv[3], SCAN_UNSTAGED_DIFF, argv[4], NULL);
     if (argc == 5 && !wcscmp(argv[1], L"--jarvis-commit-paths")) return scan(argv[2], argv[3], SCAN_COMMIT_PATHS, NULL, argv[4]);
     if (argc == 6 && !wcscmp(argv[1], L"--jarvis-commit-diff")) return scan(argv[2], argv[3], SCAN_COMMIT_DIFF, argv[5], argv[4]);
     return 1;

@@ -131,6 +131,7 @@ defmodule NookDesktop.JarvisHost.Console do
         outcome = if params["action"] in ["scan", "brief", "pin", "checkpoint", "reminder", "draft", "edit", "simulate", "run", "forget", "note", "review_checkpoint", "forget_session", "work_permission", "checkout_permission"] and project not in H.Registry.ids(),
           do: {:error, :unknown_project}, else: action(params["action"], project, params, token)
         case outcome do
+          {:work_answer, id} -> conn |> put_resp_header("location", "/jarvis?answer=" <> id) |> send_resp(303, "") |> halt()
           {:ok, selected, notice} -> page(conn, session, previews(token), selected, notice)
           :ok -> page(conn, session, previews(token), project, "Operation accepted. Review the correlated receipt or preview below.")
           {:error, reason} -> page(conn, session, previews(token), project, "Rejected: #{reason_label(reason)}")
@@ -161,6 +162,14 @@ defmodule NookDesktop.JarvisHost.Console do
       end
     end
   end
+  defp action("ask_work", _, %{"question" => question}, token) do
+    case Jarvis.ask_work(@server, question, token) do
+      {:ok, id} -> {:work_answer, id}
+      error -> error
+    end
+  end
+  defp action("correct_work", project, %{"record" => id, "correction" => correction}, _),
+    do: Jarvis.correct_work(@server, project, id, correction)
   defp action("pin", id, _, _), do: H.Activity.pin(id)
   defp action("clear_pin", _, _, _), do: H.Activity.pin(nil)
   defp action("pause", _, _, _), do: H.Activity.pause()
@@ -280,10 +289,11 @@ defmodule NookDesktop.JarvisHost.Console do
   end
   defp render_page(conn, session, previews, project, notice) do
     conn = fetch_query_params(conn)
-    if conn.query_params["diagnostics"] == "1" or map_size(previews) > 0 do
-      render_diagnostics(conn, session, previews, project, notice)
-    else
-      render_product(conn, session, notice)
+    cond do
+      conn.query_params["diagnostics"] == "1" or map_size(previews) > 0 -> render_diagnostics(conn, session, previews, project, notice)
+      is_binary(conn.query_params["evidence"]) -> render_original(conn, session)
+      is_binary(conn.query_params["memory"]) -> render_memory(conn, session)
+      true -> render_product(conn, session, notice)
     end
   end
 
@@ -295,7 +305,9 @@ defmodule NookDesktop.JarvisHost.Console do
       records = Enum.map(entry.records, fn row ->
         summary = row["result"]["summary"]["text"]
         ["<section><p class=\"jarvis-summary\">", e(summary), "</p><p>",
-          e(H.Product.coverage(row)), "</p></section>"]
+          e(H.Product.coverage(row)), "</p>",
+          if(row["user_correction"], do: ["<p>User correction: ", e(row["user_correction"]["text"]), "</p>"], else: []),
+          if(session && not status.paused, do: correction_form(session, entry.id, row["id"]), else: []), "</section>"]
       end)
       scan = if is_nil(entry.status), do: "pending", else: "settled"
       progress = H.Product.progress(entry)
@@ -305,6 +317,7 @@ defmodule NookDesktop.JarvisHost.Console do
        "</h2><p>", e(H.Product.message(entry)), "</p><p>", e(H.Product.position_message(entry)),
        "</p><p>", e(H.Product.target_status_message(entry)),
        "</p><p>Trace project: ", e(entry.id), "</p>",
+       if(session && not status.paused, do: ["<p><a href=\"/jarvis?memory=", e(entry.id), "\">Browse work memory and resource threads</a></p>"], else: []),
        if(entry.reconciliation, do: ["<p>History realignments: ", e(entry.reconciliation["count"]),
          "; prior evidence retained. Retained gap repair is reported separately.</p>"], else: []), records, "</article>"]
     end)
@@ -322,9 +335,85 @@ defmodule NookDesktop.JarvisHost.Console do
         ""
       end
     respond(conn, 200, ["<p>Private profile. Local work understanding.</p><p>", e(notice), "</p><p>",
-      e(description), "</p><h2>Recent work</h2>", body,
+      e(description), "</p>", if(session && not status.paused, do: ask_panel(conn, session), else: []),
+      "<h2>Recent work</h2>", body,
       "<p>Interpretations describe observed changes, not verified test results or established intent.</p>",
       controls, "<p><a href=\"/jarvis\">Refresh understanding</a> | <a href=\"/jarvis?diagnostics=1\">Settings and diagnostics</a></p>"])
+  end
+
+  defp ordinary_form(session, project, action, fields, label),
+    do: form(session, project, action, fields, label) |> String.replace("/jarvis?diagnostics=1", "/jarvis")
+
+  defp correction_form(session, project, record) do
+    ordinary_form(session, project, "correct_work", hidden("record", record) <> input("correction", "Correct this interpretation", 512), "Retain my correction")
+  end
+
+  defp ask_panel(conn, session) do
+    answer = case conn.query_params["answer"] do
+      id when is_binary(id) ->
+        case Jarvis.work_answer(@server, id, session.token) do
+          {:ok, %{"status" => "pending"}} -> ["<p>Question is being answered by your local model. <a href=\"/jarvis?answer=", e(id), "\">Refresh answer</a></p>"]
+          {:ok, value} -> ["<h3>Answer</h3><p>", e(value["basis"]), "</p><pre>", e(value["answer"]), "</pre>",
+            Enum.map(value["citations"], fn row -> ["<p>[", e(row["ref"]), "] <a href=\"/jarvis?project=", e(row["project_id"]), "&amp;evidence=", e(row["id"]), "\">", e(row["label"]), " — ", e(row["representation"]), "</a></p>"] end)]
+          _ -> "<p>That answer is unavailable or its authority changed.</p>"
+        end
+      _ -> []
+    end
+    ["<h2>Ask Jarvis about your work</h2><p>Searches authorized retained observations across projects. Dates refer to UTC observation times. The local model cannot run commands.</p>",
+      ordinary_form(session, nil, "ask_work", input("question", "Question or follow-up", 1024), "Ask"), answer]
+  end
+
+  defp render_original(conn, _session) do
+    project = conn.query_params["project"]
+    case Jarvis.work_evidence(@server, project, conn.query_params["evidence"]) do
+      {:ok, row} ->
+        data = row["data"]
+        respond(conn, 200, ["<h2>Retained original observation</h2><p>", e(data["label"]), " | ", e(data["representation"]),
+          " | observed ", e(DateTime.from_unix!(row["observed_at_ms"], :millisecond) |> DateTime.to_iso8601()),
+          " | commit ", e(data["commit"] || "working observation"), "</p><p>Complete sampled text: ", e(data["complete"] == true),
+          "</p><pre>", e(data["text"]), "</pre><p><a href=\"/jarvis\">Back to Jarvis</a></p>"])
+      _ -> respond(conn, 404, "<p>Original evidence unavailable in the authorized scope.</p>")
+    end
+  end
+
+  defp render_memory(conn, session) do
+    project = conn.query_params["memory"]
+    term = conn.query_params["q"] || ""
+    kind = if conn.query_params["kind"] == "interpretation", do: "interpretation", else: "work"
+    before = case {conn.query_params["before"], conn.query_params["before_id"]} do
+      {at, id} when is_binary(at) and is_binary(id) -> case Integer.parse(at) do {ms, ""} -> {ms, id}; _ -> :invalid end
+      _ -> nil
+    end
+    with {:ok, page} <- Jarvis.memory_page(@server, project, kind: kind, term: term, before: before, limit: 20),
+         {:ok, threads} <- Jarvis.work_threads(@server, project) do
+      rows = Enum.map(page["records"], fn row ->
+        if kind == "work" do
+          ["<section><p><a href=\"/jarvis?project=", e(project), "&amp;evidence=", e(row["id"]), "\">", e(row["data"]["label"]), "</a> — ", e(row["data"]["representation"]), "</p><p>", e(row["data"]["commit"] || "working observation"), "</p></section>"]
+        else
+          summary = get_in(row, ["result", "summary", "text"]) || row["reason"] || row["status"]
+          ["<section><p>", e(summary), "</p><p>", e(row["status"]), "</p>",
+            if(row["user_correction"], do: ["<p>User correction: ", e(row["user_correction"]["text"]), "</p>"], else: []),
+            "<p><a href=\"/jarvis?project=", e(project), "&amp;evidence=", e(row["context"]["anchor_id"]), "\">Original anchor</a></p>",
+            if(row["status"] == "accepted", do: correction_form(session, project, row["id"]), else: []), "</section>"]
+        end
+      end)
+      more = case page["next"] do
+        {at, id} -> ["<p><a href=\"/jarvis?", e(URI.encode_query(%{"memory" => project, "q" => term, "kind" => kind, "before" => at, "before_id" => id})), "\">Earlier records</a></p>"]
+        _ -> []
+      end
+      respond(conn, 200, ["<h2>Longitudinal work memory</h2><p><a href=\"/jarvis\">Back to Jarvis</a></p>",
+        "<form method=\"get\" action=\"/jarvis\">", hidden("memory", project), "<label>Search retained history <input name=\"q\" maxlength=\"128\" value=\"", e(term), "\"></label><select name=\"kind\"><option value=\"work\">Original observations</option><option value=\"interpretation\"", if(kind == "interpretation", do: " selected", else: ""), ">Interpretations</option></select><button>Search</button></form>",
+        "<h3>Recent resource threads</h3>", Enum.map(threads["threads"], fn thread -> ["<p><a href=\"/jarvis?", e(URI.encode_query(%{"memory" => project, "q" => thread["label"]})), "\">", e(thread["label"]), "</a> — ", e(thread["state"]), " (", e(thread["observations"]), " retained observations)</p>"] end),
+        "<h3>Evidence gaps and follow-up receipts</h3>",
+        Enum.map(get_in(threads, ["investigations", "questions"]) || [], fn question ->
+          ["<section><p>", e(question["label"]), ": ", e(question["question"]), " — ", e(question["status"]), "</p><p>",
+            e(question["reason"] || ""), " <a href=\"/jarvis?project=", e(project), "&amp;evidence=", e(question["anchor"]), "\">Original observation</a></p>",
+            Enum.map(question["evidence_ids"], fn id -> ["<p><a href=\"/jarvis?project=", e(project), "&amp;evidence=", e(id), "\">Follow-up fragment</a></p>"] end), "</section>"]
+        end),
+        "<h3>Matching records</h3>", rows, more])
+    else
+      _ -> respond(conn, 403, "<p>Work memory unavailable in the current authorization.</p>")
+    end
   end
 
   defp render_diagnostics(conn, session, previews, project, notice) do

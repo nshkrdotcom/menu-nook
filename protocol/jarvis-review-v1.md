@@ -38,3 +38,17 @@ CSRF-bound forms; the runtime rechecks the live source and card revision and
 binds the exact text. No J2 frame can authorize an effect. The console owns
 history, evidence, session deletion, and preferences. The pre-existing reminder
 inbox is separate; no automatic reminder or daily review is added here.
+
+## D027 checkout work integration
+
+No change to the existing native observation/review wire or its permission
+boundary is implied by work memory. The trusted provider's independent
+checkout source submits validated manifest, backward-page, investigation and
+executed-verification observations to the single Jarvis runtime under its
+existing registration/generation. Fixed native Git reads select exact
+revision/ancestor, index and unstaged evidence; they are not a generic command
+channel. Original evidence, local answers, corrections and archive remain
+private to the authorized provider; a review or desktop grant is not checkout
+content authorization. Model output is never a locator or executable action.
+The ordinary local web projection exposes evidence links and questions; the
+existing session-free qualification report does not create an answer session.

@@ -32,14 +32,15 @@ defmodule NookDesktop.JarvisHost.Scanner do
   end
 
   # Discovery is from fixed Git status, not model-generated locators.
-  def work_changes(project, registry) do
+  def work_changes(project, registry, identity \\ false) do
     with {:ok, path, config} <- work_step(:lookup, GenServer.call(registry, {:lookup, project}, 2_000)),
          {:ok, path} <- work_step(:checkout, validate_root(path, config)),
          {:ok, raw} <- status(path, config, :status),
          {:ok, facts} <- work_step(:status_parse, parse(raw)),
          {:ok, discovery} <- status(path, config, :work_status),
          {:ok, _discovery_facts, paths} <- work_step(:work_status_parse, work_paths(discovery)) do
-      {:ok, path, config, facts, paths}
+      if identity, do: {:ok, path, config, facts, paths, observed_oid(discovery)},
+        else: {:ok, path, config, facts, paths}
     else
       {:error, _} = error -> error
     end
@@ -47,6 +48,13 @@ defmodule NookDesktop.JarvisHost.Scanner do
     error -> {:error, {:work_discovery, :exception, error.__struct__}}
   catch
     :exit, _ -> {:error, {:work_discovery, :registry_unavailable}}
+  end
+
+  defp observed_oid(raw) do
+    case parse_head(raw) do
+      {:ok, oid} -> oid
+      _ -> nil
+    end
   end
 
   defp work_step(stage, {:error, reason}) do
@@ -64,6 +72,61 @@ defmodule NookDesktop.JarvisHost.Scanner do
     else
       false -> {:error, :diff_policy_denied}
       {:error, _} = error -> error
+    end
+  end
+
+  # Exact first-parent membership without materializing a potentially huge
+  # rev-list. Both operations use the immutable observed frontier, not HEAD.
+  def first_parent_distance(path, config, frontier, ancestor) do
+    with true <- revision?(frontier) and revision?(ancestor),
+         :ok <- history_scope(path, config),
+         {:ok, raw} <- run_git(path, config, {:history_distance, frontier, ancestor}),
+         {distance, ""} <- Integer.parse(String.trim(raw)),
+         true <- distance in 0..999_999_999,
+         {:ok, actual} <- ancestor_at(path, config, frontier, distance),
+         true <- actual == ancestor do
+      {:ok, distance}
+    else
+      false -> {:error, :history_not_current_first_parent}
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_history}
+    end
+  end
+
+  def ancestor_at(path, config, frontier, distance) when is_integer(distance) and distance in 0..999_999_999 do
+    with true <- revision?(frontier),
+         :ok <- history_scope(path, config),
+         {:ok, raw} <- run_git(path, config, {:history_ancestor, frontier, Integer.to_string(distance)}),
+         oid = String.trim(raw),
+         true <- revision?(oid) do
+      {:ok, oid}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_history}
+    end
+  end
+
+  def parent_at(path, config, revision) do
+    with true <- revision?(revision),
+         :ok <- history_scope(path, config),
+         {:ok, raw} <- run_git(path, config, {:history_one, revision}),
+         {:ok, [{^revision, parent}]} <- parse_history(raw, nil, revision) do
+      {:ok, parent}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_history}
+    end
+  end
+
+  def split_diff(path, config, relative) do
+    with true <- NookDesktop.JarvisHost.Work.safe_project_path?(relative),
+         :ok <- history_scope(path, config),
+         {:ok, staged} <- run_git(path, config, {:index_diff, relative}),
+         {:ok, unstaged} <- run_git(path, config, {:unstaged_diff, relative}) do
+      {:ok, {staged, unstaged}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :diff_policy_denied}
     end
   end
 
@@ -336,6 +399,11 @@ defmodule NookDesktop.JarvisHost.Scanner do
           :work_status -> {"--jarvis-work-status", []}
           {:work_diff, relative} -> {"--jarvis-work-diff", [relative]}
           {:history, previous} -> {"--jarvis-history", [previous || "-"]}
+          {:history_one, revision} -> {"--jarvis-history-one", [revision]}
+          {:history_distance, frontier, ancestor} -> {"--jarvis-history-distance", [frontier, ancestor]}
+          {:history_ancestor, frontier, distance} -> {"--jarvis-history-ancestor", [frontier, distance]}
+          {:index_diff, relative} -> {"--jarvis-index-diff", [relative]}
+          {:unstaged_diff, relative} -> {"--jarvis-unstaged-diff", [relative]}
           {:commit_paths, revision} -> {"--jarvis-commit-paths", [revision]}
           {:commit_diff, revision, relative} -> {"--jarvis-commit-diff", [revision, relative]}
         end
@@ -348,6 +416,11 @@ defmodule NookDesktop.JarvisHost.Scanner do
           :work_status -> Enum.map(@status, &if(&1 == "--untracked-files=normal", do: "--untracked-files=all", else: &1))
           {:work_diff, relative} -> ~w(diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --unified=3 HEAD --) ++ [relative]
           {:history, nil} -> ~w(rev-list --first-parent --parents --max-count=12 HEAD --)
+          {:history_one, revision} -> ~w(rev-list --first-parent --parents --max-count=1) ++ [revision, "--"]
+          {:history_distance, frontier, ancestor} -> ~w(rev-list --first-parent --count) ++ [ancestor <> ".." <> frontier, "--"]
+          {:history_ancestor, frontier, distance} -> ~w(rev-parse --verify) ++ [frontier <> "~" <> distance <> "^{commit}"]
+          {:index_diff, relative} -> ~w(diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --unified=3 --cached HEAD --) ++ [relative]
+          {:unstaged_diff, relative} -> ~w(diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --unified=3 --) ++ [relative]
           {:history, previous} -> ~w(rev-list --first-parent --parents --reverse) ++ [previous <> "..HEAD", "--"]
           {:commit_paths, revision} -> ~w(diff-tree --root --no-commit-id -r --name-only --no-renames --diff-merges=first-parent -z) ++ [revision, "--"]
           {:commit_diff, revision, relative} -> ~w(show --format= --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --diff-merges=first-parent --unified=3) ++ [revision, "--", relative]
