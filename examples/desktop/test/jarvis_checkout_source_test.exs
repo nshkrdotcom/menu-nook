@@ -277,6 +277,14 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       end
     end
 
+    test "qualification receipt projection distinguishes outcomes" do
+      entry = %{position: %{"verification" => %{"data" => %{"outcome" => "failed"}}}}
+      assert H.Product.longitudinal_message(entry) =~ "Executed qualification failed"
+      refute H.Product.longitudinal_message(entry) =~ "Executed qualification passed"
+      entry = put_in(entry[:position]["verification"]["data"]["outcome"], "passed")
+      assert H.Product.longitudinal_message(entry) =~ "Executed qualification passed"
+    end
+
     test "off-chain deferral is scoped to the exact frontier and expires" do
       a = String.duplicate("a", 40)
       b = String.duplicate("b", 40)

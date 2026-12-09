@@ -328,6 +328,14 @@ defmodule NookDesktop.JarvisHost.Work do
     end
   end
 
+  # A previously admitted historical object is immutable. Finish its pages
+  # even if HEAD has moved; subsequent discovery still checks ancestry.
+  defp history_target(project, _previous, registry, %{"commit" => commit, "parent" => parent}, _recovery_bases) do
+    with {:ok, root, config, facts, _paths} <- H.Scanner.work_changes(project, registry) do
+      {:ok, root, config, facts, [{commit, parent}], 0}
+    end
+  end
+
   defp bounded_history_target(project, previous, registry, recovery_bases, original_error) do
     with {:ok, root, config, facts, chain} <- H.Scanner.history(project, nil, registry),
          {head, _} <- List.last(chain),
@@ -344,14 +352,6 @@ defmodule NookDesktop.JarvisHost.Work do
       end
     else
       _ -> reconcile_history(project, previous, registry, recovery_bases, original_error)
-    end
-  end
-
-  # A previously admitted historical object is immutable. Finish its pages
-  # even if HEAD has moved; subsequent discovery still checks ancestry.
-  defp history_target(project, _previous, registry, %{"commit" => commit, "parent" => parent}, _recovery_bases) do
-    with {:ok, root, config, facts, _paths} <- H.Scanner.work_changes(project, registry) do
-      {:ok, root, config, facts, [{commit, parent}], 0}
     end
   end
 

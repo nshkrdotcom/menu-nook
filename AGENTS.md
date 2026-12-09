@@ -429,3 +429,10 @@ Distinguish registration from successful sign-in. Read `store_history` format
 results separately from current-frontier acceptance. Preserve all previous
 strict release, native signature, real model and privacy tests. Debug from
 actual Windows output; source-only review is not execution qualification.
+
+## Consolidated integration repair
+
+Keep history_target/5 clauses together for warning-free compilation.
+Qualification receipts describe the actual recorded outcome for the exact
+revision; receipt presence alone is not proof of a passed check. Preserve
+all existing acquisition, migration and model qualification gates.

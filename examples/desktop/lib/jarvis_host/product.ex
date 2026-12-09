@@ -149,7 +149,11 @@ defmodule NookDesktop.JarvisHost.Product do
       inv["next"] == true -> "Jarvis has an evidence-bound follow-up read queued."
       true -> "No additional clipped-resource read currently selected."
     end
-    verification = if position["verification"], do: " Executed qualification passed for this exact commit.", else: " No executed qualification receipt for this exact revision."
+    verification = case position["verification"] do
+      %{"data" => %{"outcome" => "passed"}} -> " Executed qualification passed for this exact commit."
+      %{"data" => %{"outcome" => "failed"}} -> " Executed qualification failed for this exact commit."
+      _ -> " No executed qualification receipt for this exact revision."
+    end
     "#{history} Cold memory: #{archive["work"] || 0} work and #{archive["interpretation"] || 0} interpretation records. " <>
       "Follow-up reads: #{inv["complete"] || 0} complete, #{inv["pending"] || 0} in progress, #{inv["failed"] || 0} failed. #{attention}#{verification}"
   end
