@@ -240,7 +240,6 @@ Use **Revoke changed-file access** or native pause to stop new acquisition;
 existing retained knowledge remains until explicitly forgotten. No raw input,
 window titles, unrestricted filesystem indexing, or cloud inference is added.
 
-
 ### Independent Jarvis checkout learning (product qualification)
 
 The private provider now has a checkout coordinator that runs independently
@@ -252,6 +251,8 @@ model preferences are preserved. The ordinary `/jarvis` page presents recent
 accepted checkout interpretations; settings and diagnostics are separate.
 Global pause is persistent; the native desktop observation control continues
 to control that separate observation source.
+
+### Jarvis automatic checkout understanding
 
 After committing both source trees, `scripts/qualify-jarvis-product.ps1`
 qualifies the real native/local-model/SQLite path using a disposable private
@@ -270,4 +271,3 @@ coverage and unavailable history are reported; not all history is retained.
 ## License
 
 [MIT](LICENSE) © 2026 nshkrdotcom
-### Jarvis automatic checkout understanding
