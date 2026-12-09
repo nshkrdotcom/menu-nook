@@ -21,6 +21,8 @@ defmodule NookDesktop.JarvisHost.Registry do
   @impl true
   def init(config) do
     Process.flag(:sensitive, true)
+    # Supervisor shutdown must run terminate/2 before the profile is reused.
+    Process.flag(:trap_exit, true)
     with {:ok, db} <- SQL.open(Path.join(config.dir, "projects.sqlite3")),
          :ok <- SQL.execute(db, "PRAGMA busy_timeout=100; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, forgetting INTEGER NOT NULL DEFAULT 0 CHECK(forgetting IN (0,1))); CREATE TABLE IF NOT EXISTS desktop_preferences(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS work_permissions(project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, allowed INTEGER NOT NULL CHECK(allowed IN (0,1)));"),
          {:ok, stmt} <- SQL.prepare(db, "SELECT id,path,forgetting FROM projects LIMIT 257") do

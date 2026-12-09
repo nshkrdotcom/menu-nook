@@ -115,6 +115,10 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       assert H.Registry.work_permission("work") == :denied
       assert :ok = H.Registry.remove("work")
       assert H.Registry.work_permission("work") == :denied
+      # Supervisor shutdown must release SQLite before the directory is reused.
+      stop_supervised!(H.Registry)
+      assert {:ok, _} = File.rm_rf(dir)
+      refute File.exists?(dir)
     end
 
     @tag :real_checkout
@@ -170,6 +174,9 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       assert Enum.all?(samples, &is_nil(&1["application"]))
       assert :ok = H.Registry.work_permission(project, false)
       assert {:error, :work_permission_denied} = H.Work.acquire_project(grant, H.Registry, nil)
+      stop_supervised!(H.Registry)
+      assert {:ok, _} = File.rm_rf(dir)
+      refute File.exists?(dir)
     end
   end
 end
