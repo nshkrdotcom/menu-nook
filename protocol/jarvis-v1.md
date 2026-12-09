@@ -153,3 +153,17 @@ Partial excerpts preserve a separate original digest. A null application
 means identity was not measured, and metadata is not file content. A fresh
 authorized native poll is required before admitting acquired evidence.
 Revocation disconnects the old generation and cancels pending work.
+
+
+### V1-D003 native Git completion and failure reporting
+
+For Git helper commands, success requires both complete stdout EOF and a
+successful child exit within the existing deadline and output budget. A pipe
+can close before the process signals; child exit alone is not EOF. The helper
+returns no output on failure. Fixed non-content exit classes 10–20 distinguish
+invalid root/target, command limit, pipe setup, child startup/job admission,
+timeout, pipe read, output limit, child failure and output write. The bridge
+reports the failed discovery stage and class without including Git stderr,
+paths or source text. Partial resource results explicitly identify failed
+reads; a valid status observation remains usable. Permission and scope
+checks still apply before acquisition and result admission.

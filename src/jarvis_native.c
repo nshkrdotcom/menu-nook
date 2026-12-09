@@ -787,6 +787,13 @@ static int exchange(void)
    literal pathspec, with external diff and text conversion disabled. Keep a
    verified ordinary target handle open while Git reads the worktree. */
 typedef enum { SCAN_STATUS, SCAN_CONFIG, SCAN_WORK_STATUS, SCAN_WORK_DIFF } ScanKind;
+/* Fixed, non-content failure classes. Do not return Git stderr, which can
+   contain private checkout names or configuration values. */
+enum {
+    SCAN_INVALID_ROOT = 10, SCAN_INVALID_TARGET, SCAN_COMMAND_LIMIT,
+    SCAN_PIPE_SETUP, SCAN_CHILD_START, SCAN_CHILD_JOB, SCAN_TIMEOUT,
+    SCAN_PIPE_READ, SCAN_OUTPUT_LIMIT, SCAN_CHILD_FAILED, SCAN_OUTPUT_WRITE
+};
 static HANDLE open_work_file(const WCHAR *root, const WCHAR *relative, BOOL project,
     BY_HANDLE_FILE_INFORMATION *info);
 
@@ -795,26 +802,26 @@ static int scan(const WCHAR *git, const WCHAR *root, ScanKind kind, const WCHAR 
     WCHAR exe[MAX_PATH], path[MAX_PATH], command[2048], tail[512];
     HANDLE target = INVALID_HANDLE_VALUE;
     if (!ordinary_path(git, FALSE, exe) || !checkout(root, path) ||
-        _wcsicmp(wcsrchr(exe, L'\\') ? wcsrchr(exe, L'\\') + 1 : exe, L"git.exe")) return 1;
+        _wcsicmp(wcsrchr(exe, L'\\') ? wcsrchr(exe, L'\\') + 1 : exe, L"git.exe")) return SCAN_INVALID_ROOT;
     if (kind == SCAN_WORK_DIFF) {
         BY_HANDLE_FILE_INFORMATION info;
         target = open_work_file(path, relative, TRUE, &info);
-        if (target == INVALID_HANDLE_VALUE) return 1;
+        if (target == INVALID_HANDLE_VALUE) return SCAN_INVALID_TARGET;
         if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
                 L"diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --unified=3 HEAD -- \"%s\"", relative))) {
             CloseHandle(target);
-            return 1;
+            return SCAN_COMMAND_LIMIT;
         }
     } else {
         const WCHAR *args = kind == SCAN_CONFIG ? L"config --local --null --list --no-includes" :
             kind == SCAN_WORK_STATUS ? L"status --porcelain=v2 -z --branch --untracked-files=all --ignore-submodules=all --no-renames --no-ahead-behind" :
             L"status --porcelain=v2 -z --branch --untracked-files=normal --ignore-submodules=all --no-renames --no-ahead-behind";
-        if (FAILED(StringCchCopyW(tail, ARRAYSIZE(tail), args))) return 1;
+        if (FAILED(StringCchCopyW(tail, ARRAYSIZE(tail), args))) return SCAN_COMMAND_LIMIT;
     }
     if (FAILED(StringCchPrintfW(command, ARRAYSIZE(command),
             L"\"%s\" --no-optional-locks --literal-pathspecs --no-pager -c core.fsmonitor=false -c core.untrackedCache=false -c status.submoduleSummary=false -C \"%s\" --git-dir=\"%s\\.git\" --work-tree=\"%s\" %s", exe, path, path, path, tail))) {
         if (target != INVALID_HANDLE_VALUE) CloseHandle(target);
-        return 1;
+        return SCAN_COMMAND_LIMIT;
     }
     HANDLE job = CreateJobObjectW(NULL, NULL), read = NULL, write = NULL, nul = INVALID_HANDLE_VALUE;
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
@@ -825,7 +832,7 @@ static int scan(const WCHAR *git, const WCHAR *root, ScanKind kind, const WCHAR 
     startup.cb = sizeof(startup);
     char *output = malloc(MAX_SCAN);
     DWORD total = 0, written = 0, exit_code = 1;
-    int result = 1;
+    int result = SCAN_PIPE_SETUP;
     if (!output || !job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)) ||
         !CreatePipe(&read, &write, &sa, 0) || !SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0)) goto done;
     nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
@@ -834,29 +841,54 @@ static int scan(const WCHAR *git, const WCHAR *root, ScanKind kind, const WCHAR 
     startup.hStdInput = nul;
     startup.hStdOutput = write;
     startup.hStdError = nul;
+    result = SCAN_CHILD_START;
     if (!CreateProcessW(exe, command, NULL, NULL, TRUE, CREATE_SUSPENDED | CREATE_NO_WINDOW,
             NULL, path, &startup, &child)) goto done;
     CloseHandle(write); write = NULL;
+    result = SCAN_CHILD_JOB;
     if (!AssignProcessToJobObject(job, child.hProcess) || ResumeThread(child.hThread) == (DWORD)-1) {
         TerminateProcess(child.hProcess, 1);
         goto done;
     }
     ULONGLONG deadline = GetTickCount64() + (kind == SCAN_CONFIG ? 2000u : kind == SCAN_WORK_DIFF ? 3000u : 10000u);
+    /* EOF and process termination are independent events. In particular a
+       Windows Git launcher can close stdout before its process is signaled,
+       or its child can still own stdout after the launcher exits. Do not
+       reject a clean early EOF or accept a partial result on exit alone. */
+    BOOL eof = FALSE;
+    result = SCAN_TIMEOUT;
     while (GetTickCount64() < deadline) {
-        DWORD available = 0, n = 0;
-        BOOL finished = WaitForSingleObject(child.hProcess, 0) == WAIT_OBJECT_0;
-        if (!PeekNamedPipe(read, NULL, 0, NULL, &available, NULL)) {
-            if (GetLastError() != ERROR_BROKEN_PIPE || !finished) break;
-            available = 0;
+        if (!eof) {
+            DWORD available = 0, n = 0;
+            if (!PeekNamedPipe(read, NULL, 0, NULL, &available, NULL)) {
+                if (GetLastError() != ERROR_BROKEN_PIPE) {
+                    result = SCAN_PIPE_READ;
+                    break;
+                }
+                eof = TRUE;
+            } else if (available > MAX_SCAN - total) {
+                result = SCAN_OUTPUT_LIMIT;
+                break;
+            } else if (available) {
+                if (!ReadFile(read, output + total, available, &n, NULL) || n != available) {
+                    result = SCAN_PIPE_READ;
+                    break;
+                }
+                total += n;
+                continue;
+            }
         }
-        if (available > MAX_SCAN - total) break;
-        if (available) {
-            if (!ReadFile(read, output + total, available, &n, NULL) || n != available) break;
-            total += n;
-        } else if (finished) {
-            if (GetExitCodeProcess(child.hProcess, &exit_code) && exit_code == 0) result = 0;
+        DWORD state = WaitForSingleObject(child.hProcess, 0);
+        if (state == WAIT_FAILED) {
+            result = SCAN_CHILD_FAILED;
             break;
-        } else Sleep(10);
+        }
+        if (eof && state == WAIT_OBJECT_0) {
+            result = GetExitCodeProcess(child.hProcess, &exit_code) && exit_code == 0
+                ? 0 : SCAN_CHILD_FAILED;
+            break;
+        }
+        Sleep(10);
     }
 done:
     if (job) CloseHandle(job); /* kills all remaining descendants before output */
@@ -865,7 +897,7 @@ done:
     if (read) CloseHandle(read);
     if (write) CloseHandle(write);
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
-    if (result == 0 && (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), output, total, &written, NULL) || written != total)) result = 1;
+    if (result == 0 && (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), output, total, &written, NULL) || written != total)) result = SCAN_OUTPUT_WRITE;
     if (target != INVALID_HANDLE_VALUE) CloseHandle(target);
     if (output) SecureZeroMemory(output, MAX_SCAN);
     free(output);

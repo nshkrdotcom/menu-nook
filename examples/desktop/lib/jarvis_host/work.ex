@@ -152,34 +152,51 @@ defmodule NookDesktop.JarvisHost.Work do
     Process.flag(:sensitive, true)
     with true <- project_grant?(grant),
          project = grant["project_id"],
-         :allowed <- GenServer.call(registry, {:work_permission, project}, 2_000),
-         {:ok, root, %{helper: helper} = config, facts, paths} <- H.Scanner.work_changes(project, registry),
-         true <- is_binary(helper),
+         :ok <- permitted(registry, project),
+         {:ok, root, config, facts, paths} <- H.Scanner.work_changes(project, registry),
+         true <- is_binary(Map.get(config, :helper)),
          {selected, next_cursor} = select_paths(paths, cursor),
-         samples = Enum.flat_map(selected, fn {relative, kind} ->
-           with :allowed <- GenServer.call(registry, {:work_permission, project}, 2_000),
-                {:ok, sample} <- project_read(project, root, config, relative, kind, facts) do
-             [sample]
-           else
-             _ -> []
+         results = Enum.map(selected, fn {relative, kind} ->
+           with :ok <- permitted(registry, project) do
+             project_read(project, root, config, relative, kind, facts)
            end
          end),
-         :allowed <- GenServer.call(registry, {:work_permission, project}, 2_000),
-         {:ok, ^root, ^config} <- GenServer.call(registry, {:lookup, project}, 2_000) do
+         :ok <- permitted(registry, project),
+         :ok <- unchanged_scope(registry, project, root, config) do
+      samples = for {:ok, sample} <- results, do: sample
+      errors = for {:error, reason} <- results, do: reason
       status = cond do
-        samples != [] -> :sample_admitted
+        samples != [] and errors == [] -> :sample_admitted
+        samples != [] -> {:partial_samples, length(samples), Enum.frequencies(errors)}
         paths == [] -> :no_changed_files
+        errors != [] and Enum.all?(errors, &(&1 == :resource_withheld)) -> :resource_withheld
+        errors != [] -> {:resource_unavailable, Enum.frequencies(errors)}
         true -> :resource_withheld
       end
       active = for {path, _} <- paths, safe_project_path?(path), do: resource_id(project, path)
       {:ok, samples, next_cursor, status, facts, active}
     else
-      _ -> {:error, :resource_or_scan_unavailable}
+      false -> {:error, :invalid_grant_or_helper}
+      {:error, _} = error -> error
     end
   rescue
-    _ -> {:error, :resource_or_scan_unavailable}
+    error -> {:error, {:work_acquisition_exception, error.__struct__}}
   catch
-    :exit, _ -> {:error, :resource_or_scan_unavailable}
+    :exit, _ -> {:error, :work_registry_unavailable}
+  end
+
+  defp permitted(registry, project) do
+    case GenServer.call(registry, {:work_permission, project}, 2_000) do
+      :allowed -> :ok
+      _ -> {:error, :work_permission_denied}
+    end
+  end
+
+  defp unchanged_scope(registry, project, root, config) do
+    case GenServer.call(registry, {:lookup, project}, 2_000) do
+      {:ok, ^root, ^config} -> :ok
+      _ -> {:error, :work_scope_changed}
+    end
   end
 
   defp project_read(project, root, config, relative, :tracked, facts) do
@@ -188,7 +205,14 @@ defmodule NookDesktop.JarvisHost.Work do
         if String.valid?(raw) and String.contains?(raw, "\n@@"),
           do: project_sample(project, relative, "git_diff", raw, facts),
           else: project_sample(project, relative, "git_status", "Git reports a changed resource; no textual diff was available.", facts)
-      _ -> project_read(project, root, config, relative, :untracked, facts)
+      {:ok, ""} -> project_read(project, root, config, relative, :untracked, facts)
+      {:error, reason} ->
+        # An unborn HEAD or unavailable diff can still have a valid excerpt.
+        # Preserve both failure classes if neither acquisition succeeds.
+        case project_read(project, root, config, relative, :untracked, facts) do
+          {:ok, _} = sample -> sample
+          {:error, read_reason} -> {:error, {:diff_and_read_failed, reason, read_reason}}
+        end
     end
   end
   defp project_read(project, _root, _config, relative, :deleted, facts) do

@@ -32,30 +32,34 @@ defmodule NookDesktop.JarvisHost.Scanner do
 
   # Discovery is from fixed Git status, not model-generated locators.
   def work_changes(project, registry) do
-    with {:ok, path, config} <- GenServer.call(registry, {:lookup, project}, 2_000),
-         {:ok, path} <- validate_root(path, config),
-         {:ok, raw} <- status(path, config),
-         {:ok, facts} <- parse(raw),
+    with {:ok, path, config} <- work_step(:lookup, GenServer.call(registry, {:lookup, project}, 2_000)),
+         {:ok, path} <- work_step(:checkout, validate_root(path, config)),
+         {:ok, raw} <- status(path, config, :status),
+         {:ok, facts} <- work_step(:status_parse, parse(raw)),
          {:ok, discovery} <- status(path, config, :work_status),
-         {:ok, _discovery_facts, paths} <- work_paths(discovery) do
+         {:ok, _discovery_facts, paths} <- work_step(:work_status_parse, work_paths(discovery)) do
       {:ok, path, config, facts, paths}
     else
-      _ -> {:error, :scan_unavailable}
+      {:error, _} = error -> error
     end
   rescue
-    _ -> {:error, :scan_unavailable}
+    error -> {:error, {:work_discovery, :exception, error.__struct__}}
   catch
-    :exit, _ -> {:error, :scan_unavailable}
+    :exit, _ -> {:error, {:work_discovery, :registry_unavailable}}
   end
+
+  defp work_step(stage, {:error, reason}), do: {:error, {:work_discovery, stage, reason}}
+  defp work_step(_, result), do: result
 
   def work_diff(path, config, relative) do
     with true <- NookDesktop.JarvisHost.Work.safe_project_path?(relative),
-         {:ok, raw} <- run_git(path, config, :config),
+         {:ok, raw} <- work_step(:diff_config, run_git(path, config, :config)),
          true <- safe_config?(raw),
-         {:ok, diff} <- run_git(path, config, {:work_diff, relative}) do
+         {:ok, diff} <- work_step(:diff, run_git(path, config, {:work_diff, relative})) do
       {:ok, diff}
     else
-      _ -> {:error, :diff_unavailable}
+      false -> {:error, :diff_policy_denied}
+      {:error, _} = error -> error
     end
   end
 
@@ -125,12 +129,13 @@ defmodule NookDesktop.JarvisHost.Scanner do
   defp status(path, config, kind \\ :status) do
     # Git status can invoke configured clean filters. Refuse filter definitions
     # and config includes instead of trusting repository-provided executables.
-    with {:ok, raw} <- run_git(path, config, :config),
+    with {:ok, raw} <- work_step(:config, run_git(path, config, :config)),
          true <- safe_config?(raw),
-         {:ok, result} <- run_git(path, config, kind) do
+         {:ok, result} <- work_step(kind, run_git(path, config, kind)) do
       {:ok, result}
     else
-      _ -> {:error, :unsafe_or_unavailable_checkout}
+      false -> {:error, {:work_discovery, :config, :unsafe_config}}
+      {:error, _} = error -> error
     end
   end
 
@@ -152,7 +157,9 @@ defmodule NookDesktop.JarvisHost.Scanner do
           :work_status -> {"--jarvis-work-status", []}
           {:work_diff, relative} -> {"--jarvis-work-diff", [relative]}
         end
-        Runner.run(helper, [flag, git || "", path] ++ extra, env: env(), timeout: if(kind == :config, do: 3_000, else: 12_000))
+        Runner.run(helper, [flag, git || "", path] ++ extra,
+          env: env(), timeout: if(kind == :config, do: 3_000, else: 12_000), report_exit: true)
+        |> native_scan_result()
       _ ->
         tail = case kind do
           :config -> ~w(config --local --null --list --no-includes)
@@ -164,6 +171,16 @@ defmodule NookDesktop.JarvisHost.Scanner do
           env: env(), timeout: if(kind == :config, do: 2_000, else: 10_000))
     end
   end
+
+  @native_failures %{
+    10 => :invalid_native_root, 11 => :invalid_native_target,
+    12 => :command_limit, 13 => :pipe_setup, 14 => :child_start,
+    15 => :child_job, 16 => :child_timeout, 17 => :pipe_read,
+    18 => :output_limit, 19 => :child_failed, 20 => :output_write
+  }
+  defp native_scan_result({:error, {:exit_status, code}}),
+    do: {:error, Map.get(@native_failures, code, :native_helper_failed)}
+  defp native_scan_result(result), do: result
 
   defp valid_facts?(facts), do: Enum.all?(~w(staged modified untracked conflicted), &(facts[&1] in 0..1_000_000))
 

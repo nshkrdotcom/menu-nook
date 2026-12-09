@@ -98,10 +98,16 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       config = %{dir: dir, git: nil, model: nil, helper: nil}
       start_supervised!({H.Registry, config})
       assert H.Registry.work_permission("work") == :unset
+      grant = H.Work.project_grant("work")
+      assert {:error, :work_permission_denied} = H.Work.acquire_project(grant, H.Registry, nil)
       assert H.Registry.work_permission("unknown") == :denied
       assert {:error, :unknown_project} = H.Registry.work_permission("unknown", true)
       assert :ok = H.Registry.work_permission("work", true)
       assert H.Registry.work_permission("work") == :allowed
+      # Permission alone is not a valid checkout. The diagnostic is specific,
+      # and does not contain the registry's private path.
+      assert {:error, {:work_discovery, :checkout, :invalid_checkout}} =
+        H.Work.acquire_project(grant, H.Registry, nil)
       stop_supervised!(H.Registry)
       start_supervised!({H.Registry, config})
       assert H.Registry.work_permission("work") == :allowed
@@ -138,8 +144,22 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       start_supervised!({H.Registry, config})
       assert {:ok, project, :new} = H.Registry.enroll(repo)
       grant = H.Work.project_grant(project)
-      assert {:error, _} = H.Work.acquire_project(grant, H.Registry, nil)
+      assert {:error, :work_permission_denied} = H.Work.acquire_project(grant, H.Registry, nil)
       assert :ok = H.Registry.work_permission(project, true)
+      assert H.Registry.work_permission(project) == :allowed
+
+      # Exercise the actual native status, detailed discovery and diff
+      # boundaries before the integrated worker. A failure identifies the
+      # exact acquisition stage, without exposing private Git output.
+      assert {:ok, root, ^config, facts, paths} = H.Scanner.work_changes(project, H.Registry)
+      assert facts["modified"] == 1
+      assert {"large.rs", :tracked} in paths
+      assert {"new file.md", :untracked} in paths
+      assert {:ok, diff} = H.Scanner.work_diff(root, config, "large.rs")
+      assert diff =~ "+fn value() -> i32 { 2 }"
+      assert {:error, {:exit_status, 10}} = H.Process.run(helper,
+        ["--jarvis-work-status", Path.join(dir, "missing-git.exe"), root], report_exit: true)
+
       assert {:ok, samples, _, :sample_admitted, _, _} = H.Work.acquire_project(grant, H.Registry, nil)
       tracked = Enum.find(samples, &(&1["label"] == "large.rs"))
       new = Enum.find(samples, &(&1["label"] == "new file.md"))
@@ -149,7 +169,7 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       assert new["complete"] == false
       assert Enum.all?(samples, &is_nil(&1["application"]))
       assert :ok = H.Registry.work_permission(project, false)
-      assert {:error, _} = H.Work.acquire_project(grant, H.Registry, nil)
+      assert {:error, :work_permission_denied} = H.Work.acquire_project(grant, H.Registry, nil)
     end
   end
 end
