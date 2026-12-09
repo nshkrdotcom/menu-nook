@@ -277,7 +277,7 @@ defmodule NookDesktop.JarvisHost.Console do
        "</h2><p>", e(H.Product.message(entry)), "</p><p>", e(H.Product.position_message(entry)),
        "</p><p>Trace project: ", e(entry.id), "</p>",
        if(entry.reconciliation, do: ["<p>History realignments: ", e(entry.reconciliation["count"]),
-         "; prior evidence retained. Earlier gaps are not automatically backfilled.</p>"], else: []), records, "</article>"]
+         "; prior evidence retained. Retained gap repair is reported separately.</p>"], else: []), records, "</article>"]
     end)
     description = cond do
       status.paused -> "Jarvis is paused. No automatic checkout learning."

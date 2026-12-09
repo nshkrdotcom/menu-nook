@@ -101,6 +101,96 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       assert {:ok, _} = File.rm_rf(dir)
     end
 
+    test "retained gap scheduling rotates past an unavailable revision" do
+      a = %{"commit" => String.duplicate("a", 40)}
+      b = %{"commit" => String.duplicate("b", 40)}
+      c = %{"commit" => String.duplicate("c", 40)}
+      assert H.Checkout.next_backfill([a, b, c], nil) == a
+      assert H.Checkout.next_backfill([a, b, c], a["commit"]) == b
+      assert H.Checkout.next_backfill([a, c], b["commit"]) == c
+      assert H.Checkout.next_backfill([a, b], c["commit"]) == a
+      assert H.Checkout.next_backfill([], a["commit"]) == nil
+    end
+
+    @tag :real_checkout
+    @tag timeout: 180_000
+    test "retained legacy commit is backfilled across restart without rewinding HEAD" do
+      assert match?({:win32, _}, :os.type())
+      git = System.fetch_env!("NOOK_JARVIS_TEST_GIT")
+      helper = System.fetch_env!("NOOK_JARVIS_TEST_NATIVE")
+      dir = Path.join(System.tmp_dir!(), "nook-history-repair-" <> H.id())
+      repo = Path.join(dir, "repo")
+      profile = Path.join(dir, "profile")
+      hooks = Path.join(dir, "hooks")
+      Enum.each([repo, profile, hooks], &File.mkdir_p!/1)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      run = fn args ->
+        {output, 0} = System.cmd(git, ["-C", repo, "-c", "core.hooksPath=" <> hooks,
+          "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false" | args], stderr_to_stdout: true,
+          env: [{"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_CONFIG_GLOBAL", "NUL"}])
+        String.trim(output)
+      end
+      run.(["init", "-b", "main"])
+      for i <- 1..5 do
+        File.write!(Path.join(repo, "path_#{i}.ex"), "defmodule Part#{i} do\n  def value, do: #{i}\nend\n")
+      end
+      File.write!(Path.join(repo, "private.txt"), "fixture-repair-withheld-marker\n")
+      run.(["add", "."])
+      run.(["-c", "user.name=Jarvis Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Legacy sampled paths"])
+      old = run.(["rev-parse", "HEAD"])
+      config = %{dir: profile, path: Path.join(profile, "jarvis.sqlite3"), git: git, model: nil, helper: helper}
+      start_supervised!({H.Registry, config})
+      assert {:ok, project, :new} = H.Registry.enroll(repo)
+      assert :ok = H.Registry.checkout_grant(project, true)
+      # Seed an actual native-acquired page using the old coverage contract.
+      # Only this disposable migration fixture uses direct source admission.
+      assert {:ok, page, 0} = H.Work.acquire_history(project, nil, H.Registry)
+      assert page["commit"] == old and page["coverage"]["included"] == 4
+      legacy = put_in(page, ["coverage"], %{"paths" => 6, "included" => 4, "withheld" => 2, "partial" => true})
+      {:ok, seeded} = Jarvis.start_link(profile: "desktop", sources: ["checkout"],
+        checkout_source: "checkout", projects: [project], store: {Jarvis.Store.SQLite, config.path})
+      try do
+        assert :ok = Jarvis.configure_checkout(seeded, [project])
+        {:ok, gen} = Jarvis.connect_source(seeded, "checkout")
+        assert :ok = Jarvis.ingest(seeded, %Jarvis.Observation{source_id: "checkout", generation: gen,
+          sequence: 1, kind: :checkout_commit, data: %{project_id: project, sample: legacy, previous: nil}})
+      after
+        GenServer.stop(seeded)
+      end
+      stop_supervised!(H.Registry)
+      File.write!(Path.join(repo, "later.ex"), "defmodule Later do\n  def value, do: 42\nend\n")
+      run.(["add", "later.ex"])
+      run.(["-c", "user.name=Jarvis Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "New live revision"])
+      head = run.(["rev-parse", "HEAD"])
+      start_supervised!({H.Supervisor, config})
+      first = wait_position(project, fn row ->
+        row["frontier"] == head and get_in(row, ["backfill", "candidate", "next"]) == 4
+      end, 100_000)
+      assert first["backfill"]["candidate"]["commit"] == old
+      assert first["coverage"]["path_coverage_complete"]
+      stop_supervised!(H.Supervisor)
+      start_supervised!({H.Supervisor, config})
+      assert %{"frontier" => ^head, "backfill" => %{"status" => "no_retained_gaps", "incomplete_commits" => 0}} =
+        wait_position(project, fn row -> row["backfill"]["status"] == "no_retained_gaps" end, 100_000)
+      assert {:ok, view} = Jarvis.world_model(NookDesktop.Jarvis, project)
+      by_id = Map.new(view["evidence"], &{&1["id"], &1})
+      rows = Enum.map(view["work_samples"], &Map.fetch!(by_id, &1))
+      prior = Enum.filter(rows, &(&1["data"]["commit"] == old))
+      pages = Enum.filter(prior, &is_integer(get_in(&1, ["data", "coverage", "offset"])))
+      assert length(prior) == 3
+      assert Enum.sort(Enum.map(pages, &get_in(&1, ["data", "coverage", "offset"]))) == [0, 4]
+      assert Enum.sum(Enum.map(pages, &get_in(&1, ["data", "coverage", "included"]))) == 5
+      assert Enum.sum(Enum.map(pages, &get_in(&1, ["data", "coverage", "withheld"]))) == 1
+      assert Enum.any?(pages, &String.contains?(&1["data"]["text"], "path_5.ex"))
+      refute Enum.any?(rows, &String.contains?(&1["data"]["text"], "fixture-repair-withheld-marker"))
+      events = H.Trace.snapshot(1024)["events"]
+      assert Enum.any?(events, &(&1["event"] == "checkout_admission" and &1["kind"] == "checkout_backfill" and
+        &1["component"] == "runtime" and &1["commit"] == old and &1["offset"] == 4 and &1["status"] == "ok"))
+      refute JSON.encode!(H.Trace.snapshot()) =~ "fixture-repair-withheld-marker"
+      stop_supervised!(H.Supervisor)
+      assert {:ok, _} = File.rm_rf(dir)
+    end
+
     defp wait_position(project, predicate, timeout) do
       deadline = System.monotonic_time(:millisecond) + timeout
       poll_position(project, predicate, deadline)

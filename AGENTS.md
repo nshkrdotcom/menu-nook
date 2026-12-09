@@ -207,3 +207,49 @@ contract. The real fixture separately checks the previous and latest actual
 values in their respective accounts, in addition to all existing gates.
 Do not insert missing facts/citations, weaken the fixture, or confuse a
 structurally valid comparison with independently verified semantic truth.
+
+## Retained historical gap repair (D021)
+
+`Jarvis.checkout_position/2` projects `backfill` independently of forward
+`frontier`, `progress`, and target `coverage`. `incomplete_commits` counts
+only retained commit identities with missing contiguous path examination;
+`no_retained_gaps` does not prove complete repository history or full text.
+`candidate` is the first gap in immutable identity order, and `candidates`
+contains only eligible retained positions. Each includes commit, parent,
+path total and next missing offset. Legacy incomplete sampling starts at
+zero; modern coverage counts contiguous unique offsets, never adds legacy
+counts. The next position is reconstructed from durable original evidence.
+
+The host first verifies the live first-parent frontier. Only when current
+may it schedule one retained repair page at the ordinary polling cadence.
+Rotate within each project and across projects, including after a blocked
+candidate; reverify candidate ancestry to the same observed frontier using
+existing read-only native commands and exact grants. `checkout_backfill`
+admission is owner/generation/sequence/authority fenced, matches an exact
+retained candidate and expected live frontier, and rejects nonadvancing
+coverage. It never moves the live frontier, deletes old samples or creates
+a candidate for an unretained/forgotten commit. The existing local inference
+scheduler can interpret the new original evidence; do not call this full
+historical synthesis or proof of semantic acceptance.
+
+Trace by project + generation + checkout trace, candidate commit + offset:
+`history_page` with stage `backfill` records selection, acquisition/outcome;
+`checkout_admission` with kind `checkout_backfill` identifies the atomic
+ledger revision; `checkout_finished` with stage `backfill` identifies the
+attempted commit and settlement. Distinguish `checkout_backfill_changed`,
+`checkout_backfill_no_progress`, `checkout_frontier_changed`,
+`checkout_history_full`, `checkout_history_byte_budget`, and scanner stage
+failures. A missing/orphaned object or policy denial is not a reason to reset
+HEAD. Compare latest forward and repair statuses separately. Repair results
+cannot qualify a stale or blocked live frontier. Never log patches or paths.
+
+The current single-snapshot ledger has interim headroom of 256 work rows
+(previously 64) and the existing 16 MB SQLite payload guard. Optional repair
+is append-only, rejects a full row window and preflights the serialized
+snapshot against 15 MB, reserving 1 MB for live writes/interpretations. These
+are development storage bounds, not the desired lifetime memory contract.
+Ordinary forward retention still has its existing bounded eviction policy;
+older commits not retained, full patch coverage, durable scalable memory,
+and fair long-term semantic retention remain implementation requirements.
+Do not silently discard user data, increase authority, replay forgotten
+history, or declare the product complete on `no_retained_gaps`.

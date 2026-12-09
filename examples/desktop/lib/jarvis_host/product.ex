@@ -11,7 +11,7 @@ defmodule NookDesktop.JarvisHost.Product do
     pipe_read output_limit child_failed output_write native_helper_failed timeout process_failed unavailable
     invalid_status invalid_git_status invalid_scan invalid_checkout checkout_unavailable checkout_history_full unsafe_config
     checkout_frontier_changed checkout_page_changed checkout_source_not_authorized storage_unavailable
-    checkout_page_in_progress checkout_recovery_base_unretained store_write_failed)a
+    checkout_page_in_progress checkout_recovery_base_unretained checkout_backfill_changed checkout_backfill_no_progress checkout_history_byte_budget store_write_failed)a
 
   def records(view, target \\ nil) do
     view
@@ -94,8 +94,27 @@ defmodule NookDesktop.JarvisHost.Product do
     "History: #{progress.history}; frontier #{frontier}; target #{target}. " <>
       "#{examined}; #{coverage["accepted_pages"] || 0}/#{coverage["semantic_pages"] || 0} retained semantic pages accepted. " <>
       "Working scan: #{progress.working}. Last settled scan: #{scan_time(status_time(entry))}. " <>
-      "Earlier history and complete text coverage are not established."
+      backfill_message(entry, position["backfill"]) <>
+      " Earlier history outside retained revisions and complete text coverage are not established."
   end
+
+  defp backfill_message(entry, %{"status" => status, "incomplete_commits" => count,
+        "work_samples" => used, "capacity" => capacity} = repair) do
+    candidate = case repair["candidate"] do
+      %{"commit" => commit, "paths" => paths, "next" => offset} ->
+        "; first retained gap #{short_revision(commit)} at #{offset}/#{paths} paths"
+      _ -> ""
+    end
+    failure = case Map.get(entry, :status) do
+      %{backfill: {:history_unavailable, reason}, backfill_commit: commit} ->
+        "; last repair #{short_revision(commit)} blocked (" <> history_category(reason) <> ")"
+      %{backfill: {:admission_failed, reason}, backfill_commit: commit} ->
+        "; last repair #{short_revision(commit)} admission blocked (" <> history_category(reason) <> ")"
+      _ -> ""
+    end
+    "Retained history repair: #{status}; #{count} incomplete revisions; #{used}/#{capacity} retained work rows#{candidate}#{failure}."
+  end
+  defp backfill_message(_, _), do: "Retained history repair status unavailable."
 
   defp status_time(%{status: %{finished_at_ms: ms}}), do: ms
   defp status_time(_), do: nil

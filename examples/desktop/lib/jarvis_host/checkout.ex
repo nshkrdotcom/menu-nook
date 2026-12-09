@@ -22,7 +22,7 @@ defmodule NookDesktop.JarvisHost.Checkout do
     Process.flag(:trap_exit, true)
     Process.send_after(self(), :poll, 0)
     {:ok, %{generation: nil, seq: 0, projects: [], route: nil, paused: false,
-      configured: false, worker: nil, cursor: %{}, next: nil, index: 0, results: %{}}}
+      configured: false, worker: nil, cursor: %{}, backfill_cursor: %{}, next: nil, index: 0, results: %{}}}
   end
 
   @impl true
@@ -164,6 +164,7 @@ defmodule NookDesktop.JarvisHost.Checkout do
           owner = self()
           token = make_ref()
           cursor = s.cursor[project]
+          repair = next_backfill(get_in(position, ["backfill", "candidates"]) || [], s.backfill_cursor[project])
           trace = Trace.id()
           fields = %{component: :checkout, project: project, trace: trace, generation: generation,
             frontier: previous, commit: get_in(progress, ["commit"]), offset: get_in(progress, ["next"]),
@@ -179,6 +180,18 @@ defmodule NookDesktop.JarvisHost.Checkout do
             Trace.with_context(fields, fn ->
               try do
                 history = H.Work.acquire_history(project, previous, H.Registry, progress, position["recovery_bases"] || [])
+                history = case {history, repair} do
+                  {{:ok, nil, 0}, %{} = candidate} ->
+                    result = Trace.with_context(%{commit: candidate["commit"], offset: candidate["next"], paths: candidate["paths"]}, fn ->
+                      Trace.emit(:history_page, %{component: :checkout, stage: :backfill,
+                        status: :started, parent: candidate["parent"]})
+                      result = H.Work.acquire_backfill(project, previous, H.Registry, candidate)
+                      Trace.emit(:history_page, Map.merge(Trace.outcome(result), %{component: :checkout, stage: :backfill}))
+                      result
+                    end)
+                    {:backfill, candidate["commit"], result}
+                  _ -> history
+                end
                 work = H.Work.acquire_project(H.Work.project_grant(project), H.Registry, cursor, :checkout)
                 send(owner, {:checkout_result, token, history, work})
               rescue
@@ -205,23 +218,43 @@ defmodule NookDesktop.JarvisHost.Checkout do
   end
   defp maybe_launch(s), do: s
 
+  @doc false
+  def next_backfill(candidates, cursor) do
+    Enum.find(candidates, fn row -> is_nil(cursor) or row["commit"] > cursor end) || List.first(candidates)
+  end
+
   defp settle(s, worker, history, work) do
     project = worker.project
-    {s, history_status} = case history do
-      {:ok, nil, 0} -> {s, :current}
+    s = case history do
+      {:backfill, commit, _} -> %{s | backfill_cursor: Map.put(s.backfill_cursor, project, commit)}
+      _ -> s
+    end
+    {s, history_status, backfill_status} = case history do
+      {:ok, nil, 0} -> {s, :current, :not_scheduled}
+      {:backfill, _commit, {:ok, sample}} ->
+        data = %{project_id: project, sample: sample, previous: worker.previous}
+        case send_batch(s, [{:checkout_backfill, data}]) do
+          {:ok, next} -> {next, :current, {:committed, 0, sample["coverage"]}}
+          {:error, :checkout_frontier_changed} ->
+            {s, {:history_unavailable, :checkout_frontier_changed}, {:admission_failed, :checkout_frontier_changed}}
+          {:error, reason} -> {s, :current, {:admission_failed, reason}}
+        end
+      {:backfill, _commit, {:error, :checkout_frontier_changed}} ->
+        {s, {:history_unavailable, :checkout_frontier_changed}, {:history_unavailable, :checkout_frontier_changed}}
+      {:backfill, _commit, {:error, reason}} -> {s, :current, {:history_unavailable, reason}}
       {:reconcile, base, head} ->
         data = %{project_id: project, previous: worker.previous, base: base, head: head}
         case send_batch(s, [{:checkout_reconcile, data}]) do
-          {:ok, next} -> {next, {:reconciled, base, head}}
-          {:error, reason} -> {s, {:admission_failed, reason}}
+          {:ok, next} -> {next, {:reconciled, base, head}, :not_scheduled}
+          {:error, reason} -> {s, {:admission_failed, reason}, :not_scheduled}
         end
       {:ok, sample, remaining} ->
         data = %{project_id: project, sample: sample, previous: worker.previous}
         case send_batch(s, [{:checkout_commit, data}]) do
-          {:ok, next} -> {next, {:committed, remaining, sample["coverage"]}}
-          {:error, reason} -> {s, {:admission_failed, reason}}
+          {:ok, next} -> {next, {:committed, remaining, sample["coverage"]}, :not_scheduled}
+          {:error, reason} -> {s, {:admission_failed, reason}, :not_scheduled}
         end
-      {:error, reason} -> {s, {:history_unavailable, reason}}
+      {:error, reason} -> {s, {:history_unavailable, reason}, :not_scheduled}
     end
     {s, work_status} = case work do
       {:ok, samples, cursor, status, facts, _active} ->
@@ -236,9 +269,18 @@ defmodule NookDesktop.JarvisHost.Checkout do
     end
     Trace.emit(:checkout_finished, Map.merge(worker_fields(worker), status_fields(history_status, :history)))
     Trace.emit(:checkout_finished, Map.merge(worker_fields(worker), status_fields(work_status, :working)))
+    backfill_commit = case history do
+      {:backfill, commit, _} -> commit
+      _ -> nil
+    end
+    if backfill_status != :not_scheduled do
+      Trace.emit(:checkout_finished, worker_fields(worker)
+        |> Map.put(:commit, backfill_commit)
+        |> Map.merge(status_fields(backfill_status, :backfill)))
+    end
     s = if advancing_history?(history_status), do: %{s | next: System.monotonic_time(:millisecond) + @heartbeat}, else: s
-    put_result(s, project, %{history: history_status, working: work_status,
-      observed_frontier: if(history_status == :current, do: worker.previous, else: nil),
+    put_result(s, project, %{history: history_status, working: work_status, backfill: backfill_status,
+      backfill_commit: backfill_commit, observed_frontier: if(history_status == :current, do: worker.previous, else: nil),
       finished_at_ms: System.system_time(:millisecond)})
   end
 
@@ -295,7 +337,7 @@ defmodule NookDesktop.JarvisHost.Checkout do
       Trace.emit(:checkout_connection, Map.merge(Trace.outcome(result), %{component: :checkout,
         stage: :disconnect, generation: s.generation}))
     end
-    %{s | generation: nil, seq: 0, next: nil, cursor: %{}, results: %{}}
+    %{s | generation: nil, seq: 0, next: nil, cursor: %{}, backfill_cursor: %{}, results: %{}}
   end
 
   @impl true

@@ -236,6 +236,38 @@ defmodule NookDesktop.JarvisHost.Work do
     :exit, _ -> {:error, :history_registry_unavailable}
   end
 
+  @doc "Repair a retained historical page under the same checkout authority."
+  def acquire_backfill(project, frontier, registry, %{"commit" => commit, "parent" => parent,
+        "paths" => count, "next" => offset}) do
+    Process.flag(:sensitive, true)
+    with :ok <- permitted(registry, project, :checkout),
+         {:ok, root, config, facts, chain} <- H.Scanner.history(project, commit, registry),
+         :ok <- backfill_tip(chain, commit, frontier),
+         {:ok, paths} <- H.Scanner.history_step(:commit_paths, H.Scanner.commit_paths(root, config, commit)),
+         true <- (length(paths) == count and offset >= 0 and offset < count) || {:error, :history_page_changed},
+         :ok <- permitted(registry, project, :checkout),
+         {:ok, sample} <- H.Scanner.history_step(:commit_patch, commit_sample(project, root, config, commit, parent, paths, facts, registry, offset)),
+         :ok <- permitted(registry, project, :checkout),
+         :ok <- unchanged_scope(registry, project, root, config) do
+      coverage = sample["coverage"]
+      Trace.emit(:history_page, %{component: :work, stage: :backfill, project: project, commit: commit,
+        parent: parent, frontier: frontier, offset: offset, paths: count, examined: coverage["examined"],
+        included: coverage["included"], withheld: coverage["withheld"], remaining: coverage["remaining"], status: :acquired})
+      {:ok, sample}
+    end
+  rescue
+    error ->
+      Trace.exception(:worker_exception, error, __STACKTRACE__, %{component: :work, stage: :backfill})
+      {:error, :history_acquisition_failed}
+  catch
+    :exit, _ -> {:error, :history_registry_unavailable}
+  end
+
+  defp backfill_tip(chain, commit, frontier) do
+    tip = case List.last(chain) do {revision, _} -> revision; nil -> commit end
+    if tip == frontier, do: :ok, else: {:error, :checkout_frontier_changed}
+  end
+
   defp history_target(project, previous, registry, nil, recovery_bases) do
     case H.Scanner.history(project, previous, registry) do
       {:error, {:history_stage, stage, reason}} = error when is_binary(previous) and
