@@ -14,7 +14,7 @@ defmodule NookJarvisLiveSmoke do
     {:ok, project, :new} = H.Registry.enroll(fixture)
     prefs = %{pin: project, model: model, auto_review: true}
     :ok = H.Registry.preferences(prefs)
-    {:ok, server} = H.Supervisor.start_runtime(config)
+    {:ok, server} = legacy_runtime(config)
     %{durable?: true, storage_ok?: true, routes: routes} = Jarvis.snapshot(server)
     route = World.background_route(routes, model, true, true)
     true = is_binary(route)
@@ -51,7 +51,7 @@ defmodule NookJarvisLiveSmoke do
     {:ok, registry} = H.Registry.start_link(config)
     [^project] = H.Registry.ids()
     ^prefs = H.Registry.preferences()
-    {:ok, server} = H.Supervisor.start_runtime(config)
+    {:ok, server} = legacy_runtime(config)
     %{durable?: true, storage_ok?: true} = Jarvis.snapshot(server)
     %{"background_route" => nil} = Jarvis.world_status(server)
     {:ok, recovered} = World.frame(server, project)
@@ -70,6 +70,12 @@ defmodule NookJarvisLiveSmoke do
       IO.puts("PASS: #{name} quick_check and restart")
     end
     IO.puts("NOOK_JARVIS_WINDOWS_LOCAL_LOOP_VERIFIED")
+  end
+
+  defp legacy_runtime(config) do
+    Jarvis.start_link(name: NookDesktop.Jarvis, profile: "desktop", sources: ["desktop"],
+      projects: H.Registry.startup_ids(), store: {Jarvis.Store.SQLite, config.path},
+      executor: {H.Scanner, H.Registry}, routes: H.routes(config), source_ttl_ms: 15_000)
   end
 
   defp await(server, project, generation, idle, seq, deadline) do

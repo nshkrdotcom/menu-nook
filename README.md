@@ -244,3 +244,27 @@ from Git and updates its retained understanding during ordinary activity.
 Use **Revoke changed-file access** or native pause to stop new acquisition;
 existing retained knowledge remains until explicitly forgotten. No raw input,
 window titles, unrestricted filesystem indexing, or cloud inference is added.
+
+
+### Independent Jarvis checkout learning (product qualification)
+
+The private provider now has a checkout coordinator that runs independently
+of the native desktop observation stream. An enrolled checkout is not an
+authorization to retain its content. Explicit standing checkout authorization
+covers bounded committed and working-tree text, local retention, and local
+inference. No pin, application or filename selection is needed. Existing
+model preferences are preserved. The ordinary `/jarvis` page presents recent
+accepted checkout interpretations; settings and diagnostics are separate.
+Global pause is persistent; the native desktop observation control continues
+to control that separate observation source.
+
+After committing both source trees, `scripts/qualify-jarvis-product.ps1`
+qualifies the real native/local-model/SQLite path using a disposable private
+fixture. `-Install` deploys after qualification. The optional explicit
+`-AuthorizeCheckoutHistoryAndLocalRetention` parameter authorizes only the
+checkout roots supplied by the operator; it does not grant arbitrary commands
+or other resources. Omit it to preserve current grants without changes.
+The script reports actual installed work interpretations without opening a
+browser. The initial history pass covers the newest twelve first-parent
+commits; intervening subsequent commits are admitted in order. Partial
+coverage and unavailable history are reported; not all history is retained.

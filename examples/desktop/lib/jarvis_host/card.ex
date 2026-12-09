@@ -11,7 +11,15 @@ defmodule NookDesktop.JarvisHost.Card do
       accepted || card["scope"] || card["checkpoint"] -> "ready"
       true -> "recording"
     end
-    body = if recording?, do: world_text(world) <> text(card), else: ""
+    semantic = NookDesktop.JarvisHost.Product.records(world)
+    body = cond do
+      not recording? -> ""
+      semantic != [] -> Enum.map_join(semantic, "\n\n", fn row ->
+        "Recent work (local interpretation):\n" <> row["result"]["summary"]["text"] <> "\n" <>
+          NookDesktop.JarvisHost.Product.coverage(row)
+      end)
+      true -> world_text(world) <> text(card)
+    end
     data = %{project: project, label: clip(label || "", 128), state: state,
       review_revision: if(recording? and card["scope"], do: card["revision"], else: nil),
       text: clip(body, 3400)}

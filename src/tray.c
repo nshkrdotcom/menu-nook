@@ -112,8 +112,8 @@ static void show_menu(HWND window)
         if (jarvis_native_enabled()) {
             AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
             AppendMenuW(menu, MF_STRING, MENU_JARVIS_CARD, L"Pick up where you left off");
-            AppendMenuW(menu, MF_STRING, MENU_JARVIS_OPEN, L"Open Jarvis console");
-            AppendMenuW(menu, MF_STRING, MENU_JARVIS_PAUSE, jarvis_native_paused() ? L"Resume Jarvis activity" : L"Pause Jarvis activity");
+            AppendMenuW(menu, MF_STRING, MENU_JARVIS_OPEN, L"Open Jarvis");
+            AppendMenuW(menu, MF_STRING, MENU_JARVIS_PAUSE, jarvis_native_paused() ? L"Resume desktop observation" : L"Pause desktop observation");
         }
     }
     if (AppendMenuW(menu, MF_SEPARATOR, 0, NULL) &&

@@ -114,6 +114,7 @@ defmodule NookDesktop.JarvisHost.Supervisor do
     children = [
       {H.Registry, config},
       %{id: Jarvis, start: {__MODULE__, :start_runtime, [config]}},
+      {H.Checkout, config},
       H.Session,
       {H.Activity, config}
     ]
@@ -121,11 +122,13 @@ defmodule NookDesktop.JarvisHost.Supervisor do
   end
 
   def start_runtime(config) do
-    with {:ok, pid} <- Jarvis.start_link(name: NookDesktop.Jarvis, profile: "desktop", sources: ["desktop"],
+    with {:ok, pid} <- Jarvis.start_link(name: NookDesktop.Jarvis, profile: "desktop", sources: ["desktop", "checkout"], checkout_source: "checkout",
       projects: H.Registry.startup_ids(), store: {Jarvis.Store.SQLite, config.path},
       executor: {H.Scanner, H.Registry}, routes: H.routes(config), source_ttl_ms: 15_000) do
       case recover_forgets(pid, H.Registry.pending_forgets()) do
-        :ok -> {:ok, pid}
+        :ok ->
+          if H.Registry.checkout_policy().paused, do: Jarvis.pause(pid)
+          {:ok, pid}
         _ ->
           GenServer.stop(pid, :normal)
           {:error, :pending_forget_recovery_failed}

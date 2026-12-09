@@ -63,6 +63,105 @@ defmodule NookDesktop.JarvisHost.Scanner do
     end
   end
 
+  def revision?(value), do: is_binary(value) and Regex.match?(~r/\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/, value)
+
+  # The initial observation covers the twelve newest first-parent commits.
+  # Subsequent pages start at the last durably admitted commit, in order.
+  # A discontinuity is reported, never silently treated as a fast-forward.
+  def history(project, previous, registry) do
+    with true <- is_nil(previous) or revision?(previous),
+         {:ok, path, config} <- GenServer.call(registry, {:lookup, project}, 2_000),
+         {:ok, path} <- validate_root(path, config),
+         :ok <- history_scope(path, config),
+         {:ok, raw} <- status(path, config),
+         {:ok, facts} <- parse(raw),
+         {:ok, head} <- parse_head(raw),
+         {:ok, revisions} <- run_git(path, config, {:history, previous}),
+         {:ok, chain} <- parse_history(revisions, previous),
+         :ok <- history_tip(chain, previous, head) do
+      {:ok, path, config, facts, chain}
+    else
+      false -> {:error, :invalid_revision}
+      {:error, _} = error -> error
+    end
+  end
+
+  def parse_head(raw) when is_binary(raw) do
+    case for(<<"# branch.oid ", oid::binary>> <- :binary.split(raw, <<0>>, [:global]), do: oid) do
+      [oid] -> if revision?(oid), do: {:ok, oid}, else: {:error, :head_unavailable}
+      _ -> {:error, :head_unavailable}
+    end
+  end
+
+  def history_tip(chain, previous, head) do
+    tip = case List.last(chain) do {commit, _} -> commit; nil -> previous end
+    if tip == head, do: :ok, else: {:error, :history_discontinuity_or_changed}
+  end
+
+  def parse_history(raw, previous) when is_binary(raw) do
+    rows =
+      if String.valid?(raw) and (raw == "" or String.ends_with?(raw, "\n")) do
+        raw
+        |> String.split("\n", trim: true)
+        |> Enum.map(fn line -> String.split(String.trim(line), " ", trim: true) end)
+      else
+        :invalid
+      end
+
+    if is_list(rows) and Enum.all?(rows, fn row -> row != [] and Enum.all?(row, &revision?/1) end) do
+      chain = Enum.map(rows, fn [commit | parents] -> {commit, List.first(parents)} end)
+      chain = if is_nil(previous), do: Enum.reverse(chain), else: chain
+      first_parent = case chain do [{_, parent} | _] -> parent; [] -> previous end
+      valid = (is_nil(previous) or first_parent == previous) and
+        Enum.all?(Enum.chunk_every(chain, 2, 1, :discard), fn [{commit, _}, {_, parent}] -> commit == parent end) and
+        length(Enum.uniq_by(chain, &elem(&1, 0))) == length(chain)
+      if valid, do: {:ok, chain}, else: {:error, :history_discontinuity}
+    else
+      {:error, :invalid_history}
+    end
+  end
+
+  def commit_paths(path, config, revision) do
+    with true <- revision?(revision),
+         :ok <- history_scope(path, config),
+         {:ok, raw} <- run_git(path, config, {:commit_paths, revision}),
+         true <- raw == "" or :binary.last(raw) == 0 do
+      {:ok, raw |> :binary.split(<<0>>, [:global]) |> Enum.reject(&(&1 == "")) |> Enum.uniq()}
+    else
+      false -> {:error, :invalid_commit_paths}
+      {:error, _} = error -> error
+    end
+  end
+
+  def commit_diff(path, config, revision, relative) do
+    with true <- revision?(revision) and NookDesktop.JarvisHost.Work.safe_project_path?(relative),
+         :ok <- history_scope(path, config) do
+      run_git(path, config, {:commit_diff, revision, relative})
+    else
+      false -> {:error, :history_resource_denied}
+      {:error, _} = error -> error
+    end
+  end
+
+  # No object alternates, grafts, worktree redirection or remote object fetch.
+  defp history_scope(path, config) do
+    metadata = ["objects/info/alternates", "objects/info/http-alternates", "info/grafts", "commondir"]
+    with true <- Enum.all?(metadata, &(File.lstat(Path.join([path, ".git", &1])) == {:error, :enoent})),
+         {:ok, raw} <- run_git(path, config, :config),
+         true <- safe_config?(raw),
+         true <- Enum.all?(["objects", "objects/pack", "refs"], fn rel ->
+           match?({:ok, %{type: :directory}}, File.lstat(Path.join([path, ".git", rel])))
+         end),
+         false <- Enum.any?(:binary.split(raw, <<0>>, [:global]), fn record ->
+           key = record |> :binary.split("\n") |> hd() |> String.downcase()
+           String.ends_with?(key, ".promisor") or key == "extensions.partialclone"
+         end) do
+      :ok
+    else
+      _ -> {:error, :history_policy_denied}
+    end
+  end
+
   def work_paths(raw) do
     with {:ok, facts} <- parse(raw) do
       paths = raw |> :binary.split(<<0>>, [:global]) |> Enum.flat_map(fn record ->
@@ -156,6 +255,9 @@ defmodule NookDesktop.JarvisHost.Scanner do
           :status -> {"--jarvis-scan", []}
           :work_status -> {"--jarvis-work-status", []}
           {:work_diff, relative} -> {"--jarvis-work-diff", [relative]}
+          {:history, previous} -> {"--jarvis-history", [previous || "-"]}
+          {:commit_paths, revision} -> {"--jarvis-commit-paths", [revision]}
+          {:commit_diff, revision, relative} -> {"--jarvis-commit-diff", [revision, relative]}
         end
         Runner.run(helper, [flag, git || "", path] ++ extra,
           env: env(), timeout: if(kind == :config, do: 3_000, else: 12_000), report_exit: true)
@@ -166,8 +268,12 @@ defmodule NookDesktop.JarvisHost.Scanner do
           :status -> @status
           :work_status -> Enum.map(@status, &if(&1 == "--untracked-files=normal", do: "--untracked-files=all", else: &1))
           {:work_diff, relative} -> ~w(diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --unified=3 HEAD --) ++ [relative]
+          {:history, nil} -> ~w(rev-list --first-parent --parents --max-count=12 HEAD --)
+          {:history, previous} -> ~w(rev-list --first-parent --parents --reverse) ++ [previous <> "..HEAD", "--"]
+          {:commit_paths, revision} -> ~w(diff-tree --root --no-commit-id -r --name-only --no-renames --diff-merges=first-parent -z) ++ [revision, "--"]
+          {:commit_diff, revision, relative} -> ~w(show --format= --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --diff-merges=first-parent --unified=3) ++ [revision, "--", relative]
         end
-        Runner.run(git, @args ++ ["--literal-pathspecs", "--no-pager", "-C", path, "--git-dir=" <> Path.join(path, ".git"), "--work-tree=" <> path] ++ tail,
+        Runner.run(git, @args ++ ["--no-replace-objects", "--literal-pathspecs", "--no-pager", "-C", path, "--git-dir=" <> Path.join(path, ".git"), "--work-tree=" <> path] ++ tail,
           env: env(), timeout: if(kind == :config, do: 2_000, else: 10_000))
     end
   end

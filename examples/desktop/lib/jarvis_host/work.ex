@@ -148,20 +148,20 @@ defmodule NookDesktop.JarvisHost.Work do
     if String.valid?(text), do: text, else: trim_utf8_start(binary_part(text, 1, byte_size(text) - 1))
   end
 
-  def acquire_project(grant, registry, cursor) do
+  def acquire_project(grant, registry, cursor, scope \\ :legacy) do
     Process.flag(:sensitive, true)
     with true <- project_grant?(grant),
          project = grant["project_id"],
-         :ok <- permitted(registry, project),
+         :ok <- permitted(registry, project, scope),
          {:ok, root, config, facts, paths} <- H.Scanner.work_changes(project, registry),
          true <- is_binary(Map.get(config, :helper)),
          {selected, next_cursor} = select_paths(paths, cursor),
          results = Enum.map(selected, fn {relative, kind} ->
-           with :ok <- permitted(registry, project) do
+           with :ok <- permitted(registry, project, scope) do
              project_read(project, root, config, relative, kind, facts)
            end
          end),
-         :ok <- permitted(registry, project),
+         :ok <- permitted(registry, project, scope),
          :ok <- unchanged_scope(registry, project, root, config) do
       samples = for {:ok, sample} <- results, do: sample
       errors = for {:error, reason} <- results, do: reason
@@ -185,11 +185,83 @@ defmodule NookDesktop.JarvisHost.Work do
     :exit, _ -> {:error, :work_registry_unavailable}
   end
 
-  defp permitted(registry, project) do
-    case GenServer.call(registry, {:work_permission, project}, 2_000) do
+  defp permitted(registry, project, scope) do
+    request = if scope == :checkout, do: :checkout_permission, else: :work_permission
+    case GenServer.call(registry, {request, project}, 2_000) do
       :allowed -> :ok
       _ -> {:error, :work_permission_denied}
     end
+  end
+
+  # A coherent commit sample includes bounded original patches from multiple
+  # paths. Every omitted path and incomplete excerpt is represented as coverage.
+  def acquire_history(project, previous, registry) do
+    Process.flag(:sensitive, true)
+    with :ok <- permitted(registry, project, :checkout),
+         {:ok, root, config, facts, chain} <- H.Scanner.history(project, previous, registry) do
+      case chain do
+        [] -> {:ok, nil, 0}
+        [{commit, parent} | rest] ->
+          with {:ok, paths} <- H.Scanner.commit_paths(root, config, commit),
+               :ok <- permitted(registry, project, :checkout),
+               {:ok, sample} <- commit_sample(project, root, config, commit, parent, paths, facts, registry),
+               :ok <- permitted(registry, project, :checkout),
+               :ok <- unchanged_scope(registry, project, root, config) do
+            {:ok, sample, length(rest)}
+          end
+      end
+    end
+  rescue
+    _ -> {:error, :history_acquisition_failed}
+  catch
+    :exit, _ -> {:error, :history_registry_unavailable}
+  end
+
+  defp commit_sample(project, root, config, commit, parent, paths, facts, registry) do
+    eligible = paths |> Enum.filter(&safe_project_path?/1) |> Enum.sort()
+    selected = Enum.take(eligible, 8)
+    results = Enum.map(selected, fn relative ->
+      with :ok <- permitted(registry, project, :checkout),
+           {:ok, raw} <- H.Scanner.commit_diff(root, config, commit, relative),
+           true <- safe_acquired?(raw) and String.contains?(raw, "\n@@") do
+        {:ok, relative, raw}
+      else
+        _ -> :withheld
+      end
+    end)
+    included = for {:ok, relative, raw} <- results, do: {relative, raw}
+    # Allocate a fair excerpt to each included resource instead of letting
+    # the first large diff consume all context. The representation is explicit.
+    budget = max(1, div(3400, max(1, length(included))))
+    parts = Enum.map(included, fn {relative, raw} ->
+      limit = max(1, budget - byte_size(relative) - 40)
+      text = if byte_size(raw) <= limit, do: raw, else: clip_commit(raw, limit)
+      {"Resource: " <> relative <> "\n" <> text <> "\n", text != raw}
+    end)
+    coverage = %{"paths" => length(paths), "included" => length(included),
+      "withheld" => length(paths) - length(included),
+      "partial" => length(included) != length(paths) or Enum.any?(parts, &elem(&1, 1))}
+    header = "Historical commit change; first-parent comparison.\n" <>
+      "Included #{coverage["included"]} of #{coverage["paths"]} changed paths.\n"
+    raw = IO.iodata_to_binary([header | Enum.map(included, fn {relative, patch} -> "Resource: " <> relative <> "\n" <> patch <> "\n" end)])
+    bounded = IO.iodata_to_binary([header | Enum.map(parts, &elem(&1, 0))])
+    # A metadata-only commit is still admitted as historical observation, not
+    # as proof of its purpose or contents. No withheld text is retained.
+    text = if byte_size(bounded) <= @project_excerpt_bytes, do: bounded, else: excerpt(bounded)
+    complete = not coverage["partial"] and raw == text
+    coverage = Map.put(coverage, "partial", not complete)
+    sample = %{"application" => nil, "resource_id" => resource_id(project, "checkout-history"),
+      "label" => "Committed checkout changes", "revision" => hash(text), "text" => text,
+      "scan" => facts, "representation" => "git_commit", "complete" => complete,
+      "content_sha256" => hash(raw), "commit" => commit, "parent" => parent, "coverage" => coverage}
+    {:ok, sample}
+  end
+
+  defp clip_commit(raw, limit) do
+    half = div(limit, 2)
+    first = raw |> binary_part(0, half) |> trim_utf8_end()
+    last = raw |> binary_part(byte_size(raw) - half, half) |> trim_utf8_start()
+    first <> "\n[omitted]\n" <> last
   end
 
   defp unchanged_scope(registry, project, root, config) do

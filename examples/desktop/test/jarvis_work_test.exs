@@ -161,6 +161,15 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
         result
       end)
       refute logs =~ "received unexpected message in handle_info/2"
+      assert {:error, :work_permission_denied} = H.Work.acquire_history(project, nil, H.Registry)
+      assert :ok = H.Registry.checkout_grant(project, true)
+      assert {:ok, historical, 0} = H.Work.acquire_history(project, nil, H.Registry)
+      assert historical["representation"] == "git_commit"
+      assert historical["coverage"]["included"] == 1
+      assert historical["text"] =~ "large.rs"
+      assert Jarvis.Observation.work_sample?(historical)
+      assert {:ok, nil, 0} = H.Work.acquire_history(project, historical["commit"], H.Registry)
+      assert :ok = H.Registry.checkout_grant(project, false)
       grant = H.Work.project_grant(project)
       assert {:error, :work_permission_denied} = H.Work.acquire_project(grant, H.Registry, nil)
       assert :ok = H.Registry.work_permission(project, true)

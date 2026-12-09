@@ -1,0 +1,221 @@
+[CmdletBinding()]
+param(
+    [string]$JarvisRoot = (Join-Path $HOME 'projects\jarvis'),
+    [string[]]$AuthorizeCheckoutHistoryAndLocalRetention = @(),
+    [switch]$Install
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
+$stage = 'preflight'
+$private = $null
+$fixturePassed = $false
+$stopped = $false
+$started = $false
+$vars = @('Path','MIX_HOME','MIX_ENV','NOOK_JARVIS_APP_PATH','NOOK_JARVIS_GIT_REF',
+    'NOOK_JARVIS_DB','NOOK_JARVIS_NATIVE','NOOK_JARVIS_GIT','NOOK_JARVIS_PROJECT',
+    'NOOK_JARVIS_OLLAMA_MODEL','NOOK_JARVIS_OLLAMA_MODELS',
+    'NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED','NOOK_JARVIS_AUTO_BRIEF',
+    'NOOK_JARVIS_SMOKE_CHECKOUT','NOOK_JARVIS_SMOKE_PRIVATE_PARENT',
+    'NOOK_JARVIS_TEST_GIT','NOOK_JARVIS_TEST_NATIVE',
+    'NOOK_JARVIS_PRODUCT_SCOPES','NOOK_JARVIS_PRODUCT_AUTHORITY')
+$saved = @{}
+foreach ($v in $vars) { $saved[$v] = [Environment]::GetEnvironmentVariable($v, 'Process') }
+function Check-Exit([string]$Operation) {
+    if ($LASTEXITCODE -ne 0) { throw "$Operation failed (exit $LASTEXITCODE)." }
+}
+function Clear-FixtureEnvironment {
+    foreach ($v in $vars | Where-Object { $_ -like 'NOOK_JARVIS_*' -and $_ -ne 'NOOK_JARVIS_APP_PATH' }) {
+        Remove-Item "Env:$v" -ErrorAction SilentlyContinue
+    }
+}
+function Gate([string]$Name) { Write-Host "PASS: $Name" }
+Push-Location $root
+try {
+    $jarvis = (Resolve-Path -LiteralPath $JarvisRoot).Path
+    if (!(Test-Path -LiteralPath (Join-Path $jarvis 'core\jarvis_runtime\lib\jarvis\runtime.ex'))) {
+        throw 'Use the complete local Jarvis checkout.'
+    }
+    $git = (Get-Command git.exe -CommandType Application).Source
+    foreach ($r in @($jarvis,$root)) {
+        & $git -C $r rev-parse HEAD
+        Check-Exit 'Repository identity'
+        $dirty = & $git -C $r status --porcelain --untracked-files=no
+        Check-Exit 'Repository status'
+        if ($dirty) { throw "Commit the tracked source changes first: $r" }
+    }
+    $scopes = @($AuthorizeCheckoutHistoryAndLocalRetention | ForEach-Object {
+        (Resolve-Path -LiteralPath $_).Path
+    } | Select-Object -Unique)
+    if (!$Install -and $scopes.Count -gt 0) { throw 'Standing authorization requires -Install.' }
+    $runtime = Join-Path $root 'out\dev-runtime'
+    $mix = Join-Path $runtime 'elixir\bin\mix.bat'
+    if (Test-Path -LiteralPath $mix) {
+        $env:Path = "$runtime\otp\bin;$runtime\elixir\bin;$env:Path"
+        $env:MIX_HOME = "$runtime\mix"
+    } else { $mix = (Get-Command mix.bat -CommandType Application).Source }
+    $env:NOOK_JARVIS_APP_PATH = Join-Path $jarvis 'apps\jarvis'
+    Clear-FixtureEnvironment
+    Remove-Item Env:MIX_ENV -ErrorAction SilentlyContinue
+    $profile = Join-Path $env:LOCALAPPDATA 'Menu Nook\Jarvis'
+    $settings = Get-Content -LiteralPath (Join-Path $profile 'profile.json') -Raw | ConvertFrom-Json
+    $model = [string]$settings.model
+    if (!$settings.structured_review -or !$model -or $model.Contains(',')) {
+        throw 'Existing profile must have one qualified local structured model.'
+    }
+    $tags = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 5 -MaximumRedirection 0
+    if (!(@($tags.models | Where-Object { $_.name -ceq $model -and $_.size -gt 0 -and !$_.remote_host -and !$_.remote_model }).Count)) {
+        throw 'Existing qualified model is not installed locally.'
+    }
+    $info = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/show' -Method Post -ContentType 'application/json' -Body (@{model=$model} | ConvertTo-Json -Compress) -TimeoutSec 5 -MaximumRedirection 0
+    if ($info.remote_host -or $info.remote_model) { throw 'Remote inference is not permitted.' }
+    Write-Host "Local model: $model"
+    $locks = @((Join-Path $root 'examples\desktop\mix.lock'),(Join-Path $jarvis 'apps\jarvis\mix.lock'),(Join-Path $jarvis 'mix.lock'))
+    $hashes = @{}
+    foreach ($lock in $locks) { $hashes[$lock] = (Get-FileHash -LiteralPath $lock).Hash }
+
+    $stage = 'jarvis-release-quality'
+    Push-Location $jarvis
+    try {
+        & $mix quality --release
+        Check-Exit 'Jarvis release quality'
+    } finally { Pop-Location }
+    Gate $stage
+    $stage = 'native-build'
+    $signConfig = Join-Path $HOME '.config\menu-nook\development-signing.json'
+    if (!$env:MENU_NOOK_SIGN_THUMBPRINT -and !(Test-Path -LiteralPath $signConfig)) { throw 'Existing development signing configuration is required.' }
+    & (Join-Path $root 'build.ps1')
+    $native = Join-Path $root 'out\menu-nook.exe'
+    if (!(Test-Path -LiteralPath $native -PathType Leaf)) { throw 'Native build missing.' }
+    Gate $stage
+
+    $stage = 'private-product-fixture'
+    $private = Join-Path $env:LOCALAPPDATA ('Nook-Jarvis-Product-' + [Guid]::NewGuid().ToString('N'))
+    $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetOwner($owner)
+    $acl.SetAccessRuleProtection($true, $false)
+    $inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
+    foreach ($sid in @($owner,$system)) {
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl',$inherit,'None','Allow'))
+    }
+    [void][IO.Directory]::CreateDirectory($private, $acl)
+    $fixture = Join-Path $private 'fixture'
+    $hooks = Join-Path $private 'empty-hooks'
+    $smokeProfile = Join-Path $private 'profile'
+    foreach ($d in @($fixture,$hooks,$smokeProfile)) { [void][IO.Directory]::CreateDirectory($d, $acl) }
+    & $git -C $fixture init -q -b main
+    Check-Exit 'Fixture Git init'
+    & $git -C $fixture config core.hooksPath $hooks
+    Check-Exit 'Fixture hooks isolation'
+    & $git -C $fixture config commit.gpgsign false
+    Check-Exit 'Fixture signing isolation'
+    [IO.File]::WriteAllText((Join-Path $fixture 'retry_policy.ex'), "defmodule RetryPolicy do`n  def retry_limit, do: 3`nend`n", [Text.UTF8Encoding]::new($false))
+    & $git -C $fixture add retry_policy.ex
+    Check-Exit 'Fixture stage'
+    & $git -C $fixture -c 'user.name=Jarvis Fixture' -c 'user.email=fixture@example.invalid' commit -qm 'Establish retry limit'
+    Check-Exit 'Fixture commit'
+    $env:NOOK_JARVIS_DB = Join-Path $smokeProfile 'jarvis.sqlite3'
+    $env:NOOK_JARVIS_NATIVE = $native
+    $env:NOOK_JARVIS_GIT = $git
+    $env:NOOK_JARVIS_TEST_GIT = $git
+    $env:NOOK_JARVIS_TEST_NATIVE = $native
+    $env:NOOK_JARVIS_SMOKE_CHECKOUT = $fixture
+    $env:NOOK_JARVIS_SMOKE_PRIVATE_PARENT = $private
+    $env:NOOK_JARVIS_OLLAMA_MODEL = $model
+    $env:NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED = '1'
+    Push-Location (Join-Path $root 'examples\desktop')
+    try {
+        $stage = 'host-tests'
+        $env:MIX_ENV = 'test'
+        & $mix compile --warnings-as-errors
+        Check-Exit 'Host test compilation'
+        & $mix test --include real_checkout --warnings-as-errors
+        Check-Exit 'Host and native checkout regressions'
+        Gate $stage
+        $stage = 'real-independent-product-loop'
+        & $mix run --no-start scripts/jarvis_product_smoke.exs
+        Check-Exit 'Independent product fixture'
+        $fixturePassed = $true
+        Gate $stage
+        Clear-FixtureEnvironment
+        $stage = 'production-compile'
+        $env:MIX_ENV = 'prod'
+        & $mix compile --warnings-as-errors
+        Check-Exit 'Production compile'
+        Gate $stage
+    } finally { Pop-Location }
+    if (!$Install) { Write-Host 'Fixture qualified; installation not requested.'; return }
+
+    $stage = 'profile-backup'
+    & (Join-Path $root 'scripts\nook-control.ps1') -Action StopTray
+    & (Join-Path $root 'scripts\nook-control.ps1') -Action StopDashboard
+    $stopped = $true
+    $backup = "$profile-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')"
+    [void][IO.Directory]::CreateDirectory($backup,(Get-Acl -LiteralPath $profile))
+    & robocopy.exe $profile $backup /E /COPY:DATS /DCOPY:DAT /R:0 /W:0 /XJ /NFL /NDL /NJH /NJS
+    if ($LASTEXITCODE -ge 8) { throw 'Private backup failed.' }
+    Write-Host 'Private profile backup created locally; do not upload it.'
+    $stage = 'release'
+    Push-Location (Join-Path $root 'examples\desktop')
+    try {
+        & $mix release --overwrite --path (Join-Path $root 'out\desktop-provider')
+        Check-Exit 'Provider release'
+    } finally { Pop-Location }
+    foreach ($lock in $locks) {
+        if ((Get-FileHash -LiteralPath $lock).Hash -ne $hashes[$lock]) { throw "Dependency lock changed: $lock" }
+    }
+    Gate $stage
+    $stage = 'install'
+    & (Join-Path $root 'scripts\install.ps1')
+    if ($scopes.Count -gt 0) {
+        $stage = 'explicit-standing-authorization'
+        Write-Host ('Authorizing bounded committed and changed checkout text, local retention and local inference for: ' + ($scopes -join '; '))
+        $env:NOOK_JARVIS_PRODUCT_SCOPES = ConvertTo-Json -InputObject @($scopes) -Compress
+        $env:NOOK_JARVIS_PRODUCT_AUTHORITY = 'grant'
+        Push-Location (Join-Path $root 'examples\desktop')
+        try {
+            & $mix run --no-start scripts/jarvis_checkout_admin.exs
+            Check-Exit 'Standing authorization'
+        } finally { Pop-Location }
+        Clear-FixtureEnvironment
+    }
+    $stage = 'startup'
+    & (Join-Path $root 'scripts\nook-control.ps1') -Action StartBoth
+    $started = $true
+    & (Join-Path $root 'scripts\nook-control.ps1') -Action Status
+    Gate $stage
+    $stage = 'installed-work-report'
+    # No browser interaction. Poll a private, no-store local presentation only.
+    $deadline = (Get-Date).AddMinutes(6)
+    $accepted = @()
+    do {
+        $response = Invoke-WebRequest -Uri 'http://127.0.0.1:47291/jarvis' -UseBasicParsing -TimeoutSec 10 -MaximumRedirection 0
+        $articles = [regex]::Matches($response.Content,'(?s)<article class="jarvis-work-result" data-state="(accepted|learning)">.*?</article>')
+        $accepted = @($articles | Where-Object { $_.Groups[1].Value -eq 'accepted' })
+        if ($articles.Count -eq 0 -or ($articles.Count -gt 0 -and $accepted.Count -eq $articles.Count)) { break }
+        Start-Sleep -Seconds 5
+    } while ((Get-Date) -lt $deadline)
+    foreach ($article in $articles) {
+        $text = [regex]::Replace($article.Value,'</(?:h2|p|section)>',"`n")
+        $text = [Net.WebUtility]::HtmlDecode([regex]::Replace($text,'<[^>]+>',''))
+        Write-Host $text.Trim()
+    }
+    if ($articles.Count -gt 0 -and $accepted.Count -eq $articles.Count) {
+        Write-Host 'Installed work interpretations available. Evaluate their actual specificity and correctness.'
+    } else {
+        Write-Host "OPEN: installed work understanding ($($accepted.Count)/$($articles.Count) projects with accepted results)."
+        if ($articles.Count -eq 0) { Write-Host 'No active authorized scopes, or Jarvis is globally paused.' }
+    }
+} catch {
+    Write-Host "STOP: $stage"
+    if ($stopped -and !$started) { Write-Host 'Tray/provider were stopped; deployment did not finish. Do not overwrite the profile.' }
+    throw
+} finally {
+    if ($private -and (Test-Path -LiteralPath $private)) {
+        if ($fixturePassed) { Remove-Item -LiteralPath $private -Recurse -Force -ErrorAction SilentlyContinue }
+        else { Write-Host "Isolated fixture retained for diagnosis: $private" }
+    }
+    foreach ($v in $vars) { [Environment]::SetEnvironmentVariable($v,$saved[$v],'Process') }
+    Pop-Location
+}

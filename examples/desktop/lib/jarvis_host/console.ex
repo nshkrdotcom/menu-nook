@@ -84,7 +84,7 @@ defmodule NookDesktop.JarvisHost.Console do
         conn |> delete_resp_cookie(@cookie, path: "/jarvis") |> redirect_to(nil)
       else
         project = params["project"]
-        outcome = if params["action"] in ["scan", "brief", "pin", "checkpoint", "reminder", "draft", "edit", "simulate", "run", "forget", "note", "review_checkpoint", "forget_session", "work_permission"] and project not in H.Registry.ids(),
+        outcome = if params["action"] in ["scan", "brief", "pin", "checkpoint", "reminder", "draft", "edit", "simulate", "run", "forget", "note", "review_checkpoint", "forget_session", "work_permission", "checkout_permission"] and project not in H.Registry.ids(),
           do: {:error, :unknown_project}, else: action(params["action"], project, params, token)
         case outcome do
           {:ok, selected, notice} -> page(conn, session, previews(token), selected, notice)
@@ -110,7 +110,7 @@ defmodule NookDesktop.JarvisHost.Console do
   defp action("enroll", _, %{"path" => path}, _) do
     with {:ok, id, disposition} <- H.Registry.enroll(path) do
       case Jarvis.enroll_project(@server, id) do
-        :ok -> {:ok, id, "Checkout enrolled. Pin it explicitly and request a scan."}
+        :ok -> {:ok, id, "Checkout enrolled. Standing content authorization is separate."}
         error ->
           if disposition == :new, do: H.Registry.remove(id)
           error
@@ -138,6 +138,10 @@ defmodule NookDesktop.JarvisHost.Console do
   defp action("model", _, %{"model" => model}, _), do: H.Activity.model(if(model == "", do: nil, else: model))
   defp action("auto_review", _, %{"enabled" => value}, _) when value in ["0", "1"],
     do: H.Activity.automatic(value == "1")
+  defp action("checkout_permission", id, %{"enabled" => enabled} = params, _) when enabled in ["0", "1"] do
+    if Enum.sort(Map.keys(params)) == Enum.sort(~w(csrf action project enabled)),
+      do: H.Checkout.grant(id, enabled == "1"), else: {:error, :invalid_request}
+  end
   defp action("work_permission", id, %{"enabled" => enabled} = params, _) when enabled in ["0", "1"] do
     if Enum.sort(Map.keys(params)) == Enum.sort(~w(csrf action project enabled)),
       do: H.Activity.work_permission(id, enabled == "1"), else: {:error, :invalid_request}
@@ -231,12 +235,48 @@ defmodule NookDesktop.JarvisHost.Console do
     end
   end
   defp render_page(conn, session, previews, project, notice) do
+    conn = fetch_query_params(conn)
+    if conn.query_params["diagnostics"] == "1" or map_size(previews) > 0 do
+      render_diagnostics(conn, session, previews, project, notice)
+    else
+      render_product(conn, session, notice)
+    end
+  end
+
+  defp render_product(conn, session, notice) do
+    status = H.Checkout.status()
+    entries = H.Product.entries()
+    body = Enum.map(entries, fn entry ->
+      state = if entry.records == [], do: "learning", else: "accepted"
+      records = Enum.map(entry.records, fn row ->
+        summary = row["result"]["summary"]["text"]
+        ["<section><p class=\"jarvis-summary\">", e(summary), "</p><p>",
+          e(H.Product.coverage(row)), "</p></section>"]
+      end)
+      ["<article class=\"jarvis-work-result\" data-state=\"", state, "\"><h2>", e(entry.label),
+       "</h2><p>", e(H.Product.message(entry)), "</p>", records, "</article>"]
+    end)
+    description = cond do
+      status.paused -> "Jarvis is paused. No automatic checkout learning."
+      entries == [] -> "No checkout has authorized automatic content learning."
+      true -> "Jarvis learns from authorized committed and working changes independently of desktop activity."
+    end
+    controls = if status.paused, do: form(session, nil, "resume", "", "Resume Jarvis"),
+      else: form(session, nil, "pause", "", "Pause Jarvis")
+    controls = String.replace(controls, "/jarvis?diagnostics=1", "/jarvis")
+    respond(conn, 200, ["<p>Private profile. Local work understanding.</p><p>", e(notice), "</p><p>",
+      e(description), "</p><h2>Recent work</h2>", body,
+      "<p>Interpretations describe observed changes, not verified test results or established intent.</p>",
+      controls, "<p><a href=\"/jarvis\">Refresh understanding</a> | <a href=\"/jarvis?diagnostics=1\">Settings and diagnostics</a></p>"])
+  end
+
+  defp render_diagnostics(conn, session, previews, project, notice) do
     projects = H.Registry.projects()
     status = H.Activity.status()
     selected = project || (if(is_struct(conn.query_params, Plug.Conn.Unfetched), do: nil, else: conn.query_params["project"])) || status.pin || (Map.keys(projects) |> Enum.sort() |> List.first())
     selected = if Map.has_key?(projects, selected), do: selected, else: nil
     navigation = Enum.map(projects, fn {id, path} ->
-      "<li><a href=\"/jarvis?project=#{e(id)}\">#{e(Path.basename(path))} (#{e(id)})</a></li>"
+      "<li><a href=\"/jarvis?diagnostics=1&amp;project=#{e(id)}\">#{e(Path.basename(path))} (#{e(id)})</a></li>"
     end)
     health = Jarvis.snapshot(@server) |> Map.take([:mode, :durable?, :storage_ok?, :routes])
     project_body = if selected, do: project_view(session, selected, status, if(is_struct(conn.query_params, Plug.Conn.Unfetched), do: nil, else: conn.query_params["review"])), else: "<p>No selected project.</p>"
@@ -249,7 +289,7 @@ defmodule NookDesktop.JarvisHost.Console do
         form(session, selected, "deny", hidden, "Deny") <> "</section>"
     end)
     body = ["<h2>Private profile</h2><p>Keep legacy raw diagnostic capture paused while entering private content. Opening Jarvis from the tray pauses capture.</p><p>", e(notice), "</p>", pre(health), pre(status),
-      "<p><a href=\"/jarvis#{if selected, do: "?project=" <> e(selected), else: ""}\">Refresh receipts</a></p>",
+      "<p><a href=\"/jarvis?diagnostics=1#{if selected, do: "&amp;project=" <> e(selected), else: ""}\">Refresh receipts</a> | <a href=\"/jarvis\">Recent work</a></p>",
       form(session, selected, "pause", "", "Pause host"), form(session, selected, "resume", "", "Resume host"),
       form(session, selected, "logout", "", "End browser session"), "<h2>Projects</h2><ul>", navigation, "</ul>",
       form(session, nil, "enroll", input("path", "Absolute local checkout root", 2048), "Enroll checkout"),
@@ -266,7 +306,7 @@ defmodule NookDesktop.JarvisHost.Console do
     select = Enum.map_join(options, "", fn {model, label} ->
       ~s(<option value="#{e(model)}"#{if model == (status.model || ""), do: " selected", else: ""}>#{e(label)}</option>)
     end)
-    ["<h2>Review preferences</h2><p>Choose a pinned checkout and an exact local model or deterministic-only. Automatic reviews also enable world-model cognition on a qualified model. Native activity must be armed separately.</p>",
+    ["<h2>Review preferences</h2><p>Choose a local model or deterministic-only. Authorized checkout cognition is independent of desktop activity, pinning and automatic session reviews.</p>",
       form(session, id, "model", ~s(<label>Local model <select name="model">#{select}</select></label>), "Save model"),
       form(session, id, "auto_review", hidden("enabled", if(status.auto_review, do: "0", else: "1")), if(status.auto_review, do: "Disable automatic reviews", else: "Enable automatic reviews"))]
   end
@@ -285,24 +325,20 @@ defmodule NookDesktop.JarvisHost.Console do
     note = ~s|<label>Optional note (volatile, 1024 bytes) <textarea name="note" maxlength="1024"></textarea></label>|
     ["<h3>Pick up where you left off</h3>", if(changed, do: "<p>The tray card revision changed; refresh and review the current evidence.</p>", else: ""),
       "<pre>", e(H.Card.text(card)), "</pre><details><summary>Review scope and evidence</summary>", pre(card["scope"]), pre(card["evidence"]), "</details>", save,
-      form(session, id, "note", note, "Use note for next automatic review"), form(session, id, "brief", note, "Refresh review manually"),
+      form(session, id, "note", note, "Retain note for legacy manual review"), form(session, id, "brief", note, "Refresh review manually"),
       "<h3>Session history (last 12)</h3>", pre(Enum.take(rows, 12)),
       form(session, id, "forget_session", input("session_id", "Closed session ID to forget", 64), "Forget session")]
   end
 
   defp work_permission_panel(session, id) do
-    permission = H.Registry.work_permission(id)
-    if permission == :allowed do
-      ["<p>Automatic changed-file evidence is authorized for this checkout while pinned, armed and using the qualified local route.</p>",
-        form(session, id, "work_permission", hidden("enabled", "0"), "Revoke changed-file access")]
-    else
-      ["<p>Optional project-content permission: allow Jarvis to discover changed files in this enrolled checkout, read non-sensitive Git changes or text excerpts, interpret locally and retain bounded evidence. No application or file selection is needed. Do not grant access to a sensitive checkout. Revocation stops new reads; retained records can be forgotten separately.</p>",
-        form(session, id, "work_permission", hidden("enabled", "1"), "Allow automatic changed-file evidence for this checkout")]
-    end
+    allowed = id in H.Registry.checkout_policy().projects
+    ["<h3>Standing checkout access</h3><p>Allow bounded local changed and committed text observation, retention and local interpretation for this checkout. This does not authorize arbitrary commands or other resources.</p>",
+      form(session, id, "checkout_permission", hidden("enabled", if(allowed, do: "0", else: "1")),
+        if(allowed, do: "Revoke checkout access", else: "Authorize checkout access"))]
   end
 
   defp world_panel(id, status) do
-    heading = "<h3>Continuous world model</h3><p>Model commentary is not verified fact, progress or authority. Scoped work evidence can trigger interpretation during ordinary active work. Refresh to inspect; this does not start cognition.</p>"
+    heading = "<h3>Continuous world model</h3><p>Model commentary is not verified fact, progress or authority. Authorized checkout changes trigger interpretation independently of desktop activity. Refresh to inspect; this does not start cognition.</p>"
     case H.Activity.world(id) do
       {:ok, view} ->
         rows = Enum.take(view["interpretations"], 8)
@@ -314,7 +350,7 @@ defmodule NookDesktop.JarvisHost.Console do
           "<details><summary>Open questions and task context</summary>", pre(view["questions"]),
           pre(view["task_resume"]), "</details>"]
       {:error, reason} -> [heading, "<p>World frame unavailable: ", e(inspect(reason)),
-        ". Arm native activity with this project pinned to see the current world frame.</p>"]
+        ". Check global pause, storage and project enrollment.</p>"]
     end
   end
 
@@ -357,7 +393,7 @@ defmodule NookDesktop.JarvisHost.Console do
   end
 
   defp form(session, project, action, fields, label) do
-    "<form method=\"post\" action=\"/jarvis\">" <> hidden("csrf", session.csrf) <> hidden("action", action) <>
+    "<form method=\"post\" action=\"/jarvis?diagnostics=1\">" <> hidden("csrf", session.csrf) <> hidden("action", action) <>
       hidden("project", project || "") <> fields <> "<button>#{e(label)}</button></form>"
   end
   defp hidden(name, value), do: "<input type=\"hidden\" name=\"#{e(name)}\" value=\"#{e(value)}\">"
@@ -366,6 +402,6 @@ defmodule NookDesktop.JarvisHost.Console do
   defp e(value), do: Phoenix.HTML.html_escape(to_string(value)) |> Phoenix.HTML.safe_to_string()
   defp redirect_to(conn, _), do: conn |> put_resp_header("location", "/jarvis") |> send_resp(303, "") |> halt()
   defp respond(conn, status, body) do
-    conn |> security_headers() |> put_resp_content_type("text/html") |> send_resp(status, ["<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Jarvis private console</title><link rel=\"stylesheet\" href=\"/assets/jarvis.css\"><main><h1>Jarvis private console</h1>", body, "</main></html>"]) |> halt()
+    conn |> security_headers() |> put_resp_content_type("text/html") |> send_resp(status, ["<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Jarvis</title><link rel=\"stylesheet\" href=\"/assets/jarvis.css\"><main><h1>Jarvis</h1>", body, "</main></html>"]) |> halt()
   end
 end

@@ -18,6 +18,9 @@ defmodule NookDesktop.JarvisHost.Registry do
   def work_permission(id), do: GenServer.call(__MODULE__, {:work_permission, id})
   def work_permission(id, allowed), do: GenServer.call(__MODULE__, {:work_permission, id, allowed})
   def remove(id), do: GenServer.call(__MODULE__, {:remove, id})
+  def checkout_policy, do: GenServer.call(__MODULE__, :checkout_policy)
+  def checkout_grant(id, allowed), do: GenServer.call(__MODULE__, {:checkout_grant, id, allowed})
+  def checkout_pause(paused), do: GenServer.call(__MODULE__, {:checkout_pause, paused})
 
   @impl true
   def init(config) do
@@ -25,7 +28,7 @@ defmodule NookDesktop.JarvisHost.Registry do
     # Supervisor shutdown must run terminate/2 before the profile is reused.
     Process.flag(:trap_exit, true)
     with {:ok, db} <- SQL.open(Path.join(config.dir, "projects.sqlite3")),
-         :ok <- SQL.execute(db, "PRAGMA busy_timeout=100; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, forgetting INTEGER NOT NULL DEFAULT 0 CHECK(forgetting IN (0,1))); CREATE TABLE IF NOT EXISTS desktop_preferences(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS work_permissions(project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, allowed INTEGER NOT NULL CHECK(allowed IN (0,1)));"),
+         :ok <- SQL.execute(db, "PRAGMA busy_timeout=100; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, forgetting INTEGER NOT NULL DEFAULT 0 CHECK(forgetting IN (0,1))); CREATE TABLE IF NOT EXISTS desktop_preferences(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS work_permissions(project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, allowed INTEGER NOT NULL CHECK(allowed IN (0,1))); CREATE TABLE IF NOT EXISTS checkout_grants(project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, allowed INTEGER NOT NULL CHECK(allowed IN (0,1))); CREATE TABLE IF NOT EXISTS checkout_control(id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL CHECK(paused IN (0,1)));"),
          {:ok, stmt} <- SQL.prepare(db, "SELECT id,path,forgetting FROM projects LIMIT 257") do
       result = load(db, stmt, %{})
       SQL.release(db, stmt)
@@ -128,6 +131,30 @@ defmodule NookDesktop.JarvisHost.Registry do
     end
   end
 
+  def handle_call(:checkout_policy, _, s) do
+    {:reply, checkout_policy(s), s}
+  end
+  def handle_call({:checkout_permission, id}, _, s) do
+    policy = checkout_policy(s)
+    {:reply, if(not policy.paused and id in policy.projects, do: :allowed, else: :denied), s}
+  end
+  def handle_call({:checkout_grant, id, allowed}, {caller, _}, s) when is_boolean(allowed) do
+    if policy_owner?(caller) and Map.has_key?(active(s), id) do
+      result = write(s.db, "INSERT INTO checkout_grants(project_id,allowed) VALUES (?,?) ON CONFLICT(project_id) DO UPDATE SET allowed=excluded.allowed", [id, if(allowed, do: 1, else: 0)])
+      {:reply, result, s}
+    else
+      {:reply, {:error, :checkout_grant_denied}, s}
+    end
+  end
+  def handle_call({:checkout_pause, paused}, {caller, _}, s) when is_boolean(paused) do
+    if policy_owner?(caller) do
+      result = write(s.db, "INSERT INTO checkout_control(id,paused) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET paused=excluded.paused", [if(paused, do: 1, else: 0)])
+      {:reply, result, s}
+    else
+      {:reply, {:error, :checkout_control_denied}, s}
+    end
+  end
+
   def handle_call(:ids, _, s), do: {:reply, Map.keys(active(s)), s}
   def handle_call(:startup_ids, _, s), do: {:reply, Map.keys(s.projects), s}
   def handle_call(:pending_forgets, _, s), do: {:reply, for({id, %{forgetting: true}} <- s.projects, do: id), s}
@@ -181,6 +208,42 @@ defmodule NookDesktop.JarvisHost.Registry do
     # Keep unexpected messages observable without logging private payloads.
     Logger.error("Jarvis registry received unexpected message in handle_info/2")
     {:noreply, s}
+  end
+
+  defp policy_owner?(caller) do
+    case Process.whereis(H.Checkout) do
+      nil -> true
+      ^caller -> true
+      _ -> false
+    end
+  end
+
+  defp checkout_policy(s) do
+    with {:ok, paused} <- read_rows(s.db, "SELECT paused FROM checkout_control WHERE id=1"),
+         {:ok, rows} <- read_rows(s.db, "SELECT project_id FROM checkout_grants WHERE allowed=1 LIMIT 257"),
+         true <- paused in [[], [[0]], [[1]]] and length(rows) <= 256 do
+      projects = for [id] <- rows, Map.has_key?(active(s), id), do: id
+      %{paused: paused == [[1]], projects: Enum.sort(projects)}
+    else
+      _ -> %{paused: true, projects: []}
+    end
+  end
+
+  defp read_rows(db, sql) do
+    with {:ok, stmt} <- SQL.prepare(db, sql) do
+      try do
+        collect_rows(db, stmt, [])
+      after
+        SQL.release(db, stmt)
+      end
+    end
+  end
+  defp collect_rows(db, stmt, rows) do
+    case SQL.step(db, stmt) do
+      {:row, row} -> collect_rows(db, stmt, [row | rows])
+      :done -> {:ok, rows}
+      _ -> {:error, :registry_read_failed}
+    end
   end
 
   defp active(s), do: Map.new(for {id, %{path: path, forgetting: false}} <- s.projects, do: {id, path})
