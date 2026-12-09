@@ -27,7 +27,7 @@ defmodule NookDesktop.JarvisHost.Checkout do
 
   @impl true
   def handle_call(:status, _, s) do
-    {:reply, Map.take(s, [:projects, :route, :paused, :results]), s}
+    {:reply, Map.take(s, [:projects, :route, :paused, :configured, :results]), s}
   end
   def handle_call({:grant, project, allowed}, _, s) when is_boolean(allowed) do
     # Persist denial first, so a crash cannot restore an obsolete grant. The

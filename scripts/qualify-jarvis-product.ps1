@@ -31,6 +31,30 @@ function Clear-FixtureEnvironment {
     }
 }
 function Gate([string]$Name) { Write-Host "PASS: $Name" }
+function Get-InstalledWorkReport([datetime]$Deadline) {
+    # The dashboard may listen before the private runtime finishes recovery.
+    # Retry only the explicit service-unavailable status, never auth errors,
+    # redirects, mutations, or generic transport failures.
+    $nextWait = Get-Date
+    do {
+        try {
+            $report = Invoke-WebRequest -Uri 'http://127.0.0.1:47291/jarvis?report=1' -UseBasicParsing -TimeoutSec 10 -MaximumRedirection 0
+            if ([int]$report.StatusCode -ne 200 -or $report.Content -notmatch 'Private profile\. Local work understanding\.') {
+                throw 'Unexpected private Jarvis report response.'
+            }
+            return $report
+        } catch {
+            $http = $_.Exception.Response
+            if ($null -eq $http -or [int]$http.StatusCode -ne 503) { throw }
+            if ((Get-Date) -ge $nextWait) {
+                Write-Host 'WAIT: private Jarvis work report HTTP 503; startup or projection not ready.'
+                $nextWait = (Get-Date).AddSeconds(15)
+            }
+        }
+        if ((Get-Date) -lt $Deadline) { Start-Sleep -Seconds 2 }
+    } while ((Get-Date) -lt $Deadline)
+    throw 'Private Jarvis work report did not become ready before the deadline (HTTP 503).'
+}
 function Write-SafeTrace {
     # This is a read-only projection of the allowlisted BEAM trace, not the
     # profile, model response, Git stream or generic provider logs.
@@ -244,8 +268,11 @@ try {
     $started = $true
     & (Join-Path $root 'scripts\nook-control.ps1') -Action Status
     Gate $stage
+    $stage = 'installed-work-readiness'
+    $response = Get-InstalledWorkReport ((Get-Date).AddSeconds(90))
+    Gate $stage
     $stage = 'installed-work-report'
-    # No browser interaction. Poll a private, no-store local presentation only.
+    # Poll the session-free, private, no-store projection only.
     $deadline = (Get-Date).AddMinutes(6)
     $accepted = @()
     $settled = @()
@@ -255,7 +282,6 @@ try {
     $lastReport = ''
     $nextReport = Get-Date
     do {
-        $response = Invoke-WebRequest -Uri 'http://127.0.0.1:47291/jarvis' -UseBasicParsing -TimeoutSec 10 -MaximumRedirection 0
         $articles = [regex]::Matches($response.Content,'(?s)<article class="jarvis-work-result" data-state="(accepted|learning)" data-scan="(pending|settled)" data-history="(pending|advancing|current|blocked)" data-tip="(accepted|pending|no-evidence|unavailable)" data-working="(pending|clean|sampled|partial|blocked)">.*?</article>')
         $accepted = @($articles | Where-Object { $_.Groups[1].Value -eq 'accepted' })
         $settled = @($articles | Where-Object { $_.Groups[2].Value -eq 'settled' })
@@ -272,6 +298,8 @@ try {
         }
         if ($articles.Count -eq 0 -or ($current.Count -eq $articles.Count -and $tipWaiting.Count -eq 0)) { break }
         Start-Sleep -Seconds 5
+        if ((Get-Date) -ge $deadline) { break }
+        $response = Get-InstalledWorkReport $deadline
     } while ((Get-Date) -lt $deadline)
     foreach ($article in $articles) {
         $text = [regex]::Replace($article.Value,'</(?:h2|p|section)>',"`n")
@@ -287,7 +315,7 @@ try {
     Write-SafeTrace
 } catch {
     Write-Host "STOP: $stage"
-    if ($stage -in @('startup','installed-work-report')) { Write-SafeTrace }
+    if ($stage -in @('startup','installed-work-readiness','installed-work-report')) { Write-SafeTrace }
     if ($stopped -and !$started) { Write-Host 'Tray/provider were stopped; deployment did not finish. Do not overwrite the profile.' }
     throw
 } finally {

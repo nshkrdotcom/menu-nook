@@ -253,3 +253,30 @@ older commits not retained, full patch coverage, durable scalable memory,
 and fair long-term semantic retention remain implementation requirements.
 Do not silently discard user data, increase authority, replay forgotten
 history, or declare the product complete on `no_retained_gaps`.
+
+## Installed startup and report readiness (D022)
+
+The dashboard listener starts before the private Jarvis supervisor. A tray or
+provider status is not a successful private runtime initialization. The
+qualifier first waits up to 90 seconds for the loopback GET `/jarvis?report=1`
+projection (HTTP 200), retrying HTTP 503 only. The report also requires
+checkout authority synchronization, not an empty pre-sync project list.
+The six-minute convergence
+window starts after readiness. No session opens or rotates, no approval is
+invalidated, no mutation is retried. Non-503 HTTP errors and transport errors
+remain failures. Do not expose the report or trace outside the existing local
+private endpoint or upload the private profile.
+
+On `STOP: installed-work-readiness` or `installed-work-report`, inspect the
+automatically collected metadata trace, not raw process state or SQLite data.
+Correlate `runtime_start_phase` by boot, PID, stage and sequence. Each phase
+has `started` followed by `ok`/error and elapsed milliseconds: `store_open`,
+`store_load`, `ledger_validate`, `profile_match`, `ledger_recover`,
+`startup_commit`, `model_projection`. A missing completion locates the
+in-flight phase, not necessarily a crash. `runtime_started` is now emitted
+after initial projection and scheduling. The later checkout/session/activity
+processes still have to initialize; only a successful work projection proves
+report readiness. `report_failed` identifies projection exceptions or exits
+without bodies or messages. `runtime_start_failed` and `store_failure` remain critical
+breadcrumbs. Do not interpret an early HTTP 503 as corruption, silently reset
+the ledger, change grants, or declare readiness from process presence alone.

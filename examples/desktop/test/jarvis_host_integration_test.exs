@@ -15,6 +15,47 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       end
     end
 
+    defp await_report(report, remaining \\ 100)
+    defp await_report(_, 0), do: flunk("private work report never became ready")
+    defp await_report(report, remaining) do
+      case report.() |> H.Console.call([]) do
+        %{status: 200} = response -> response
+        %{status: 503} -> Process.sleep(50); await_report(report, remaining - 1)
+        response -> flunk("unexpected report status: #{response.status}")
+      end
+    end
+
+    test "local qualification report is unavailable until host startup and never creates a session" do
+      start_supervised!({Phoenix.PubSub, name: NookDesktop.PubSub})
+      start_supervised!(NookDesktop.DashboardEndpoint)
+      origin = "http://127.0.0.1:#{NookDesktop.DashboardEndpoint.config(:url)[:port]}"
+      report = fn -> Plug.Test.conn(:get, origin <> "/jarvis?report=1") end
+      before_start = report.() |> H.Console.call([])
+      assert before_start.status == 503
+      assert Plug.Conn.get_resp_header(before_start, "retry-after") == ["2"]
+      assert Plug.Conn.get_resp_header(before_start, "set-cookie") == []
+      assert (report.() |> Plug.Conn.put_req_header("origin", "https://example.invalid") |> H.Console.call([])).status == 403
+      assert (report.() |> Plug.Conn.put_req_header("sec-fetch-site", "cross-site") |> H.Console.call([])).status == 403
+      assert (Map.put(report.(), :remote_ip, {192, 0, 2, 1}) |> H.Console.call([])).status == 403
+      assert (Plug.Test.conn(:post, origin <> "/jarvis?report=1") |> H.Console.call([])).status == 403
+
+      dir = Path.join(System.tmp_dir!(), "nook-readiness-" <> H.id())
+      File.mkdir!(dir)
+      unless match?({:win32, _}, :os.type()), do: File.chmod!(dir, 0o700)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      config = %{dir: dir, path: Path.join(dir, "jarvis.sqlite3"), git: nil, model: nil, helper: nil}
+      start_supervised!({H.Supervisor, config})
+      {:ok, session} = H.Session.open()
+      response = await_report(report)
+      assert H.Checkout.status().configured
+      assert response.status == 200
+      assert response.resp_body =~ "Private profile. Local work understanding."
+      refute response.resp_body =~ "<form"
+      assert Plug.Conn.get_resp_header(response, "set-cookie") == []
+      assert Plug.Conn.get_resp_header(response, "cache-control") == ["no-store, max-age=0"]
+      assert {:ok, ^session, %{}} = H.Session.get(session.token)
+    end
+
     test "private HTTP console opens directly and rejects cross-origin requests and bad CSRF" do
       dir = Path.join(System.tmp_dir!(), "nook-http-" <> H.id())
       File.mkdir!(dir)

@@ -13,6 +13,7 @@ defmodule NookDesktop.JarvisHost.Console do
 
     cond do
       conn.query_params["trace"] == "1" -> trace_response(conn)
+      conn.query_params["report"] == "1" -> report_response(conn)
       Process.whereis(H.Session) && Process.whereis(@server) -> dispatch(conn)
       true -> respond(conn, 503, "<p>Private Jarvis profile unavailable.</p>")
     end
@@ -40,18 +41,45 @@ defmodule NookDesktop.JarvisHost.Console do
 
   # No session creation or runtime call. A wedged runtime can still be
   # diagnosed; reject browser cross-origin requests and non-loopback peers.
-  defp trace_response(conn) do
+  defp local_read?(conn) do
     port = NookDesktop.DashboardEndpoint.config(:url)[:port]
     expected = "http://127.0.0.1:#{port}"
-    allowed = conn.method == "GET" and conn.host == "127.0.0.1" and conn.port == port and
+    conn.method == "GET" and conn.host == "127.0.0.1" and conn.port == port and
       conn.remote_ip == {127, 0, 0, 1} and get_req_header(conn, "origin") in [[], [expected]] and
       get_req_header(conn, "sec-fetch-site") in [[], ["none"], ["same-origin"]]
-    if allowed do
+  end
+
+  defp trace_response(conn) do
+    if local_read?(conn) do
       snapshot = H.Trace.snapshot(1024)
       conn |> put_resp_content_type("application/json") |> send_resp(if(snapshot["available"], do: 200, else: 503), JSON.encode!(snapshot)) |> halt()
     else
       respond(conn, 403, "<p>Trace is available only to the local development host.</p>")
     end
+  end
+
+  # Qualification polls the same work-result projection without opening or
+  # rotating a browser session. Process presence is necessary, not sufficient:
+  # the actual synchronous projection must also return successfully.
+  defp report_response(conn) do
+    cond do
+      not local_read?(conn) ->
+        respond(conn, 403, "<p>Work report is available only to the local development host.</p>")
+      Enum.all?([@server, H.Registry, H.Checkout, H.Session, H.Activity], &is_pid(Process.whereis(&1))) and
+          H.Checkout.status().configured ->
+        render_product(conn, nil, "")
+      true ->
+        conn |> put_resp_header("retry-after", "2")
+        |> respond(503, "<p>Private Jarvis report is starting or unavailable.</p>")
+    end
+  rescue
+    error ->
+      H.Trace.exception(:report_failed, error, __STACKTRACE__, %{component: :console, stage: :work_report, status: :error})
+      respond(conn, 503, "<p>Private Jarvis report unavailable.</p>")
+  catch
+    :exit, _ ->
+      H.Trace.emit(:report_failed, %{component: :console, stage: :work_report, status: :error, reason: :projection_exit})
+      respond(conn, 503, "<p>Private Jarvis report unavailable.</p>")
   end
 
   defp dispatch(%{method: "GET"} = conn) do
@@ -284,9 +312,14 @@ defmodule NookDesktop.JarvisHost.Console do
       entries == [] -> "No checkout has authorized automatic content learning."
       true -> "Jarvis learns from authorized committed and working changes independently of desktop activity."
     end
-    controls = if status.paused, do: form(session, nil, "resume", "", "Resume Jarvis"),
-      else: form(session, nil, "pause", "", "Pause Jarvis")
-    controls = String.replace(controls, "/jarvis?diagnostics=1", "/jarvis")
+    controls =
+      if session do
+        form = if status.paused, do: form(session, nil, "resume", "", "Resume Jarvis"),
+          else: form(session, nil, "pause", "", "Pause Jarvis")
+        String.replace(form, "/jarvis?diagnostics=1", "/jarvis")
+      else
+        ""
+      end
     respond(conn, 200, ["<p>Private profile. Local work understanding.</p><p>", e(notice), "</p><p>",
       e(description), "</p><h2>Recent work</h2>", body,
       "<p>Interpretations describe observed changes, not verified test results or established intent.</p>",
