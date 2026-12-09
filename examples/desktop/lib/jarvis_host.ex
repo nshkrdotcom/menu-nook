@@ -54,10 +54,11 @@ defmodule NookDesktop.JarvisHost do
         with {:ok, data} <- File.read(Path.join(dir, "profile.json")),
              true <- byte_size(data) <= 4096,
              {:ok, %{"git" => git, "model" => model} = config} <- JSON.decode(data),
-             true <- Enum.all?(Map.keys(config), &(&1 in ~w(git model auto_review structured_review))) and
+             true <- Enum.all?(Map.keys(config), &(&1 in ~w(git model auto_review structured_review work_grant))) and
                is_binary(git) and (is_nil(model) or is_binary(model)) and
                is_boolean(Map.get(config, "auto_review", false)) and
-               is_boolean(Map.get(config, "structured_review", false)) do
+               is_boolean(Map.get(config, "structured_review", false)) and
+               __MODULE__.Work.valid_grant?(Map.get(config, "work_grant")) do
           config
         else
           _ -> raise("Invalid Jarvis profile configuration")
@@ -73,7 +74,8 @@ defmodule NookDesktop.JarvisHost do
     # Qualification is explicit and applies only to one exact configured tag.
     qualified = if Map.get(settings, "structured_review", false) and length(models) == 1, do: models, else: []
     %{path: path, dir: dir, git: settings["git"], model: settings["model"], models: models,
-      auto_review: Map.get(settings, "auto_review", false), qualified_models: qualified, helper: helper}
+      auto_review: Map.get(settings, "auto_review", false), qualified_models: qualified, helper: helper,
+      work_grant: Map.get(settings, "work_grant")}
   end
 
   def routes(nil), do: []

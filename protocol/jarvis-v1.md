@@ -65,3 +65,45 @@ Source implementation candidate, not a qualified Windows protocol. Run native
 restart, actual shell notification and replay tests on the Windows host.
 Explicit-offset civil time is supported; named timezone/DST validation is not.
 See Desktop Lab README and the 00120 acceptance packet for exact commands.
+
+
+## J3 — scoped work observation (V1-D001 candidate)
+
+The installed host uses J3 only for an explicit private-profile `work_grant`
+with `project_id`, `application`, `resource`, `retain: true`, and
+`local_inference: true`. Both existing native consent and the exact qualified
+local background model must be enabled for the pinned project. No grant means
+J1. J1 and J2 retain their existing grammars.
+
+```
+J3 H <session> <sequence> <boot-or-> <reminder-or-> <approved-alias> <hmac>
+
+J3 N <session> <sequence> <boot> <revision> <state> <engaged> <paused> - 0 <accepted-or-> <alias-or-> <hmac>
+
+```
+
+The requested alias is exactly `code`, `notepad` or `devenv`. The native
+response returns that alias only on an active engaged, armed matching boot
+and a matching foreground executable basename; otherwise `-`. No title,
+PID, other app identity, input content or path travels on the pipe. Foreground
+identity is sampled, not continuous, and basename matching is not executable
+attestation or editor-document focus. Native revision remains the coarse
+consent/activity revision; the host separately compares the app sample.
+
+The host schedules one bounded worker no more often than every ten seconds
+while the exact grant and native binding are active. The native helper
+`--jarvis-work-read <enrolled-root> <relative-resource>` opens a single ordinary
+non-reparse, non-hardlinked local file, with a bounded 2048-byte read; the host
+checks the exact registry/grant, text/extension limits and nearby verified
+Git status, and compares reads around the scan. No generated command or path,
+filesystem indexing, or raw diagnostics capture. Results require a subsequent
+valid native poll on the same grant and binding. Jarvis accepts a typed
+`work_sample` only on a contiguous authorized source with matching app.
+The SHA-256 content revision detects edits even if Git counts do not change.
+Only material samples are retained; the model receives bounded original
+records and optionally prior qualified commentary. A successful model result
+requires a subsequent admitted source observation before durable acceptance.
+Revocation is effective at the trusted host/runtime boundary as observed by
+the authenticated polls; native pause disarms independently. Historical data
+is retained until explicit project history deletion. No claim of continuous
+focus, atomic file+Git snapshot, or proof that the user made the change.

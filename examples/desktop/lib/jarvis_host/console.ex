@@ -287,11 +287,11 @@ defmodule NookDesktop.JarvisHost.Console do
   end
 
   defp world_panel(id, status) do
-    heading = "<h3>Continuous world model</h3><p>Model commentary is not verified fact, progress or authority. Refresh after a normal activity interval ends.</p>"
+    heading = "<h3>Continuous world model</h3><p>Model commentary is not verified fact, progress or authority. Scoped work evidence can trigger interpretation during ordinary active work. Refresh to inspect; this does not start cognition.</p>"
     case H.Activity.world(id) do
       {:ok, view} ->
         rows = Enum.take(view["interpretations"], 8)
-        [heading, pre(Map.take(status, [:background_route, :background_error])),
+        [heading, pre(Map.take(status, [:background_route, :background_error, :work_status, :foreground_application])),
           "<h4>Latest local interpretation</h4><pre>", e(H.Card.world_text(view)), "</pre>",
           "<details><summary>Recent interpretations and original evidence</summary>", pre(rows), "</details>",
           "<details><summary>Current facts and activity evidence</summary>", pre(view["assertions"]),

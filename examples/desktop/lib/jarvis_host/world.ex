@@ -16,8 +16,9 @@ defmodule NookDesktop.JarvisHost.World do
   def ingest(server, source, nil, 0, project, frame, _previous) do
     with {:ok, generation} <- Jarvis.connect_source(server, source) do
       with {:ok, batch} <- Jarvis.Host.Activity.seed(source, generation, frame.state, project, frame.engaged),
+           batch <- batch ++ application_batch(source, generation, 3, project, frame),
            :ok <- Jarvis.ingest_batch(server, batch) do
-        {:ok, generation, 3}
+        {:ok, generation, length(batch)}
       else
         error ->
           Jarvis.disconnect_source(server, source, generation)
@@ -40,7 +41,24 @@ defmodule NookDesktop.JarvisHost.World do
         sequence: sequence, kind: kind, data: data)
     end)
 
+    app_changed = is_nil(previous) or Map.get(previous, :application) != Map.get(frame, :application) or
+      {previous.state, previous.engaged} != {frame.state, frame.engaged}
+    batch = if app_changed, do: batch ++ application_batch(source, generation, seq + length(batch), project, frame), else: batch
+
     with :ok <- Jarvis.ingest_batch(server, batch), do: {:ok, generation, seq + length(batch)}
+  end
+
+  defp application_batch(source, generation, seq, project, %{state: :active, engaged: true, application: application})
+       when is_binary(project) do
+    [struct!(Jarvis.Observation, source_id: source, generation: generation, sequence: seq + 1,
+      kind: :application, data: %{project_id: project, application: application})]
+  end
+  defp application_batch(_, _, _, _, _), do: []
+
+  def work_sample(server, source, generation, seq, project, sample) do
+    obs = struct!(Jarvis.Observation, source_id: source, generation: generation, sequence: seq + 1,
+      kind: :work_sample, data: %{project_id: project, sample: sample})
+    with :ok <- Jarvis.ingest(server, obs), do: {:ok, seq + 1}
   end
 
   @doc "One committed project frame; never reuse a previous view on pause, error or scope loss."
@@ -60,6 +78,8 @@ defmodule NookDesktop.JarvisHost.World do
   @doc "Keep accepted commentary distinct from facts and preserve original citation IDs."
   def latest(view) do
     rows = Map.get(view, "interpretations", [])
-    %{latest: List.first(rows), accepted: Enum.find(rows, &(&1["status"] == "accepted"))}
+    work = Enum.filter(rows, &(get_in(&1, ["context", "purpose"]) == "interpret_work"))
+    chosen = if work == [], do: rows, else: work
+    %{latest: List.first(chosen), accepted: Enum.find(chosen, &(&1["status"] == "accepted"))}
   end
 end

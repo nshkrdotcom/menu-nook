@@ -30,8 +30,14 @@ defmodule NookDesktop.JarvisHost.Card do
         if(latest["reason"], do: " (" <> latest["reason"] <> ")", else: "")
       summary = if accepted do
         item = accepted["result"]["summary"]
+        questions = get_in(accepted, ["result", "questions"]) || []
+        hypotheses = get_in(accepted, ["result", "hypotheses"]) || []
+        context = accepted["context"] || %{}
         "\nModel: " <> (get_in(accepted, ["route", "model"]) || "unknown") <>
-          "\n" <> clip(item["text"], 512) <> "\nEvidence: " <> Enum.join(item["evidence_ids"], ", ")
+          "\nTrigger: " <> (context["purpose"] || "unknown") <>
+          "\n" <> clip(item["text"], 512) <> "\nEvidence: " <> Enum.join(item["evidence_ids"], ", ") <>
+          Enum.map_join(Enum.take(hypotheses, 1), "", &("\nTentative: " <> clip(&1["text"], 256))) <>
+          Enum.map_join(Enum.take(questions, 1), "", &("\nOpen question: " <> clip(&1["text"], 256)))
       else
         "\nNo accepted interpretation yet."
       end

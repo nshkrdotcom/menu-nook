@@ -264,13 +264,43 @@ static BOOL connect_pipe(HANDLE pipe)
     return ok;
 }
 
+/* Return only the explicitly requested approved alias, never a window title,
+   process ID, full executable path, or the identity of an unapproved app. */
+static const WCHAR *approved_application(const char *alias)
+{
+    if (!strcmp(alias, "code")) return L"Code.exe";
+    if (!strcmp(alias, "notepad")) return L"notepad.exe";
+    if (!strcmp(alias, "devenv")) return L"devenv.exe";
+    return NULL;
+}
+
+static BOOL foreground_matches(const char *alias)
+{
+    const WCHAR *expected = approved_application(alias);
+    HWND foreground = GetForegroundWindow();
+    DWORD pid = 0;
+    if (!expected || !foreground || !GetWindowThreadProcessId(foreground, &pid) || !pid) return FALSE;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return FALSE;
+    WCHAR path[MAX_PATH];
+    DWORD size = (DWORD)ARRAYSIZE(path);
+    BOOL ok = FALSE;
+    if (QueryFullProcessImageNameW(process, 0, path, &size) && size && size < (DWORD)ARRAYSIZE(path)) {
+        const WCHAR *name = wcsrchr(path, L'\\');
+        ok = name && !_wcsicmp(name + 1, expected) && GetForegroundWindow() == foreground;
+    }
+    SecureZeroMemory(path, sizeof(path));
+    CloseHandle(process);
+    return ok;
+}
+
 /* HMAC covers role, version, host session, request sequence, native boot and
    the sole allowed presentation intent. A wrong/stale boot can only discover
    the current snapshot; it cannot admit a reminder. */
 static BOOL answer(char *request, DWORD len, char response[FRAME])
 {
     char key[65] = {0}, expected[65] = {0}, body[FRAME];
-    char *tokens[6], *context = NULL;
+    char *tokens[7], *context = NULL;
     BOOL ok = FALSE;
     if (len < 1 || len >= ACTIVITY_FRAME || request[len - 1] != '\n' || memchr(request, 0, len)) return FALSE;
     request[len - 1] = 0;
@@ -279,11 +309,14 @@ static BOOL answer(char *request, DWORD len, char response[FRAME])
     *proof++ = 0;
     if (!mac(key, request, expected) || !equals_secret(proof, expected, 64)) goto done;
     if (!request[0] || strstr(request, "  ") || request[0] == ' ' || request[strlen(request)-1] == ' ') goto done;
-    for (unsigned i = 0; i < ARRAYSIZE(tokens); ++i) {
+    BOOL work = !strncmp(request, "J3 ", 3);
+    unsigned fields = work ? 7u : 6u;
+    for (unsigned i = 0; i < fields; ++i) {
         tokens[i] = strtok_s(i == 0 ? request : NULL, " ", &context);
         if (!tokens[i]) goto done;
     }
-    if (strtok_s(NULL, " ", &context) || strcmp(tokens[0], "J1") || strcmp(tokens[1], "H") ||
+    if (strtok_s(NULL, " ", &context) || strcmp(tokens[0], work ? "J3" : "J1") || strcmp(tokens[1], "H") ||
+        (work && !approved_application(tokens[6])) ||
         !hex(tokens[2], 32) || (strcmp(tokens[4], "-") && !hex(tokens[4], 32)) ||
         (strcmp(tokens[5], "-") && !identifier(tokens[5])) ||
         tokens[3][0] == '0' || strspn(tokens[3], "0123456789") != strlen(tokens[3]) || strlen(tokens[3]) > 18) goto done;
@@ -314,9 +347,20 @@ static BOOL answer(char *request, DWORD len, char response[FRAME])
             accepted = tokens[5];
         }
     }
-    HRESULT formatted = StringCchPrintfA(body, ARRAYSIZE(body), "J1 N %s %s %s %llu %s %u %u - 0 %s",
-        host_session, tokens[3], boot, revision, paused ? "unknown" : session_state,
-        (unsigned)(!paused && engaged), (unsigned)paused, accepted);
+    const char *application = "-";
+    if (work && !paused && engaged && !strcmp(session_state, "active") && !strcmp(tokens[4], boot)) {
+        /* Only a bounded Win32 identity query, no content or native raw capture. */
+        if (foreground_matches(tokens[6])) application = tokens[6];
+    }
+    HRESULT formatted;
+    if (work)
+        formatted = StringCchPrintfA(body, ARRAYSIZE(body), "J3 N %s %s %s %llu %s %u %u - 0 %s %s",
+            host_session, tokens[3], boot, revision, paused ? "unknown" : session_state,
+            (unsigned)(!paused && engaged), (unsigned)paused, accepted, application);
+    else
+        formatted = StringCchPrintfA(body, ARRAYSIZE(body), "J1 N %s %s %s %llu %s %u %u - 0 %s",
+            host_session, tokens[3], boot, revision, paused ? "unknown" : session_state,
+            (unsigned)(!paused && engaged), (unsigned)paused, accepted);
     LeaveCriticalSection(&guard);
     ok = SUCCEEDED(formatted) && mac(key, body, expected) &&
         SUCCEEDED(StringCchPrintfA(response, FRAME, "%s %s\n", body, expected));
@@ -811,12 +855,64 @@ static int ok_result(BOOL valid)
     return 0;
 }
 
+/* Bounded local resource observation. The trusted host supplies a single
+   explicitly granted project-relative source/document path. Reject reparse
+   components, alternate streams, device names, multi-linked files and races. */
+static BOOL safe_relative(const WCHAR *relative)
+{
+    size_t len = wcslen(relative);
+    if (!len || len > 128 || relative[0] == L'/' || relative[len - 1] == L'/') return FALSE;
+    const WCHAR *part = relative;
+    for (const WCHAR *p = relative; ; ++p) {
+        WCHAR c = *p;
+        if (c == L'/' || c == 0) {
+            size_t n = (size_t)(p - part);
+            if (!n || part[0] == L'.' || part[n - 1] == L'.') return FALSE;
+            if (!c) break;
+            part = p + 1;
+        } else if (!((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') ||
+                     (c >= L'0' && c <= L'9') || c == L'_' || c == L'-' || c == L'.')) return FALSE;
+    }
+    const WCHAR *ext = wcsrchr(part, L'.');
+    return ext && (!_wcsicmp(ext, L".ex") || !_wcsicmp(ext, L".exs") || !_wcsicmp(ext, L".c") ||
+        !_wcsicmp(ext, L".h") || !_wcsicmp(ext, L".md") || !_wcsicmp(ext, L".txt") || !_wcsicmp(ext, L".py") ||
+        !_wcsicmp(ext, L".js") || !_wcsicmp(ext, L".ts"));
+}
+
+static int work_read(const WCHAR *root, const WCHAR *relative)
+{
+    WCHAR base[MAX_PATH], full[MAX_PATH], checked[MAX_PATH], final[MAX_PATH + 4], expected[MAX_PATH + 4];
+    if (!safe_relative(relative) || !checkout(root, base) ||
+        FAILED(StringCchPrintfW(full, MAX_PATH, L"%s\\%s", base, relative))) return 1;
+    for (WCHAR *p = full; *p; ++p) if (*p == L'/') *p = L'\\';
+    if (!ordinary_path(full, FALSE, checked) || _wcsicmp(full, checked) ||
+        FAILED(StringCchPrintfW(expected, ARRAYSIZE(expected), L"\\\\?\\%s", checked))) return 1;
+    HANDLE file = CreateFileW(checked, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (file == INVALID_HANDLE_VALUE) return 1;
+    char data[2048];
+    DWORD read = 0, written = 0;
+    BY_HANDLE_FILE_INFORMATION info;
+    DWORD name_len = GetFinalPathNameByHandleW(file, final, (DWORD)ARRAYSIZE(final), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    BOOL ok = name_len > 0 && name_len < (DWORD)ARRAYSIZE(final) && !_wcsicmp(final, expected) &&
+        GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info) &&
+        !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
+        info.nNumberOfLinks == 1 && info.nFileSizeHigh == 0 && info.nFileSizeLow > 0 &&
+        info.nFileSizeLow <= (DWORD)sizeof(data) && ordinary_path(full, FALSE, checked) &&
+        ReadFile(file, data, info.nFileSizeLow, &read, NULL) && read == info.nFileSizeLow;
+    CloseHandle(file);
+    if (ok) ok = WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), data, read, &written, NULL) && written == read;
+    SecureZeroMemory(data, sizeof(data));
+    return ok ? 0 : 1;
+}
+
 int jarvis_native_helper(int argc, WCHAR **argv)
 {
     WCHAR checked[MAX_PATH];
     if (argc == 2 && !wcscmp(argv[1], L"--jarvis-exchange")) return exchange();
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-profile-check")) return ok_result(profile_check(argv[2]));
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-checkout")) return ok_result(checkout(argv[2], checked));
+    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-work-read")) return work_read(argv[2], argv[3]);
     if (argc == 4 && !wcscmp(argv[1], L"--jarvis-scan")) return scan(argv[2], argv[3], FALSE);
     if (argc == 4 && !wcscmp(argv[1], L"--jarvis-config")) return scan(argv[2], argv[3], TRUE);
     return 1;
