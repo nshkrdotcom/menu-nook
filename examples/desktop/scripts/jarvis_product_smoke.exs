@@ -53,6 +53,7 @@ defmodule NookJarvisProductSmoke do
       third = await_record(project, "git_diff", "7", "5")
       true = third["id"] != second["id"]
       true = length(third["result"]["summary"]["evidence_ids"]) >= 2
+      verify_working_comparison(third, "retry", "7", "5")
       verify_trace(project, third)
       print_summary(third)
       IO.puts("PASS: successive same-count edits and cited prior context")
@@ -133,6 +134,29 @@ defmodule NookJarvisProductSmoke do
     IO.puts("JARVIS_INDEPENDENT_PRODUCT_FIXTURE_PASSED")
   end
 
+  defp verify_working_comparison(record, concept, current, previous) do
+    true = Jarvis.Core.WorldModel.Interpretation.working_comparison?(record["context"])
+    [anchor, earlier | _] = record["context"]["evidence"]
+    true = anchor["record_id"] == earlier["record_id"]
+    true = Enum.any?(String.split(earlier["data"]["text"], "\n"), fn line ->
+      String.starts_with?(line, "+") and String.contains?(line, "do: " <> previous)
+    end)
+    true = earlier["id"] in record["result"]["summary"]["evidence_ids"]
+
+    text = String.downcase(record["result"]["summary"]["text"])
+    case String.split(text, " earlier working observation: ", parts: 2) do
+      ["current working observation: " <> latest, prior] ->
+        latest_values = Regex.scan(~r/\b[0-9]+\b/, latest) |> List.flatten()
+        prior_values = Regex.scan(~r/\b[0-9]+\b/, prior) |> List.flatten()
+        unless String.contains?(latest, concept) and String.contains?(prior, concept) and
+            current in latest_values and previous in prior_values and current not in prior_values do
+          raise "Working comparison failed (current #{current}; prior #{previous}): #{text}"
+        end
+      _ ->
+        raise "Expected separate current and previous working observation accounts"
+    end
+  end
+
   defp verify_trace(project, record) do
     snapshot = H.Trace.snapshot(1024)
     true = snapshot["available"]
@@ -155,6 +179,11 @@ defmodule NookJarvisProductSmoke do
       &1["status"] == "accepted" and &1["retained"] == true and &1["trace"] == started["trace"]))
     true = Enum.any?(events, &(&1["event"] == "citation_validation" and &1["trace"] == started["trace"] and
       &1["status"] == "ok" and &1["group_allowed"] == true and &1["missing_ref_mask"] == 0))
+    if Jarvis.Core.WorldModel.Interpretation.working_comparison?(record["context"]) do
+      true = Enum.any?(events, &(&1["event"] == "citation_validation" and &1["trace"] == started["trace"] and
+        &1["comparison_required"] == true and &1["comparison_present"] == true and
+        &1["comparison_valid"] == true and &1["comparison_check"] == "ok"))
+    end
     false = String.contains?(JSON.encode!(snapshot), "def retry_limit")
   end
 

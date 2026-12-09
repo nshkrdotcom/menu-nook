@@ -183,3 +183,27 @@ successful routine Git subprocess events, and prints at most the last 128
 remaining events. `omitted_by_print_filter` and `omitted_by_print_limit` are
 additional to ring loss and snapshot omission counters. Preserve the complete
 qualification output. Do not infer absence from a filtered/truncated trace.
+
+## Successive working observations (D020)
+
+A successful `citation_validation` does not prove that a model described the
+previous observed state. Two same-resource checkout `git_diff` rows use a
+request-only `previous_observation` item, explicitly tied to e2, alongside the
+latest account in `summary`. Each diff is relative to its own Git base. The
+previous observation's added lines are the earlier observed after-state, not
+the base or the latest state. Do not infer an unchanged base or full coverage.
+Use the original text, not prior model prose. Both model-authored accounts
+become a labeled canonical summary with the same retained evidence IDs; the
+stored schema and existing valid records remain compatible.
+
+`citation_validation` adds `comparison_required`, `comparison_present`,
+`comparison_valid`, and `comparison_check` (`ok`, `not_applicable`,
+`missing_comparison_fields`, `invalid_comparison_shape`,
+`invalid_current_observation_text`, `invalid_previous_observation_text`, or
+`invalid_previous_observation_reference`). These are structural checks only;
+no returned text or values enter the trace. `invalid_interpretation_comparison`
+uses the existing bounded retry, same frozen evidence, and exact citation
+contract. The real fixture separately checks the previous and latest actual
+values in their respective accounts, in addition to all existing gates.
+Do not insert missing facts/citations, weaken the fixture, or confuse a
+structurally valid comparison with independently verified semantic truth.
