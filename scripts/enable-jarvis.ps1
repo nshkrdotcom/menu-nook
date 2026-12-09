@@ -17,7 +17,7 @@ if ($enrollment -and (Get-NookDemoListener $enrollment)) { throw 'Stop Desktop L
 $gitExe = (Resolve-Path -LiteralPath $Git).Path
 if ((Split-Path $gitExe -Leaf) -ine 'git.exe' -or !(Test-Path -LiteralPath $gitExe -PathType Leaf)) { throw 'Select the trusted installed Git for Windows executable.' }
 if ($Model -and ($Model.Length -gt 128 -or $Model -notmatch '^[A-Za-z0-9][A-Za-z0-9_.:/, -]*$')) { throw 'Enter an exact installed local model name.' }
-$knownModels = @('qwen3:8b', 'qwen3:14b', 'qwen3-vl:8b-instruct')
+$knownModels = @('qwen3:8b', 'qwen3:14b', 'qwen3-vl:8b-instruct', 'esc-qwen3:14b-nothink')
 $names = @()
 if ($Model) {
     $names = @($Model.Split(',') | ForEach-Object { $_.Trim() })

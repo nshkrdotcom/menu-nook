@@ -2,7 +2,7 @@ defmodule NookDesktop.JarvisHost.Activity do
   @moduledoc "Single native poll, consent epoch and session-review orchestration. No model or Git work in this process."
   use GenServer
   alias NookDesktop.JarvisHost, as: H
-  @compile {:no_warn_undefined, [Jarvis, Jarvis.Host.Activity]}
+  @compile {:no_warn_undefined, Jarvis}
   @server NookDesktop.Jarvis
   @source "desktop"
 
@@ -12,6 +12,7 @@ defmodule NookDesktop.JarvisHost.Activity do
   def automatic(value), do: GenServer.call(__MODULE__, {:automatic, value}, 10_000)
   def note(project, text), do: GenServer.call(__MODULE__, {:note, project, text}, 10_000)
   def review(project, note), do: GenServer.call(__MODULE__, {:review, project, note}, 10_000)
+  def world(project), do: GenServer.call(__MODULE__, {:world, project}, 10_000)
   def status, do: GenServer.call(__MODULE__, :status, 10_000)
   def pause, do: GenServer.call(__MODULE__, :pause, 10_000)
   def resume, do: GenServer.call(__MODULE__, :resume, 10_000)
@@ -20,6 +21,7 @@ defmodule NookDesktop.JarvisHost.Activity do
   def init(config) do
     Process.flag(:sensitive, true)
     key = H.id() <> H.id()
+    :ok = Jarvis.configure_background(@server, nil)
     if config.helper do
       :ok = Jarvis.pause(@server)
       :ok = H.Session.invalidate_previews()
@@ -31,12 +33,16 @@ defmodule NookDesktop.JarvisHost.Activity do
     {:ok, %{config: config, key: key, session: H.id(), wire_seq: 0, generation: nil,
       seq: 0, frame: nil, pin: prefs.pin, model: prefs.model, auto_review: prefs.auto_review,
       routes: routes, note: nil, last_review: nil, card_revision: nil, native_card_live: false,
-      blocked_boot: nil, host_paused: false, transport_paused: not is_nil(config.helper), live: false}}
+      blocked_boot: nil, host_paused: false, transport_paused: not is_nil(config.helper), live: false,
+      background_route: nil, background_error: nil}}
   end
 
   @impl true
   def handle_call(:status, _, s), do: {:reply, Map.take(s, [:pin, :model, :routes, :auto_review,
-    :live, :host_paused, :transport_paused, :native_card_live]), s}
+    :live, :host_paused, :transport_paused, :native_card_live, :background_route, :background_error]), s}
+  def handle_call({:world, project}, _, s) do
+    {:reply, world(s, project), s}
+  end
   def handle_call({:pin, id}, _, s) do
     if is_nil(id) or id in H.Registry.ids() do
       change_preferences(s, %{pin: id}, id != s.pin)
@@ -125,6 +131,29 @@ defmodule NookDesktop.JarvisHost.Activity do
   defp armed?(s), do: s.live and not s.host_paused and not s.transport_paused and not is_nil(s.generation)
   defp route(s), do: Enum.find_value(s.routes, fn r -> if r["model"] == s.model, do: r["id"] end)
 
+  defp world(s, project) do
+    if armed?(s) and is_binary(project) and s.pin == project,
+      do: H.World.frame(@server, project),
+      else: {:error, :world_requires_armed_pin}
+  end
+
+  # Enable before ingesting the first frame, so a normal active -> idle
+  # transition admits cognition without a separate manual review request.
+  defp sync_background(s) do
+    desired = H.World.background_route(s.routes, s.model, s.auto_review,
+      s.live and not s.host_paused and not s.transport_paused and is_binary(s.pin))
+    if desired == s.background_route do
+      s
+    else
+      case Jarvis.configure_background(@server, desired) do
+        :ok -> %{s | background_route: desired, background_error: nil}
+        {:error, reason} ->
+          Jarvis.configure_background(@server, nil)
+          %{s | background_route: nil, background_error: reason}
+      end
+    end
+  end
+
   defp maybe_review(%{auto_review: true, pin: pin} = s) when is_binary(pin) do
     if armed?(s) do
       case Jarvis.review(@server, pin, route(s), :automatic, s.note) do
@@ -152,7 +181,11 @@ defmodule NookDesktop.JarvisHost.Activity do
           %{}
         end
         label = if s.pin, do: Map.get(H.Registry.projects(), s.pin), else: nil
-        H.Card.snapshot(s.pin, label && Path.basename(label), projection, armed?(s))
+        view = case world(s, s.pin) do
+          {:ok, value} -> value
+          _ -> %{}
+        end
+        H.Card.snapshot(s.pin, label && Path.basename(label), projection, armed?(s), view)
     end
     if card do
       seq = s.wire_seq + 1
@@ -207,39 +240,31 @@ defmodule NookDesktop.JarvisHost.Activity do
       blocked -> %{disconnect(s) | frame: f, live: true, transport_paused: true, blocked_boot: f.boot}
       s.host_paused -> %{s | frame: f, live: true, transport_paused: false, blocked_boot: nil}
       true ->
-        if s.transport_paused or changed_boot, do: Jarvis.resume(@server)
-        if not is_nil(reminder) and f.accepted == reminder and not changed_boot,
-          do: Jarvis.acknowledge_notification(@server, reminder, "delivered_to_host")
-        s = %{s | live: true, transport_paused: false, blocked_boot: nil}
-        next = translate(s, f)
-        if next.generation, do: %{next | frame: f}, else: lost(%{next | frame: f})
+        resume = if s.transport_paused or changed_boot, do: Jarvis.resume(@server), else: :ok
+        if resume == :ok do
+          if not is_nil(reminder) and f.accepted == reminder and not changed_boot,
+            do: Jarvis.acknowledge_notification(@server, reminder, "delivered_to_host")
+          s = %{s | live: true, transport_paused: false, blocked_boot: nil}
+          next = s |> sync_background() |> translate(f)
+          if next.generation, do: %{next | frame: f}, else: lost(%{next | frame: f})
+        else
+          lost(%{s | frame: f})
+        end
     end
   end
 
-  defp translate(%{generation: nil} = s, f) do
-    with {:ok, generation} <- Jarvis.connect_source(@server, @source),
-         {:ok, batch} <- Jarvis.Host.Activity.seed(@source, generation, f.state, s.pin, f.engaged),
-         :ok <- Jarvis.ingest_batch(@server, batch) do
-      %{s | generation: generation, seq: 3}
-    else
-      _ -> s
-    end
-  end
   defp translate(s, f) do
-    values = if s.frame && {s.frame.state, s.frame.engaged} == {f.state, f.engaged},
-      do: [{:heartbeat, %{}}],
-      else: [{:session, %{state: f.state}}, {:workspace, %{project_id: s.pin}}, {:activity, %{engaged: f.engaged}}]
-    batch = values |> Enum.with_index(s.seq + 1) |> Enum.map(fn {{kind, data}, sequence} ->
-      struct!(Jarvis.Observation, source_id: @source, generation: s.generation, sequence: sequence, kind: kind, data: data)
-    end)
-    case Jarvis.ingest_batch(@server, batch) do
-      :ok -> %{s | seq: s.seq + length(batch)}
+    case H.World.ingest(@server, @source, s.generation, s.seq, s.pin, f, s.frame) do
+      {:ok, generation, seq} -> %{s | generation: generation, seq: seq}
       _ -> disconnect(s)
     end
   end
 
   defp disconnect(s) do
+    # Revoke the background route before dropping its source generation.
+    Jarvis.configure_background(@server, nil)
     if s.generation, do: Jarvis.disconnect_source(@server, @source, s.generation)
-    %{s | generation: nil, seq: 0, note: nil, last_review: nil, card_revision: nil, native_card_live: false}
+    %{s | generation: nil, seq: 0, note: nil, last_review: nil, card_revision: nil,
+      native_card_live: false, background_route: nil, background_error: nil}
   end
 end

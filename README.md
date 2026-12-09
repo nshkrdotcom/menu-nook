@@ -214,7 +214,7 @@ Desktop Lab provider. See [Desktop Lab configuration](examples/desktop/README.md
 and [Jarvis activity v1](protocol/jarvis-activity-v1.md). The feature is off by
 default and does not forward the existing raw diagnostics pipe to Jarvis.
 
-### Jarvis automatic handoff (opt-in candidate)
+### Jarvis continuous world model (opt-in candidate)
 
 The installed private profile supports persisted project/model/automatic review
 preferences, deterministic session cards, and a native review popout. Native
@@ -223,6 +223,8 @@ profile walkthrough](examples/desktop/README.md#automatic-desktop-handoff) and
 [review presentation protocol](protocol/jarvis-review-v1.md). Use the existing
 signed native build and installation procedure; the Windows/Elixir/model
 qualification gate is not satisfied by the portable decoder tests alone.
+Use [the WM-16 Windows walkthrough](examples/desktop/README.md#wm-16-integration-windows-qualification-and-daily-use)
+for the local inference, SQLite and native activity integration.
 
 ---
 

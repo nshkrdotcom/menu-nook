@@ -162,8 +162,8 @@ the pinned project to see the last approved checkpoint. Use the manual review
 and optional volatile note in the console to troubleshoot or refresh. A read-only
 Git snapshot is labeled with observation time; it does not prove work performed.
 
-The supported candidate tags are `qwen3:8b`, `qwen3:14b`, and
-`qwen3-vl:8b-instruct`. A model selection is not a readiness assertion. Until
+The supported candidate tags are `qwen3:8b`, `qwen3:14b`,
+`qwen3-vl:8b-instruct`, and `esc-qwen3:14b-nothink`. A model selection is not a readiness assertion. Until
 one exact tag has been tested against the packaged local Ollama adapter, leave
 `-StructuredReviewQualified` off. After qualification, provision only that tag
 with the switch (or for the explicit isolated launch set
@@ -172,3 +172,60 @@ available when inference is unavailable. Never enable a remote fallback.
 See [review presentation v1](../../protocol/jarvis-review-v1.md) for the separate
 J2 contract. The signed build, SQLite migration, local inference, and native
 walkthrough remain required before claiming platform qualification.
+
+
+## WM-16 integration: Windows qualification and daily use
+
+Use the installed private profile, not the older `NOOK_JARVIS_PROJECT`
+WebSocket mode. The native J1 poll already reports explicitly armed coarse
+active/idle states. The host now selects the WM-16 background route **before**
+feeding the snapshot, and disables it on pause, disconnect, pin/model change,
+or loss of consent. Ordinary closed activity episodes can therefore trigger
+Inference 0.6.0 / Ollixir 0.2.1 automatically on the selected local structured
+model, without waiting for the separate legacy grouped-session review threshold.
+Native J2 cards can show accepted world-model commentary and citation IDs;
+legacy checkpoint approval remains bound only to a legacy review revision.
+The private console shows the latest interpretation, outcome and original
+context. Activity alone does not establish what work was performed.
+
+From the committed/pulled Windows checkout in Windows PowerShell 5.1:
+
+```powershell
+.\scripts\qualify-jarvis.ps1 -Install
+```
+
+Optionally pass `-Model 'esc-qwen3:14b-nothink'` or another supported **installed**
+exact model tag. The script defaults to the first supported local installed
+candidate, reports it, and refuses missing/remote candidates; it does not pull
+models. The toolchain is the existing `out/dev-runtime` or Mix on PATH, and the
+Jarvis path defaults to `$HOME/projects/jarvis`. Signing must already be configured.
+It builds the signed native executable, checks the focused host tests, uses the
+real native checkout validator and Git status with a synthetic checkout, runs
+one actual local episode interpretation with the WM-16 citation contract, and
+reopens both real SQLite databases. Evidence is in `out/jarvis-qualification-*`.
+The temporary owner-only synthetic profile is removed after its gate passes;
+on failure it is retained for local diagnosis. It then stops the owned
+packaged dashboard before rebuilding it. `-Install` explicitly updates the
+installed tray, provisions the selected qualified model, and restarts both
+processes. Omit `-Install` to leave the new build uninstalled; the existing
+packaged dashboard is still stopped before release overwrite.
+
+Storage uses Exqlite 0.40.0, **not PostgreSQL**. The normal directory is
+`%LOCALAPPDATA%/Menu Nook/Jarvis`: `jarvis.sqlite3` contains Jarvis's atomic
+ledger (episodes, accepted interpretations, questions and other portable
+records); `projects.sqlite3` contains the enrolled opaque-ID-to-checkout
+mapping and host preferences. Both use WAL; the existing owner/System ACL
+checker gates opening the profile. No raw key/mouse data enters either file.
+Raw capture diagnostics remain independent and volatile. No private databases,
+wire key or configuration are included in evidence archives.
+
+After successful installation, open **Open Jarvis console** from the tray,
+enroll a deliberately chosen local checkout if necessary, pin it, select the
+qualified model and enable automatic reviews if the retained preference is off.
+Explicitly choose **Resume Jarvis activity**. Use the computer briefly, then
+leave it idle for 30 seconds (the existing native idle threshold). Refresh the
+console after local inference settles. The **Continuous world model** panel
+should show an accepted interpretation, an evidence citation and the actual
+model. Pause from the tray to clear the live world view; retained knowledge is
+not erased. This actual native walkthrough is separate from the synthetic
+Windows smoke; no long soak or multimodal work is required.

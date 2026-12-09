@@ -260,7 +260,7 @@ defmodule NookDesktop.JarvisHost.Console do
     select = Enum.map_join(options, "", fn {model, label} ->
       ~s(<option value="#{e(model)}"#{if model == (status.model || ""), do: " selected", else: ""}>#{e(label)}</option>)
     end)
-    ["<h2>Review preferences</h2><p>Choose a pinned checkout, a local model or deterministic-only, and automatic reviews. Native activity must be armed separately. Model reviews require operator qualification.</p>",
+    ["<h2>Review preferences</h2><p>Choose a pinned checkout and an exact local model or deterministic-only. Automatic reviews also enable world-model cognition on a qualified model. Native activity must be armed separately.</p>",
       form(session, id, "model", ~s(<label>Local model <select name="model">#{select}</select></label>), "Save model"),
       form(session, id, "auto_review", hidden("enabled", if(status.auto_review, do: "0", else: "1")), if(status.auto_review, do: "Disable automatic reviews", else: "Enable automatic reviews"))]
   end
@@ -282,6 +282,23 @@ defmodule NookDesktop.JarvisHost.Console do
       form(session, id, "note", note, "Use note for next automatic review"), form(session, id, "brief", note, "Refresh review manually"),
       "<h3>Session history (last 12)</h3>", pre(Enum.take(rows, 12)),
       form(session, id, "forget_session", input("session_id", "Closed session ID to forget", 64), "Forget session")]
+  end
+
+  defp world_panel(id, status) do
+    heading = "<h3>Continuous world model</h3><p>Model commentary is not verified fact, progress or authority. Refresh after a normal activity interval ends.</p>"
+    case H.Activity.world(id) do
+      {:ok, view} ->
+        rows = Enum.take(view["interpretations"], 8)
+        [heading, pre(Map.take(status, [:background_route, :background_error])),
+          "<h4>Latest local interpretation</h4><pre>", e(H.Card.world_text(view)), "</pre>",
+          "<details><summary>Recent interpretations and original evidence</summary>", pre(rows), "</details>",
+          "<details><summary>Current facts and activity evidence</summary>", pre(view["assertions"]),
+          pre(Enum.take(view["evidence"], 16)), "</details>",
+          "<details><summary>Open questions and task context</summary>", pre(view["questions"]),
+          pre(view["task_resume"]), "</details>"]
+      {:error, reason} -> [heading, "<p>World frame unavailable: ", e(inspect(reason)),
+        ". Arm native activity with this project pinned to see the current world frame.</p>"]
+    end
   end
 
   defp project_view(session, id, status, expected) do
@@ -306,7 +323,7 @@ defmodule NookDesktop.JarvisHost.Console do
     workflow_fields = input("workflow", "Existing workflow ID", 64) <> input("revision", "Current revision", 2)
     ["<h2>Selected project</h2><p>", e(id), "</p>",
       form(session, id, "pin", "", "Pin project"), form(session, id, "clear_pin", "", "Clear pin"),
-      form(session, id, "scan", "", "Scan actual checkout"), review_panel(session, id, status, expected),
+      form(session, id, "scan", "", "Scan actual checkout"), world_panel(id, status), review_panel(session, id, status, expected),
       "<h3>Authoritative facts / focus / checkpoint</h3><p>Absent scan facts are not zero. Stale facts are marked by the runtime.</p>", pre(recall),
       form(session, id, "checkpoint", note, "Preview checkpoint"),
       "<h3>Reminder inbox (durable)</h3>", pre(reminders),

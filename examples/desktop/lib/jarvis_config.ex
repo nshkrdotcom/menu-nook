@@ -2,7 +2,7 @@ defmodule NookDesktop.JarvisConfig do
   @moduledoc false
   @compile {:no_warn_undefined, [Inference.Client, Jarvis.Contract]}
   @endpoint "http://127.0.0.1:11434"
-  @models ["qwen3:8b", "qwen3:14b", "qwen3-vl:8b-instruct"]
+  @models ["qwen3:8b", "qwen3:14b", "qwen3-vl:8b-instruct", "esc-qwen3:14b-nothink"]
 
   def models(nil), do: {:ok, []}
 

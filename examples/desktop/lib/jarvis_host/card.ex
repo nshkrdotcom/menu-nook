@@ -1,14 +1,17 @@
 defmodule NookDesktop.JarvisHost.Card do
   @moduledoc "Versioned, bounded plain-text presentation; not an action or a display receipt."
 
-  def snapshot(project, label, card, recording?) do
+  alias NookDesktop.JarvisHost.World
+
+  def snapshot(project, label, card, recording?, world \\ %{}) do
+    %{latest: latest, accepted: accepted} = World.latest(world)
     state = cond do
       not recording? -> "paused"
-      card["status"] in ["pending", "running"] -> "pending"
-      card["scope"] || card["checkpoint"] -> "ready"
+      card["status"] in ["pending", "running"] or (is_map(latest) and latest["status"] == "running") -> "pending"
+      accepted || card["scope"] || card["checkpoint"] -> "ready"
       true -> "recording"
     end
-    body = if recording?, do: text(card), else: ""
+    body = if recording?, do: world_text(world) <> text(card), else: ""
     data = %{project: project, label: clip(label || "", 128), state: state,
       review_revision: if(recording? and card["scope"], do: card["revision"], else: nil),
       text: clip(body, 3400)}
@@ -18,6 +21,24 @@ defmodule NookDesktop.JarvisHost.Card do
   def rearm do
     data = %{project: nil, label: "", state: "rearm", review_revision: nil, text: ""}
     Map.put(data, :revision, digest(data))
+  end
+
+  def world_text(view) do
+    %{latest: latest, accepted: accepted} = World.latest(view)
+    if latest do
+      heading = "World model (local interpretation, not verified fact)\nLatest: " <> latest["status"] <>
+        if(latest["reason"], do: " (" <> latest["reason"] <> ")", else: "")
+      summary = if accepted do
+        item = accepted["result"]["summary"]
+        "\nModel: " <> (get_in(accepted, ["route", "model"]) || "unknown") <>
+          "\n" <> clip(item["text"], 512) <> "\nEvidence: " <> Enum.join(item["evidence_ids"], ", ")
+      else
+        "\nNo accepted interpretation yet."
+      end
+      clip(heading <> summary, 1600) <> "\n\n"
+    else
+      ""
+    end
   end
 
   def text(card) do
@@ -41,7 +62,7 @@ defmodule NookDesktop.JarvisHost.Card do
           "\nCoverage: " <> facts["coverage_reason"] <> "\nReview: " <> card["status"] <>
           (if reason, do: " (" <> reason <> ")", else: "") <> model
       _ -> previous <> "No completed session yet. Pin a project and arm activity. " <>
-        "Automatic reviews qualify after five minutes of observed activity and three minutes of continuous idle."
+        "Legacy session reviews qualify after five minutes of observed activity and three minutes of continuous idle."
     end
   end
 
