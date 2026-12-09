@@ -35,6 +35,7 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       private = get.() |> H.Console.call([])
       assert private.status == 200
       assert private.resp_body =~ "Private profile"
+      assert Plug.Conn.get_resp_header(private, "referrer-policy") == ["same-origin"]
       cookie = private.resp_cookies["_nook_jarvis"]
       assert cookie.http_only
       assert (post.(%{"action" => "pause"}, "https://example.invalid")
@@ -45,6 +46,33 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
         |> Plug.Test.put_req_cookie("_nook_jarvis", cookie.value) |> H.Console.call([])
       assert denied.status == 403
       assert Jarvis.snapshot(@server).mode == :running
+
+      {:ok, session, _} = H.Session.get(cookie.value)
+      params = %{"action" => "model", "model" => "", "csrf" => session.csrf}
+
+      submit = fn fields, request_origin ->
+        post.(fields, request_origin)
+        |> Plug.Test.put_req_cookie("_nook_jarvis", cookie.value)
+        |> H.Console.call([])
+      end
+
+      # The response policy allows same-origin browser forms to send Origin.
+      # Never admit null or foreign origins, even with a valid session and CSRF.
+      assert submit.(params, "null").status == 403
+      assert submit.(params, "https://example.invalid").status == 403
+      saved = submit.(params, origin)
+      assert saved.status == 200
+      assert saved.resp_body =~ "Operation accepted."
+      assert H.Registry.preferences().model == nil
+
+      auto = %{"action" => "auto_review", "enabled" => "1", "csrf" => session.csrf}
+      refute H.Registry.preferences().auto_review
+      assert submit.(auto, "null").status == 403
+      refute H.Registry.preferences().auto_review
+      accepted = submit.(auto, origin)
+      assert accepted.status == 200
+      assert accepted.resp_body =~ "Operation accepted."
+      assert H.Registry.preferences().auto_review
     end
 
     @tag :real_checkout

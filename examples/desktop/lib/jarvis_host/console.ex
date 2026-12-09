@@ -25,7 +25,9 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp security_headers(conn) do
     conn |> put_resp_header("cache-control", "no-store, max-age=0")
-      |> put_resp_header("referrer-policy", "no-referrer")
+      # Same-origin form navigation must preserve the exact Origin header.
+      # Cross-origin referrers are still suppressed.
+      |> put_resp_header("referrer-policy", "same-origin")
       |> put_resp_header("x-content-type-options", "nosniff")
       |> put_resp_header("x-frame-options", "DENY")
       |> put_resp_header("content-security-policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; style-src 'self'")
