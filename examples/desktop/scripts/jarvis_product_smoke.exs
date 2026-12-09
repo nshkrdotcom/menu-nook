@@ -53,6 +53,7 @@ defmodule NookJarvisProductSmoke do
       third = await_record(project, "git_diff", "7", "5")
       true = third["id"] != second["id"]
       true = length(third["result"]["summary"]["evidence_ids"]) >= 2
+      verify_trace(project, third)
       print_summary(third)
       IO.puts("PASS: successive same-count edits and cited prior context")
       git!(config.git, fixture, ["add", "retry_policy.ex"])
@@ -142,12 +143,18 @@ defmodule NookJarvisProductSmoke do
     true = Enum.any?(events, &(&1["event"] == "checkout_admission" and &1["component"] == "runtime" and
       &1["project"] == project and &1["generation"] == acquisition["generation"] and &1["status"] == "ok"))
     context = record["id"]
-    started = Enum.find(events, &(&1["event"] == "interpretation_started" and &1["context"] == context))
+    settled = Enum.find(events, &(&1["event"] == "interpretation_finished" and &1["context"] == context and
+      &1["status"] == "accepted" and &1["retained"] == true))
+    true = is_binary(settled["trace"])
+    started = Enum.find(events, &(&1["event"] == "interpretation_started" and &1["context"] == context and
+      &1["trace"] == settled["trace"]))
     true = is_binary(started["trace"])
     true = Enum.any?(events, &(&1["event"] == "inference_finished" and &1["stage"] == "provider" and
       &1["trace"] == started["trace"]))
     true = Enum.any?(events, &(&1["event"] == "interpretation_finished" and &1["context"] == context and
       &1["status"] == "accepted" and &1["retained"] == true and &1["trace"] == started["trace"]))
+    true = Enum.any?(events, &(&1["event"] == "citation_validation" and &1["trace"] == started["trace"] and
+      &1["status"] == "ok" and &1["group_allowed"] == true and &1["missing_ref_mask"] == 0))
     false = String.contains?(JSON.encode!(snapshot), "def retry_limit")
   end
 

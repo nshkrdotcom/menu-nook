@@ -34,10 +34,16 @@ defmodule NookDesktop.JarvisHost.Trace do
   # Disposable fixture failures are printed before their supervisor stops.
   # Nothing here reads SQLite, raw model responses or work-sample text.
   def print do
-    snapshot = snapshot(128)
+    snapshot = snapshot(1024)
+    rows = snapshot["events"] || []
+    filtered = Enum.reject(rows, &(&1["event"] == "git_command" and &1["status"] == "ok"))
+    selected = Enum.take(filtered, -128)
+    header = snapshot |> Map.delete("events")
+      |> Map.put("omitted_by_print_filter", length(rows) - length(filtered))
+      |> Map.put("omitted_by_print_limit", length(filtered) - length(selected))
     IO.puts("JARVIS_TRACE_BEGIN")
-    IO.puts(JSON.encode!(Map.delete(snapshot, "events")))
-    Enum.each(snapshot["events"] || [], &(IO.puts(JSON.encode!(&1))))
+    IO.puts(JSON.encode!(header))
+    Enum.each(selected, &(IO.puts(JSON.encode!(&1))))
     IO.puts("JARVIS_TRACE_END")
     :ok
   rescue

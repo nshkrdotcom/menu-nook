@@ -148,3 +148,38 @@ metadata-only trace. A reconciled scan is advancing, not current. Do not reset
 frontiers, expand grants, expose raw traces or treat a timeout as success. The
 trace endpoint remains independent of runtime calls. Keep `OPEN` results open;
 older history and sustainable retention are separate functional requirements.
+
+
+## Citation validation and retry diagnosis (D019)
+
+A provider success and decoded JSON are not acceptance. `citation_validation`
+records only request-local citation shape, counts and ordinal masks, correlated
+with the same context, anchor, trace, and actual reconciliation outcome.
+`required_ref_mask`, `returned_ref_mask` and `missing_ref_mask` encode e1 as 1,
+e2 as 2, e3 as 4, etc. For example, required 3 / returned 5 / missing 2 means
+that the summary cited e1 and e3 but omitted mandatory e2. This is an illustrative
+example, not a reconstruction of an unrecorded model response. Also check
+`min_citation_count`, `citation_count`, `unknown_ref_count`, `duplicate_ref_count`,
+`citation_ordered`, `allowed_group_count`, `group_allowed` and `citation_shape`.
+A valid citation group does not establish the factual correctness of the prose.
+No returned citation strings, unknown reference text, prompts or completions are
+recorded. A failed metadata emission must not affect the interpretation result.
+
+The initial work request lists the exact allowed summary groups; the existing
+bounded retry after an anchor/reference validation failure uses one exact group
+containing the same original evidence. Its input omits optional earlier model
+commentary (not any original evidence) to avoid copying older citation labels.
+The retry prompt and schema agree, and the returned group must match exactly in
+addition to existing validation. The stored context identity, original evidence,
+ledger validation, authority fences, two-attempt limit and delays are unchanged.
+Never add missing citations automatically or relax semantic fixture checks.
+The trace preserves known string retry reasons, including anchor/reference/text
+and output-limit failures; do not accept `unclassified` for these known codes.
+The accepted-attempt trace must correlate with its own start, provider result,
+citation check and durable settlement, not the first attempt of the context.
+
+Disposable fixture trace printing takes the full bounded snapshot, filters
+successful routine Git subprocess events, and prints at most the last 128
+remaining events. `omitted_by_print_filter` and `omitted_by_print_limit` are
+additional to ring loss and snapshot omission counters. Preserve the complete
+qualification output. Do not infer absence from a filtered/truncated trace.
