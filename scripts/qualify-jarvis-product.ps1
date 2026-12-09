@@ -2,6 +2,7 @@
 param(
     [string]$JarvisRoot = (Join-Path $HOME 'projects\jarvis'),
     [string[]]$AuthorizeCheckoutHistoryAndLocalRetention = @(),
+    [string]$PreviousFixture = '',
     [switch]$Install
 )
 $ErrorActionPreference = 'Stop'
@@ -16,6 +17,7 @@ $vars = @('Path','MIX_HOME','MIX_ENV','NOOK_JARVIS_APP_PATH','NOOK_JARVIS_GIT_RE
     'NOOK_JARVIS_OLLAMA_MODEL','NOOK_JARVIS_OLLAMA_MODELS',
     'NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED','NOOK_JARVIS_AUTO_BRIEF',
     'NOOK_JARVIS_SMOKE_CHECKOUT','NOOK_JARVIS_SMOKE_PRIVATE_PARENT',
+    'NOOK_JARVIS_PREVIOUS_FIXTURE',
     'NOOK_JARVIS_TEST_GIT','NOOK_JARVIS_TEST_NATIVE',
     'NOOK_JARVIS_PRODUCT_SCOPES','NOOK_JARVIS_PRODUCT_AUTHORITY')
 $saved = @{}
@@ -135,7 +137,24 @@ try {
         & $mix test --include real_checkout --warnings-as-errors
         Check-Exit 'Host and native checkout regressions'
         Gate $stage
+        if ($PreviousFixture) {
+            $old = [IO.Path]::GetFullPath($PreviousFixture)
+            $parent = [IO.Path]::GetFullPath($env:LOCALAPPDATA)
+            if ((Split-Path -Parent $old) -ine $parent -or
+                (Split-Path -Leaf $old) -notmatch '^Nook-Jarvis-Product-[0-9a-f]{32}$') {
+                throw 'PreviousFixture must be a disposable product fixture directly under LOCALAPPDATA.'
+            }
+            if (Test-Path -LiteralPath $old -PathType Container) {
+                $env:NOOK_JARVIS_PREVIOUS_FIXTURE = $old
+                & $mix run --no-start scripts/jarvis_previous_fixture.exs
+                if ($LASTEXITCODE -ne 0) { Write-Host 'Previous fixture diagnostic unavailable.' }
+                Remove-Item Env:NOOK_JARVIS_PREVIOUS_FIXTURE -ErrorAction SilentlyContinue
+            } else {
+                Write-Host 'Previous disposable fixture no longer exists.'
+            }
+        }
         $stage = 'real-independent-product-loop'
+        Write-Host 'START: actual independent local-model product fixture'
         & $mix run --no-start scripts/jarvis_product_smoke.exs
         Check-Exit 'Independent product fixture'
         $fixturePassed = $true

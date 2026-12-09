@@ -100,31 +100,53 @@ defmodule NookJarvisProductSmoke do
   end
 
   defp await_record(project, representation, value, previous \\ nil) do
-    await_record(project, representation, value, previous, System.monotonic_time(:millisecond) + 180_000)
+    IO.puts("WAIT: #{representation} retry limit #{value}; prior #{previous || "none"}")
+    now = System.monotonic_time(:millisecond)
+    await_record(project, representation, value, previous, now + 210_000, now, nil)
   end
 
-  defp await_record(project, representation, value, previous, deadline) do
-    match = Enum.find(accepted(project), fn row ->
+  defp await_record(project, representation, value, previous, deadline, last_report, last_state) do
+    {:ok, view} = Jarvis.world_model(@server, project)
+    match = Enum.find(view["interpretations"], fn row ->
       data = get_in(row, ["context", "evidence", Access.at(0), "data"])
-      data["representation"] == representation and String.contains?(data["text"], "do: " <> value)
+      row["context"]["purpose"] == "interpret_work" and is_map(data) and
+        data["representation"] == representation and String.contains?(data["text"], "do: " <> value)
     end)
-    if match do
-      summary = String.downcase(match["result"]["summary"]["text"])
-      # Require actual numeric values, not a digit inside a hash or citation.
-      # A later observation must also describe the earlier observed value.
-      values = Regex.scan(~r/\b[0-9]+\b/, summary) |> List.flatten()
-      unless String.contains?(summary, "retry") and value in values and
-          (is_nil(previous) or previous in values) do
-        raise "Semantic acceptance failed (expected retry limit #{value}, " <>
-          "prior #{previous || "not applicable"}): #{summary}"
-      end
-      match
+    now = System.monotonic_time(:millisecond)
+    status = if match do
+      Map.take(match, ~w(status reason attempts))
     else
-      if System.monotonic_time(:millisecond) >= deadline do
-        raise "Expected #{representation} for retry limit #{value} not accepted; checkout: #{inspect(H.Checkout.status().results)}; cognition: #{inspect(Jarvis.world_status(@server))}"
-      end
-      Process.sleep(500)
-      await_record(project, representation, value, previous, deadline)
+      %{"status" => "awaiting matching admission",
+        "other_attempts" => Enum.map(view["interpretations"], &Map.take(&1, ~w(status reason attempts)))}
+    end
+    last_report = if status != last_state or now - last_report >= 10_000 do
+      IO.puts("  progress: #{inspect(status)}; remaining #{max(0, div(deadline - now, 1000))}s")
+      now
+    else
+      last_report
+    end
+
+    cond do
+      not is_nil(match) and match["status"] == "accepted" ->
+        summary = String.downcase(match["result"]["summary"]["text"])
+        values = Regex.scan(~r/\b[0-9]+\b/, summary) |> List.flatten()
+        unless String.contains?(summary, "retry") and value in values and
+            (is_nil(previous) or previous in values) do
+          raise "Semantic acceptance failed (expected retry limit #{value}, " <>
+            "prior #{previous || "not applicable"}): #{summary}"
+        end
+        match
+
+      not is_nil(match) and match["status"] in ~w(failed cancelled interrupted) and
+          not Jarvis.Core.WorldModel.Knowledge.checkout_retry_pending?(match) ->
+        raise "Interpretation terminated before acceptance: #{inspect(status)}"
+
+      now >= deadline ->
+        raise "Expected #{representation} for retry limit #{value} not accepted; attempt: #{inspect(status)}; checkout: #{inspect(H.Checkout.status().results)}; cognition: #{inspect(Jarvis.world_status(@server))}"
+
+      true ->
+        Process.sleep(500)
+        await_record(project, representation, value, previous, deadline, last_report, status)
     end
   end
 
