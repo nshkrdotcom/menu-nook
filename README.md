@@ -228,6 +228,8 @@ for the local inference, SQLite and native activity integration.
 
 ---
 
+### Jarvis automatic checkout understanding
+
 Installation and release construction are noninteractive. In the existing
 private Jarvis console, select an enrolled project and use **Allow automatic
 changed-file evidence for this checkout** once if you authorize local reading,
@@ -251,8 +253,6 @@ model preferences are preserved. The ordinary `/jarvis` page presents recent
 accepted checkout interpretations; settings and diagnostics are separate.
 Global pause is persistent; the native desktop observation control continues
 to control that separate observation source.
-
-### Jarvis automatic checkout understanding
 
 After committing both source trees, `scripts/qualify-jarvis-product.ps1`
 qualifies the real native/local-model/SQLite path using a disposable private
