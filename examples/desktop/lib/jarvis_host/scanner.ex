@@ -72,7 +72,7 @@ defmodule NookDesktop.JarvisHost.Scanner do
   # The initial observation covers the twelve newest first-parent commits.
   # Subsequent pages start at the last durably admitted commit, in order.
   # A discontinuity is reported, never silently treated as a fast-forward.
-  def history(project, previous, registry) do
+  def history(project, previous, registry, expected_head \\ nil) do
     with true <- is_nil(previous) or revision?(previous),
          {:ok, path, config} <- history_step(:lookup, GenServer.call(registry, {:lookup, project}, 2_000)),
          {:ok, path} <- history_step(:checkout, validate_root(path, config)),
@@ -81,14 +81,25 @@ defmodule NookDesktop.JarvisHost.Scanner do
          {:ok, facts} <- history_step(:status_parse, parse(raw)),
          {:ok, head} <- history_step(:head, parse_head(raw)),
          :ok <- observed_head(previous, head),
+         :ok <- expected_history_head(head, expected_head),
          {:ok, revisions} <- history_step(:revision_list, run_git(path, config, {:history, previous})),
-         {:ok, chain} <- history_step(:chain, parse_history(revisions, previous, head)),
+         {:ok, chain} <- history_step(:chain, parse_history(revisions, previous, head, not is_nil(expected_head))),
          :ok <- history_step(:tip, history_tip(chain, previous, head)) do
       {:ok, path, config, facts, chain}
     else
       false -> {:error, :invalid_revision}
       {:error, _} = error -> error
     end
+  end
+
+  # Retained repair is tied to the already observed durable frontier. A
+  # moved HEAD is not proof that a retained revision is outside the chain.
+  defp expected_history_head(_, nil), do: :ok
+  defp expected_history_head(head, head), do: :ok
+  defp expected_history_head(head, expected) do
+    Trace.emit(:history_tip, %{component: :scanner, stage: :tip, status: :error,
+      head: head, frontier: expected, check: :head_mismatch})
+    {:error, :checkout_frontier_changed}
   end
 
   defp observed_head(previous, head) do
@@ -119,7 +130,7 @@ defmodule NookDesktop.JarvisHost.Scanner do
     if valid, do: :ok, else: {:error, :history_discontinuity_or_changed}
   end
 
-  def parse_history(raw, previous, head \\ nil) when is_binary(raw) do
+  def parse_history(raw, previous, head \\ nil, classify_off_chain \\ false) when is_binary(raw) do
     rows =
       if String.valid?(raw) and (raw == "" or String.ends_with?(raw, "\n")) do
         raw
@@ -150,7 +161,16 @@ defmodule NookDesktop.JarvisHost.Scanner do
         Trace.emit(:history_chain, %{component: :scanner, stage: :link, status: :error,
           frontier: expected, commit: commit, parent: actual, check: :noncontiguous_chain})
       end
-      if check == :ok, do: {:ok, chain}, else: {:error, :history_discontinuity}
+      cond do
+        check == :ok -> {:ok, chain}
+        # Classify only a complete, internally consistent range ending at
+        # the expected HEAD. A malformed or moving chain remains a failure.
+        classify_off_chain and check == :frontier_not_first_parent and
+            is_binary(head) and chain != [] and is_nil(broken) and
+            length(Enum.uniq_by(chain, &elem(&1, 0))) == length(chain) and last_commit == head ->
+          {:error, :history_not_current_first_parent}
+        true -> {:error, :history_discontinuity}
+      end
     else
       Trace.emit(:history_chain, %{component: :scanner, stage: :chain, frontier: previous, head: head,
         status: :error, check: :malformed_revision_rows, bytes: byte_size(raw)})

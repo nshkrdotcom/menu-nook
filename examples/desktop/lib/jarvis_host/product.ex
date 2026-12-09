@@ -100,7 +100,17 @@ defmodule NookDesktop.JarvisHost.Product do
 
   defp backfill_message(entry, %{"status" => status, "incomplete_commits" => count,
         "work_samples" => used, "capacity" => capacity} = repair) do
-    candidate = case repair["candidate"] do
+    # Only use a classification from a scan of this exact durable frontier.
+    # Retained off-chain gaps remain counted and visible, not "complete".
+    outside = case Map.get(entry, :status) do
+      %{history: :current, observed_frontier: frontier, off_chain: commits} ->
+        if frontier == entry.position["frontier"], do: commits, else: []
+      _ -> []
+    end
+    candidates = repair["candidates"] || []
+    {off_chain, eligible} = Enum.split_with(candidates, &(&1["commit"] in outside))
+    status = if status == "pending" and off_chain != [] and eligible == [], do: "off_current_chain", else: status
+    candidate = case List.first(eligible) do
       %{"commit" => commit, "paths" => paths, "next" => offset} ->
         "; first retained gap #{short_revision(commit)} at #{offset}/#{paths} paths"
       _ -> ""
@@ -112,7 +122,11 @@ defmodule NookDesktop.JarvisHost.Product do
         "; last repair #{short_revision(commit)} admission blocked (" <> history_category(reason) <> ")"
       _ -> ""
     end
-    "Retained history repair: #{status}; #{count} incomplete revisions; #{used}/#{capacity} retained work rows#{candidate}#{failure}."
+    deferred = if off_chain == [], do: "", else:
+      "; #{length(off_chain)} outside observed first-parent chain (retained, not reacquired): " <>
+        Enum.map_join(off_chain, ", ", &short_revision(&1["commit"]))
+    pressure = if used >= capacity, do: "; retained work capacity exhausted; new material admission blocked", else: ""
+    "Retained history repair: #{status}; #{count} incomplete revisions; #{used}/#{capacity} retained work rows#{candidate}#{deferred}#{failure}#{pressure}."
   end
   defp backfill_message(_, _), do: "Retained history repair status unavailable."
 
@@ -136,6 +150,8 @@ defmodule NookDesktop.JarvisHost.Product do
   def message(%{status: %{history: {:committed, remaining, _}}}) when remaining > 0,
     do: "Learning committed history; more revisions remain."
   def message(%{status: %{working: :no_changed_files}}), do: "No uncommitted changes observed at the last checkout scan."
+  def message(%{status: %{working: {:admission_failed, reason}}}),
+    do: "Working evidence admission blocked (" <> history_category(reason) <> ")."
   def message(%{status: %{working: {:working_tree_unavailable, _}}}), do: "Working-tree evidence is temporarily unavailable."
   def message(_), do: "Learning from authorized checkout changes."
 

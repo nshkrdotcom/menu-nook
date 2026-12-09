@@ -280,3 +280,20 @@ report readiness. `report_failed` identifies projection exceptions or exits
 without bodies or messages. `runtime_start_failed` and `store_failure` remain critical
 breadcrumbs. Do not interpret an early HTTP 503 as corruption, silently reset
 the ledger, change grants, or declare readiness from process presence alone.
+
+## D023 — off-chain retained gaps and retention pressure
+
+A retained repair candidate can be outside the current first-parent chain after
+an amend. Only a coherent, unique revision range with a mismatching first parent
+and a tip equal to the expected durable frontier yields
+`history_not_current_first_parent`. The coordinator reports `off_current_chain`
+in the `backfill` stage, keeps the original gap and evidence, and defers that
+candidate for up to five minutes at that exact frontier. A new frontier,
+expiry, authority disconnect or restart permits a fresh check. Malformed ranges,
+moving HEAD, missing objects, denied scope and other errors remain failures,
+not proofs. No off-chain patches are fetched and no gap is marked complete.
+The live report separates these gaps from actionable current-chain repair.
+`checkout_history_full` is backpressure, not permission to delete history.
+The report explicitly shows exhausted retained work capacity and blocked working
+admissions; checkout evidence is not silently evicted. The separate bounded
+interpretation window and scalable longitudinal archive remain open.

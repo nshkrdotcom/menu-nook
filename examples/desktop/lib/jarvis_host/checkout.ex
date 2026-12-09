@@ -8,6 +8,7 @@ defmodule NookDesktop.JarvisHost.Checkout do
   @source "checkout"
   @heartbeat 1_000
   @worker_timeout 150_000
+  @backfill_recheck 300_000
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
   def status, do: GenServer.call(__MODULE__, :status)
@@ -22,7 +23,7 @@ defmodule NookDesktop.JarvisHost.Checkout do
     Process.flag(:trap_exit, true)
     Process.send_after(self(), :poll, 0)
     {:ok, %{generation: nil, seq: 0, projects: [], route: nil, paused: false,
-      configured: false, worker: nil, cursor: %{}, backfill_cursor: %{}, next: nil, index: 0, results: %{}}}
+      configured: false, worker: nil, cursor: %{}, backfill_cursor: %{}, deferred_backfill: %{}, next: nil, index: 0, results: %{}}}
   end
 
   @impl true
@@ -164,7 +165,11 @@ defmodule NookDesktop.JarvisHost.Checkout do
           owner = self()
           token = make_ref()
           cursor = s.cursor[project]
-          repair = next_backfill(get_in(position, ["backfill", "candidates"]) || [], s.backfill_cursor[project])
+          candidates = get_in(position, ["backfill", "candidates"]) || []
+          deferred = s.deferred_backfill[project]
+          {eligible, off_chain} = partition_backfills(candidates, previous, deferred, now)
+          deferred_until = if off_chain != [], do: deferred.expires_at, else: nil
+          repair = next_backfill(eligible, s.backfill_cursor[project])
           trace = Trace.id()
           fields = %{component: :checkout, project: project, trace: trace, generation: generation,
             frontier: previous, commit: get_in(progress, ["commit"]), offset: get_in(progress, ["next"]),
@@ -206,7 +211,8 @@ defmodule NookDesktop.JarvisHost.Checkout do
             end)
           end, [:link, :monitor])
           worker = %{token: token, pid: pid, monitor: monitor, project: project, trace: trace, started: now,
-            generation: generation, previous: previous, deadline: now + @worker_timeout}
+            generation: generation, previous: previous, off_chain: off_chain,
+            deferred_until: deferred_until, deadline: now + @worker_timeout}
           %{s | worker: worker, next: now + H.Work.interval_ms(), index: s.index + 1}
         error ->
           Trace.emit(:checkout_position, Map.merge(Trace.outcome(error), %{component: :checkout, project: project}))
@@ -217,6 +223,19 @@ defmodule NookDesktop.JarvisHost.Checkout do
     end
   end
   defp maybe_launch(s), do: s
+
+  @doc false
+  def partition_backfills(candidates, frontier, deferred, now) do
+    # Proofs are tied to the exact immutable observed tip. No global or
+    # permanent blacklist, and no retained content is removed.
+    commits = case deferred do
+      %{frontier: ^frontier, commits: commits, expires_at: expires_at}
+          when is_binary(frontier) and expires_at > now -> commits
+      _ -> []
+    end
+    {outside, eligible} = Enum.split_with(candidates, &(&1["commit"] in commits))
+    {eligible, Enum.map(outside, & &1["commit"])}
+  end
 
   @doc false
   def next_backfill(candidates, cursor) do
@@ -239,6 +258,8 @@ defmodule NookDesktop.JarvisHost.Checkout do
             {s, {:history_unavailable, :checkout_frontier_changed}, {:admission_failed, :checkout_frontier_changed}}
           {:error, reason} -> {s, :current, {:admission_failed, reason}}
         end
+      {:backfill, _commit, {:error, {:history_stage, :chain, :history_not_current_first_parent}}} ->
+        {s, :current, :off_current_chain}
       {:backfill, _commit, {:error, :checkout_frontier_changed}} ->
         {s, {:history_unavailable, :checkout_frontier_changed}, {:history_unavailable, :checkout_frontier_changed}}
       {:backfill, _commit, {:error, reason}} -> {s, :current, {:history_unavailable, reason}}
@@ -278,8 +299,18 @@ defmodule NookDesktop.JarvisHost.Checkout do
         |> Map.put(:commit, backfill_commit)
         |> Map.merge(status_fields(backfill_status, :backfill)))
     end
+    off_chain = cond do
+      history_status != :current -> []
+      backfill_status == :off_current_chain -> Enum.uniq([backfill_commit | worker.off_chain]) |> Enum.sort()
+      true -> worker.off_chain
+    end
+    expires_at = worker.deferred_until || System.monotonic_time(:millisecond) + @backfill_recheck
+    deferred = if off_chain == [], do: Map.delete(s.deferred_backfill, project),
+      else: Map.put(s.deferred_backfill, project, %{frontier: worker.previous, commits: off_chain,
+        expires_at: expires_at})
+    s = %{s | deferred_backfill: deferred}
     s = if advancing_history?(history_status), do: %{s | next: System.monotonic_time(:millisecond) + @heartbeat}, else: s
-    put_result(s, project, %{history: history_status, working: work_status, backfill: backfill_status,
+    put_result(s, project, %{history: history_status, working: work_status, backfill: backfill_status, off_chain: off_chain,
       backfill_commit: backfill_commit, observed_frontier: if(history_status == :current, do: worker.previous, else: nil),
       finished_at_ms: System.system_time(:millisecond)})
   end
@@ -337,7 +368,7 @@ defmodule NookDesktop.JarvisHost.Checkout do
       Trace.emit(:checkout_connection, Map.merge(Trace.outcome(result), %{component: :checkout,
         stage: :disconnect, generation: s.generation}))
     end
-    %{s | generation: nil, seq: 0, next: nil, cursor: %{}, backfill_cursor: %{}, results: %{}}
+    %{s | generation: nil, seq: 0, next: nil, cursor: %{}, backfill_cursor: %{}, deferred_backfill: %{}, results: %{}}
   end
 
   @impl true

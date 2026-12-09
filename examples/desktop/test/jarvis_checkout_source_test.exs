@@ -10,6 +10,11 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       assert {:ok, [{^a, nil}, {^b, ^a}, {^c, ^b}]} = H.Scanner.parse_history("#{c} #{b}\n#{b} #{a}\n#{a}\n", nil)
       assert {:ok, [{^b, ^a}, {^c, ^b}]} = H.Scanner.parse_history("#{b} #{a}\n#{c} #{b}\n", a)
       assert {:error, :history_discontinuity} = H.Scanner.parse_history("#{c} #{a}\n", b)
+      assert {:error, :history_not_current_first_parent} = H.Scanner.parse_history("#{c} #{a}\n", b, c, true)
+      assert {:error, :history_discontinuity} = H.Scanner.parse_history("#{c} #{a}\n", b, a, true)
+      assert {:error, :history_discontinuity} = H.Scanner.parse_history("#{a}\n#{c} #{b}\n", b, c, true)
+      assert {:error, :history_discontinuity} = H.Scanner.parse_history("#{a}\n#{a} #{a}\n", b, a, true)
+      assert {:error, :invalid_history} = H.Scanner.parse_history("#{c} #{a}", b, c, true)
       assert {:error, :invalid_history} = H.Scanner.parse_history("#{c} #{a}", a)
       assert {:ok, ^c} = H.Scanner.parse_head("# branch.oid #{c}\0# branch.head main\0")
       assert :ok = H.Scanner.history_tip([{c, b}], b, c)
@@ -157,6 +162,21 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       after
         GenServer.stop(seeded)
       end
+      # An amended immutable root is not on the replacement first-parent
+      # chain. Distinguish this proof from a moving frontier, then restore
+      # the original disposable fixture so the existing repair still runs.
+      candidate = %{"commit" => old, "parent" => nil, "paths" => 6, "next" => 0}
+      run.(["-c", "user.name=Jarvis Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "--amend", "-qm", "Superseded legacy sample"])
+      replacement = run.(["rev-parse", "HEAD"])
+      refute replacement == old
+      assert {:error, {:history_stage, :chain, :history_not_current_first_parent}} =
+        H.Work.acquire_backfill(project, replacement, H.Registry, candidate)
+      assert {:error, :checkout_frontier_changed} =
+        H.Work.acquire_backfill(project, old, H.Registry, candidate)
+      run.(["reset", "--hard", old])
+      assert {:ok, restored} = H.Work.acquire_backfill(project, old, H.Registry, candidate)
+      assert restored["commit"] == old and restored["coverage"]["offset"] == 0
       stop_supervised!(H.Registry)
       File.write!(Path.join(repo, "later.ex"), "defmodule Later do\n  def value, do: 42\nend\n")
       run.(["add", "later.ex"])
@@ -205,6 +225,34 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
           flunk("checkout page did not settle: #{inspect(H.Checkout.status().results)}")
         true -> Process.sleep(100); poll_position(project, predicate, deadline)
       end
+    end
+
+    test "off-chain deferral is scoped to the exact frontier and expires" do
+      a = String.duplicate("a", 40)
+      b = String.duplicate("b", 40)
+      c = String.duplicate("c", 40)
+      gap = %{"commit" => a, "paths" => 7, "next" => 0}
+      other = %{"commit" => b, "paths" => 9, "next" => 4}
+      proof = %{frontier: c, commits: [a], expires_at: 500}
+      assert {[other], [a]} == H.Checkout.partition_backfills([gap, other], c, proof, 499)
+      assert {[], [a]} == H.Checkout.partition_backfills([gap], c, proof, 499)
+      assert {[gap, other], []} == H.Checkout.partition_backfills([gap, other], b, proof, 499)
+      assert {[gap, other], []} == H.Checkout.partition_backfills([gap, other], c, proof, 500)
+      assert {[other], []} == H.Checkout.partition_backfills([other], c, proof, 499)
+      entry = %{model_available: true, status: %{history: :current, observed_frontier: c,
+        working: :no_changed_files, off_chain: [a]}, position: %{"frontier" => c,
+          "progress" => nil, "coverage" => %{}, "backfill" => %{"status" => "pending",
+            "incomplete_commits" => 1, "work_samples" => 10, "capacity" => 256,
+            "candidate" => gap, "candidates" => [gap]}}}
+      message = H.Product.position_message(entry)
+      assert message =~ "Retained history repair: off_current_chain; 1 incomplete revisions"
+      assert message =~ "outside observed first-parent chain (retained, not reacquired)"
+      refute message =~ "first retained gap"
+      entry = put_in(entry[:status][:observed_frontier], b)
+      message = H.Product.position_message(entry)
+      assert message =~ "Retained history repair: pending"
+      assert message =~ "first retained gap"
+      refute message =~ "outside observed first-parent chain"
     end
 
     test "history reconciliation needs a retained base on the verified first-parent chain" do

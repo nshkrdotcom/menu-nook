@@ -241,7 +241,7 @@ defmodule NookDesktop.JarvisHost.Work do
         "paths" => count, "next" => offset}) do
     Process.flag(:sensitive, true)
     with :ok <- permitted(registry, project, :checkout),
-         {:ok, root, config, facts, chain} <- H.Scanner.history(project, commit, registry),
+         {:ok, root, config, facts, chain} <- H.Scanner.history(project, commit, registry, frontier),
          :ok <- backfill_tip(chain, commit, frontier),
          {:ok, paths} <- H.Scanner.history_step(:commit_paths, H.Scanner.commit_paths(root, config, commit)),
          true <- (length(paths) == count and offset >= 0 and offset < count) || {:error, :history_page_changed},
