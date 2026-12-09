@@ -210,11 +210,16 @@ try {
     # No browser interaction. Poll a private, no-store local presentation only.
     $deadline = (Get-Date).AddMinutes(6)
     $accepted = @()
+    $settled = @()
+    $lastReport = ''
     do {
         $response = Invoke-WebRequest -Uri 'http://127.0.0.1:47291/jarvis' -UseBasicParsing -TimeoutSec 10 -MaximumRedirection 0
-        $articles = [regex]::Matches($response.Content,'(?s)<article class="jarvis-work-result" data-state="(accepted|learning)">.*?</article>')
+        $articles = [regex]::Matches($response.Content,'(?s)<article class="jarvis-work-result" data-state="(accepted|learning)" data-scan="(pending|settled)">.*?</article>')
         $accepted = @($articles | Where-Object { $_.Groups[1].Value -eq 'accepted' })
-        if ($articles.Count -eq 0 -or ($articles.Count -gt 0 -and $accepted.Count -eq $articles.Count)) { break }
+        $settled = @($articles | Where-Object { $_.Groups[2].Value -eq 'settled' })
+        $report = "Installed report: $($settled.Count)/$($articles.Count) checkout attempts settled; $($accepted.Count)/$($articles.Count) projects with qualified context results."
+        if ($report -ne $lastReport) { Write-Host $report; $lastReport = $report }
+        if ($articles.Count -eq 0 -or ($settled.Count -eq $articles.Count -and $accepted.Count -eq $articles.Count)) { break }
         Start-Sleep -Seconds 5
     } while ((Get-Date) -lt $deadline)
     foreach ($article in $articles) {
@@ -222,10 +227,10 @@ try {
         $text = [Net.WebUtility]::HtmlDecode([regex]::Replace($text,'<[^>]+>',''))
         Write-Host $text.Trim()
     }
-    if ($articles.Count -gt 0 -and $accepted.Count -eq $articles.Count) {
-        Write-Host 'Installed work interpretations available. Evaluate their actual specificity and correctness.'
+    if ($articles.Count -gt 0 -and $settled.Count -eq $articles.Count -and $accepted.Count -eq $articles.Count) {
+        Write-Host 'Installed retained work interpretations and fresh checkout attempt status available. Evaluate specificity, correctness and coverage.'
     } else {
-        Write-Host "OPEN: installed work understanding ($($accepted.Count)/$($articles.Count) projects with accepted results)."
+        Write-Host "OPEN: installed work understanding ($($accepted.Count)/$($articles.Count) projects with qualified context results; $($settled.Count)/$($articles.Count) checkout attempts settled)."
         if ($articles.Count -eq 0) { Write-Host 'No active authorized scopes, or Jarvis is globally paused.' }
     }
 } catch {

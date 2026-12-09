@@ -1,6 +1,6 @@
 defmodule NookDesktop.JarvisHost.World do
   @moduledoc "Trusted adapter from consented coarse native frames to Jarvis world cognition."
-  @compile {:no_warn_undefined, [Jarvis, Jarvis.Host.Activity]}
+  @compile {:no_warn_undefined, [Jarvis, Jarvis.Host.Activity, Jarvis.Core.WorldModel.Knowledge]}
 
   @doc "No background route without an armed pin, explicit opt-in and a qualified local model."
   def background_route(routes, model, automatic?, armed?) do
@@ -89,7 +89,15 @@ defmodule NookDesktop.JarvisHost.World do
 
   @doc "Keep accepted commentary distinct from facts and preserve original citation IDs."
   def latest(view) do
-    rows = Map.get(view, "interpretations", [])
+    rows = Map.get(view, "interpretations", []) |> Enum.reject(fn row ->
+      context = row["context"] || %{}
+      case context["evidence"] do
+        [%{"data" => %{"source_id" => "checkout"}} | _] ->
+          context["purpose"] == "interpret_work" and
+            not Jarvis.Core.WorldModel.Knowledge.checkout_context_related?(context)
+        _ -> false
+      end
+    end)
     work = Enum.filter(rows, &(get_in(&1, ["context", "purpose"]) == "interpret_work"))
     chosen = if work == [], do: rows, else: work
     %{latest: List.first(chosen), accepted: Enum.find(chosen, &(&1["status"] == "accepted"))}

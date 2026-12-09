@@ -203,10 +203,10 @@ defmodule NookDesktop.JarvisHost.Work do
       case chain do
         [] -> {:ok, nil, 0}
         [{commit, parent} | rest] ->
-          with {:ok, paths} <- H.Scanner.commit_paths(root, config, commit),
-               {:ok, offset} <- page_offset(paths, progress),
+          with {:ok, paths} <- H.Scanner.history_step(:commit_paths, H.Scanner.commit_paths(root, config, commit)),
+               {:ok, offset} <- H.Scanner.history_step(:page_position, page_offset(paths, progress)),
                :ok <- permitted(registry, project, :checkout),
-               {:ok, sample} <- commit_sample(project, root, config, commit, parent, paths, facts, registry, offset),
+               {:ok, sample} <- H.Scanner.history_step(:commit_patch, commit_sample(project, root, config, commit, parent, paths, facts, registry, offset)),
                :ok <- permitted(registry, project, :checkout),
                :ok <- unchanged_scope(registry, project, root, config) do
             {:ok, sample, length(rest)}

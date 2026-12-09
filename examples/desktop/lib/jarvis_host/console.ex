@@ -253,7 +253,8 @@ defmodule NookDesktop.JarvisHost.Console do
         ["<section><p class=\"jarvis-summary\">", e(summary), "</p><p>",
           e(H.Product.coverage(row)), "</p></section>"]
       end)
-      ["<article class=\"jarvis-work-result\" data-state=\"", state, "\"><h2>", e(entry.label),
+      scan = if is_nil(entry.status), do: "pending", else: "settled"
+      ["<article class=\"jarvis-work-result\" data-state=\"", state, "\" data-scan=\"", scan, "\"><h2>", e(entry.label),
        "</h2><p>", e(H.Product.message(entry)), "</p>", records, "</article>"]
     end)
     description = cond do

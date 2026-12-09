@@ -70,21 +70,25 @@ defmodule NookDesktop.JarvisHost.Scanner do
   # A discontinuity is reported, never silently treated as a fast-forward.
   def history(project, previous, registry) do
     with true <- is_nil(previous) or revision?(previous),
-         {:ok, path, config} <- GenServer.call(registry, {:lookup, project}, 2_000),
-         {:ok, path} <- validate_root(path, config),
-         :ok <- history_scope(path, config),
-         {:ok, raw} <- status(path, config),
-         {:ok, facts} <- parse(raw),
-         {:ok, head} <- parse_head(raw),
-         {:ok, revisions} <- run_git(path, config, {:history, previous}),
-         {:ok, chain} <- parse_history(revisions, previous),
-         :ok <- history_tip(chain, previous, head) do
+         {:ok, path, config} <- history_step(:lookup, GenServer.call(registry, {:lookup, project}, 2_000)),
+         {:ok, path} <- history_step(:checkout, validate_root(path, config)),
+         :ok <- history_step(:policy, history_scope(path, config)),
+         {:ok, raw} <- history_step(:status, status(path, config)),
+         {:ok, facts} <- history_step(:status_parse, parse(raw)),
+         {:ok, head} <- history_step(:head, parse_head(raw)),
+         {:ok, revisions} <- history_step(:revision_list, run_git(path, config, {:history, previous})),
+         {:ok, chain} <- history_step(:chain, parse_history(revisions, previous)),
+         :ok <- history_step(:tip, history_tip(chain, previous, head)) do
       {:ok, path, config, facts, chain}
     else
       false -> {:error, :invalid_revision}
       {:error, _} = error -> error
     end
   end
+
+  @doc false
+  def history_step(stage, {:error, reason}), do: {:error, {:history_stage, stage, reason}}
+  def history_step(_, result), do: result
 
   def parse_head(raw) when is_binary(raw) do
     case for(<<"# branch.oid ", oid::binary>> <- :binary.split(raw, <<0>>, [:global]), do: oid) do

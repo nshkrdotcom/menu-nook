@@ -16,6 +16,12 @@ defmodule NookJarvisProductSmoke do
     :ok = H.Registry.checkout_grant(project, true)
     GenServer.stop(registry)
 
+    # An unrelated intervening commit is real work, but not evidence of
+    # the retry policy's value. It must not inherit the retry summary.
+    File.write!(Path.join(fixture, "cache_policy.ex"), "defmodule CachePolicy do\n  def cache_lifetime, do: 90\nend\n")
+    git!(config.git, fixture, ["add", "cache_policy.ex"])
+    git!(config.git, fixture, ["-c", "user.name=Jarvis Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Add cache policy"])
+
     {:ok, supervisor} = H.Supervisor.start_link(config)
     try do
       first = await_record(project, "git_commit", "3")
@@ -26,8 +32,19 @@ defmodule NookJarvisProductSmoke do
       {:ok, head} = Jarvis.checkout_frontier(@server, project)
       true = is_binary(head)
 
+      unrelated = await_record(project, "git_commit", "90", nil, "cache")
+      [_] = unrelated["context"]["evidence"]
+      false = String.contains?(String.downcase(unrelated["result"]["summary"]["text"]), "retry")
+      print_summary(unrelated)
+      IO.puts("PASS: unrelated committed work has its own anchor")
+
       write(resource, 5)
       second = await_record(project, "git_diff", "5", "3")
+      true = Enum.all?(second["context"]["evidence"], fn row ->
+        not String.contains?(row["data"]["text"], "cache_lifetime")
+      end)
+      false = String.contains?(String.downcase(second["result"]["summary"]["text"]), "cache")
+      IO.puts("PASS: retry edit excludes unrelated cache evidence")
       print_summary(second)
       true = length(second["result"]["summary"]["evidence_ids"]) >= 2
       write(resource, 7)
@@ -51,7 +68,7 @@ defmodule NookJarvisProductSmoke do
     {:ok, supervisor} = H.Supervisor.start_link(config)
     try do
       before = accepted(project)
-      true = length(before) >= 4
+      true = length(before) >= 5
       ids = Enum.map(before, & &1["id"]) |> Enum.sort()
       Process.sleep(H.Work.interval_ms() + 2_000)
       ^ids = accepted(project) |> Enum.map(& &1["id"]) |> Enum.sort()
@@ -99,13 +116,13 @@ defmodule NookJarvisProductSmoke do
     Enum.filter(view["interpretations"], &(&1["status"] == "accepted" and &1["context"]["purpose"] == "interpret_work"))
   end
 
-  defp await_record(project, representation, value, previous \\ nil) do
-    IO.puts("WAIT: #{representation} retry limit #{value}; prior #{previous || "none"}")
+  defp await_record(project, representation, value, previous \\ nil, concept \\ "retry") do
+    IO.puts("WAIT: #{representation} #{concept} value #{value}; prior #{previous || "none"}")
     now = System.monotonic_time(:millisecond)
-    await_record(project, representation, value, previous, now + 210_000, now, nil)
+    await_record(project, representation, value, previous, concept, now + 210_000, now, nil)
   end
 
-  defp await_record(project, representation, value, previous, deadline, last_report, last_state) do
+  defp await_record(project, representation, value, previous, concept, deadline, last_report, last_state) do
     {:ok, view} = Jarvis.world_model(@server, project)
     match = Enum.find(view["interpretations"], fn row ->
       data = get_in(row, ["context", "evidence", Access.at(0), "data"])
@@ -130,9 +147,9 @@ defmodule NookJarvisProductSmoke do
       not is_nil(match) and match["status"] == "accepted" ->
         summary = String.downcase(match["result"]["summary"]["text"])
         values = Regex.scan(~r/\b[0-9]+\b/, summary) |> List.flatten()
-        unless String.contains?(summary, "retry") and value in values and
+        unless String.contains?(summary, concept) and value in values and
             (is_nil(previous) or previous in values) do
-          raise "Semantic acceptance failed (expected retry limit #{value}, " <>
+          raise "Semantic acceptance failed (expected #{concept} value #{value}, " <>
             "prior #{previous || "not applicable"}): #{summary}"
         end
         match
@@ -142,11 +159,11 @@ defmodule NookJarvisProductSmoke do
         raise "Interpretation terminated before acceptance: #{inspect(status)}"
 
       now >= deadline ->
-        raise "Expected #{representation} for retry limit #{value} not accepted; attempt: #{inspect(status)}; checkout: #{inspect(H.Checkout.status().results)}; cognition: #{inspect(Jarvis.world_status(@server))}"
+        raise "Expected #{representation} for #{concept} value #{value} not accepted; attempt: #{inspect(status)}; checkout: #{inspect(H.Checkout.status().results)}; cognition: #{inspect(Jarvis.world_status(@server))}"
 
       true ->
         Process.sleep(500)
-        await_record(project, representation, value, previous, deadline, last_report, status)
+        await_record(project, representation, value, previous, concept, deadline, last_report, status)
     end
   end
 
