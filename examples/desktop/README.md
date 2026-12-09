@@ -229,3 +229,14 @@ should show an accepted interpretation, an evidence citation and the actual
 model. Pause from the tray to clear the live world view; retained knowledge is
 not erased. This actual native walkthrough is separate from the synthetic
 Windows smoke; no long soak or multimodal work is required.
+
+
+### Automatic changed-file evidence
+
+The existing private console exposes **Allow automatic changed-file evidence
+for this checkout** for enrolled projects. This explicit permission enables
+local bounded changed-resource evidence and retention during ordinary work
+with a pinned checkout, armed activity and the qualified automatic model.
+No per-file or application setup, manual scan, manual cognition or forced
+idle is required. Deployment preserves the existing profile and model.
+Revocation stops new acquisition; forgetting retained records is separate.

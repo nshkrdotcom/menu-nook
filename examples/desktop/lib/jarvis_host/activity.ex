@@ -10,6 +10,7 @@ defmodule NookDesktop.JarvisHost.Activity do
   def pin(id), do: GenServer.call(__MODULE__, {:pin, id}, 10_000)
   def model(name), do: GenServer.call(__MODULE__, {:model, name}, 10_000)
   def automatic(value), do: GenServer.call(__MODULE__, {:automatic, value}, 10_000)
+  def work_permission(project, allowed), do: GenServer.call(__MODULE__, {:work_permission, project, allowed}, 10_000)
   def note(project, text), do: GenServer.call(__MODULE__, {:note, project, text}, 10_000)
   def review(project, note), do: GenServer.call(__MODULE__, {:review, project, note}, 10_000)
   def world(project), do: GenServer.call(__MODULE__, {:world, project}, 10_000)
@@ -35,14 +36,14 @@ defmodule NookDesktop.JarvisHost.Activity do
       routes: routes, note: nil, last_review: nil, card_revision: nil, native_card_live: false,
       blocked_boot: nil, host_paused: false, transport_paused: not is_nil(config.helper), live: false,
       background_route: nil, background_error: nil,
-      work: nil, work_next: nil, work_status: :disabled}}
+      work: nil, work_next: nil, work_cursor: nil, work_seen: %{}, work_status: :disabled}}
   end
 
   @impl true
   def handle_call(:status, _, s) do
     status = Map.take(s, [:pin, :model, :routes, :auto_review, :live, :host_paused,
       :transport_paused, :native_card_live, :background_route, :background_error, :work_status])
-    status = Map.merge(status, %{work_grant: Map.get(s.config, :work_grant),
+    status = Map.merge(status, %{work_grant: work_grant(s), work_permission: H.Registry.work_permission(s.pin),
       foreground_application: if(armed?(s), do: s.frame && Map.get(s.frame, :application), else: nil)})
     {:reply, status, s}
   end
@@ -65,6 +66,21 @@ defmodule NookDesktop.JarvisHost.Activity do
   end
   def handle_call({:automatic, auto}, _, s) when is_boolean(auto),
     do: change_preferences(s, %{auto_review: auto}, auto != s.auto_review)
+  def handle_call({:work_permission, project, allowed}, _, s) when is_boolean(allowed) do
+    case H.Registry.work_permission(project, allowed) do
+      :ok ->
+        # A serialized permission change invalidates the old binding before a
+        # subsequent poll can confirm an in-flight result.
+        next = if s.pin == project do
+          H.Session.invalidate_previews()
+          disconnect(s)
+        else
+          s
+        end
+        {:reply, :ok, next}
+      error -> {:reply, error, s}
+    end
+  end
   def handle_call({:note, project, text}, _, s) do
     if armed?(s) and s.pin == project and is_binary(text) and String.valid?(text) and
         byte_size(text) <= 1024 and not String.contains?(text, <<0>>) do
@@ -173,7 +189,7 @@ defmodule NookDesktop.JarvisHost.Activity do
   defp maybe_review(%{auto_review: true, pin: pin} = s) when is_binary(pin) do
     # A scoped active-work grant uses the central Jarvis attention lifecycle,
     # not the old polling-driven automatic review model as a second scheduler.
-    if armed?(s) and is_nil(Map.get(s.config, :work_grant)) do
+    if armed?(s) and is_nil(work_grant(s)) do
       case Jarvis.review(@server, pin, route(s), :automatic, s.note) do
         {:ok, %{"id" => id}} when id != s.last_review -> %{s | note: nil, last_review: id}
         _ -> s
@@ -185,22 +201,34 @@ defmodule NookDesktop.JarvisHost.Activity do
   defp maybe_review(s), do: s
 
   defp work_grant(s) do
-    case Map.get(s.config, :work_grant) do
-      %{"project_id" => project} = grant when project == s.pin ->
-        if not s.host_paused and H.Work.valid_grant?(grant) and
-            H.World.background_route(s.routes, s.model, s.auto_review, true), do: grant
-      _ -> nil
+    if is_binary(s.pin) and not s.host_paused and H.World.background_route(s.routes, s.model, s.auto_review, true) do
+      case H.Registry.work_permission(s.pin) do
+        :allowed -> H.Work.project_grant(s.pin)
+        :denied -> nil
+        :unset ->
+          # Do not broaden older exact grants without an explicit permission.
+          case Map.get(s.config, :work_grant) do
+            %{"project_id" => project} = grant when project == s.pin ->
+              if H.Work.valid_grant?(grant), do: grant
+            _ -> nil
+          end
+      end
     end
   end
 
   defp work_poll(s) do
     grant = work_grant(s)
     cond do
-      not armed?(s) or is_nil(s.background_route) or is_nil(grant) ->
+      not armed?(s) or is_nil(s.background_route) ->
         %{cancel_work(s) | work_status: :disabled}
 
-      s.frame.state != :active or not s.frame.engaged or
-          Map.get(s.frame, :application) != grant["application"] ->
+      is_nil(grant) ->
+        %{cancel_work(s) | work_status: :authorization_required}
+
+      s.frame.state != :active or not s.frame.engaged ->
+        %{cancel_work(s) | work_status: :waiting_for_activity}
+
+      not is_nil(grant["application"]) and Map.get(s.frame, :application) != grant["application"] ->
         %{cancel_work(s) | work_status: :waiting_for_approved_application}
 
       s.pin not in H.Registry.ids() ->
@@ -222,7 +250,7 @@ defmodule NookDesktop.JarvisHost.Activity do
     owner = self()
     token = make_ref()
     {pid, monitor} = spawn_monitor(fn ->
-      result = H.Work.acquire(grant, H.Registry)
+      result = if H.Work.project_grant?(grant), do: H.Work.acquire_project(grant, H.Registry, s.work_cursor), else: H.Work.acquire(grant, H.Registry)
       send(owner, {:work_result, token, result})
     end)
     work = %{token: token, pid: pid, monitor: monitor, result: nil,
@@ -236,6 +264,19 @@ defmodule NookDesktop.JarvisHost.Activity do
     if work.boot == s.frame.boot and work.generation == s.generation and work.project == s.pin and
         work.grant == grant and work.route == s.background_route do
       case work.result do
+        {:ok, samples, cursor, status, facts, active} ->
+          seen = Map.take(s.work_seen, active)
+          fresh = Enum.reject(samples, fn sample ->
+            seen[sample["resource_id"]] == {sample["representation"], sample["content_sha256"]}
+          end)
+          case H.World.checkout_work(@server, @source, s.generation, s.seq, s.pin, facts, fresh) do
+            {:ok, seq} ->
+              seen = Enum.reduce(fresh, seen, fn sample, acc ->
+                Map.put(acc, sample["resource_id"], {sample["representation"], sample["content_sha256"]})
+              end)
+              %{s | seq: seq, work_cursor: cursor, work_seen: seen, work_status: status}
+            _ -> %{s | work_status: :sample_rejected}
+          end
         {:ok, sample} ->
           case H.World.work_sample(@server, @source, s.generation, s.seq, s.pin, sample) do
             {:ok, seq} -> %{s | seq: seq, work_status: :sample_admitted}
@@ -356,6 +397,6 @@ defmodule NookDesktop.JarvisHost.Activity do
     Jarvis.configure_background(@server, nil)
     if s.generation, do: Jarvis.disconnect_source(@server, @source, s.generation)
     %{s | generation: nil, seq: 0, note: nil, last_review: nil, card_revision: nil,
-      native_card_live: false, background_route: nil, background_error: nil, work_next: nil, work_status: :disabled}
+      native_card_live: false, background_route: nil, background_error: nil, work_next: nil, work_cursor: nil, work_seen: %{}, work_status: :disabled}
   end
 end

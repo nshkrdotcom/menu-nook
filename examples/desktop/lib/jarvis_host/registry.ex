@@ -14,13 +14,15 @@ defmodule NookDesktop.JarvisHost.Registry do
   def enroll(path), do: GenServer.call(__MODULE__, {:enroll, path}, 30_000)
   def preferences, do: GenServer.call(__MODULE__, :preferences)
   def preferences(value), do: GenServer.call(__MODULE__, {:preferences, value})
+  def work_permission(id), do: GenServer.call(__MODULE__, {:work_permission, id})
+  def work_permission(id, allowed), do: GenServer.call(__MODULE__, {:work_permission, id, allowed})
   def remove(id), do: GenServer.call(__MODULE__, {:remove, id})
 
   @impl true
   def init(config) do
     Process.flag(:sensitive, true)
     with {:ok, db} <- SQL.open(Path.join(config.dir, "projects.sqlite3")),
-         :ok <- SQL.execute(db, "PRAGMA busy_timeout=100; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, forgetting INTEGER NOT NULL DEFAULT 0 CHECK(forgetting IN (0,1))); CREATE TABLE IF NOT EXISTS desktop_preferences(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);"),
+         :ok <- SQL.execute(db, "PRAGMA busy_timeout=100; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, forgetting INTEGER NOT NULL DEFAULT 0 CHECK(forgetting IN (0,1))); CREATE TABLE IF NOT EXISTS desktop_preferences(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS work_permissions(project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, allowed INTEGER NOT NULL CHECK(allowed IN (0,1)));"),
          {:ok, stmt} <- SQL.prepare(db, "SELECT id,path,forgetting FROM projects LIMIT 257") do
       result = load(db, stmt, %{})
       SQL.release(db, stmt)
@@ -86,6 +88,40 @@ defmodule NookDesktop.JarvisHost.Registry do
       end
     else
       {:reply, {:error, :invalid_preferences}, s}
+    end
+  end
+
+  def handle_call({:work_permission, id}, _, s) do
+    value = if Map.has_key?(active(s), id) do
+      with {:ok, stmt} <- SQL.prepare(s.db, "SELECT allowed FROM work_permissions WHERE project_id=?") do
+        try do
+          with :ok <- SQL.bind(stmt, [id]) do
+            case SQL.step(s.db, stmt) do
+              {:row, [1]} -> :allowed
+              {:row, [0]} -> :denied
+              :done -> :unset
+              _ -> :denied
+            end
+          else
+            _ -> :denied
+          end
+        after
+          SQL.release(s.db, stmt)
+        end
+      else
+        _ -> :denied
+      end
+    else
+      :denied
+    end
+    {:reply, value, s}
+  end
+  def handle_call({:work_permission, id, allowed}, _, s) when is_boolean(allowed) do
+    if Map.has_key?(active(s), id) do
+      result = write(s.db, "INSERT INTO work_permissions(project_id,allowed) VALUES (?,?) ON CONFLICT(project_id) DO UPDATE SET allowed=excluded.allowed", [id, if(allowed, do: 1, else: 0)])
+      {:reply, result, s}
+    else
+      {:reply, {:error, :unknown_project}, s}
     end
   end
 

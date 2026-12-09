@@ -783,13 +783,39 @@ static int exchange(void)
     return ok ? 0 : 1;
 }
 
-/* Only the fixed Git status invocation is supported. Create suspended, place in
-   kill-on-close job, then run; cap bytes and deadline before returning output. */
-static int scan(const WCHAR *git, const WCHAR *root, BOOL config)
+/* All Git operations use fixed read-only commands. The work diff is a
+   literal pathspec, with external diff and text conversion disabled. Keep a
+   verified ordinary target handle open while Git reads the worktree. */
+typedef enum { SCAN_STATUS, SCAN_CONFIG, SCAN_WORK_STATUS, SCAN_WORK_DIFF } ScanKind;
+static HANDLE open_work_file(const WCHAR *root, const WCHAR *relative, BOOL project,
+    BY_HANDLE_FILE_INFORMATION *info);
+
+static int scan(const WCHAR *git, const WCHAR *root, ScanKind kind, const WCHAR *relative)
 {
-    WCHAR exe[MAX_PATH], path[MAX_PATH], command[2048];
-    if (!ordinary_path(git, FALSE, exe) || !checkout(root, path) || _wcsicmp(wcsrchr(exe, L'\\') ? wcsrchr(exe, L'\\') + 1 : exe, L"git.exe") ||
-        FAILED(StringCchPrintfW(command, ARRAYSIZE(command), L"\"%s\" --no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c status.submoduleSummary=false -C \"%s\" --git-dir=\"%s\\.git\" --work-tree=\"%s\" %s", exe, path, path, path, config ? L"config --local --null --list --no-includes" : L"status --porcelain=v2 -z --branch --untracked-files=normal --ignore-submodules=all --no-renames --no-ahead-behind"))) return 1;
+    WCHAR exe[MAX_PATH], path[MAX_PATH], command[2048], tail[512];
+    HANDLE target = INVALID_HANDLE_VALUE;
+    if (!ordinary_path(git, FALSE, exe) || !checkout(root, path) ||
+        _wcsicmp(wcsrchr(exe, L'\\') ? wcsrchr(exe, L'\\') + 1 : exe, L"git.exe")) return 1;
+    if (kind == SCAN_WORK_DIFF) {
+        BY_HANDLE_FILE_INFORMATION info;
+        target = open_work_file(path, relative, TRUE, &info);
+        if (target == INVALID_HANDLE_VALUE) return 1;
+        if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
+                L"diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --unified=3 HEAD -- \"%s\"", relative))) {
+            CloseHandle(target);
+            return 1;
+        }
+    } else {
+        const WCHAR *args = kind == SCAN_CONFIG ? L"config --local --null --list --no-includes" :
+            kind == SCAN_WORK_STATUS ? L"status --porcelain=v2 -z --branch --untracked-files=all --ignore-submodules=all --no-renames --no-ahead-behind" :
+            L"status --porcelain=v2 -z --branch --untracked-files=normal --ignore-submodules=all --no-renames --no-ahead-behind";
+        if (FAILED(StringCchCopyW(tail, ARRAYSIZE(tail), args))) return 1;
+    }
+    if (FAILED(StringCchPrintfW(command, ARRAYSIZE(command),
+            L"\"%s\" --no-optional-locks --literal-pathspecs --no-pager -c core.fsmonitor=false -c core.untrackedCache=false -c status.submoduleSummary=false -C \"%s\" --git-dir=\"%s\\.git\" --work-tree=\"%s\" %s", exe, path, path, path, tail))) {
+        if (target != INVALID_HANDLE_VALUE) CloseHandle(target);
+        return 1;
+    }
     HANDLE job = CreateJobObjectW(NULL, NULL), read = NULL, write = NULL, nul = INVALID_HANDLE_VALUE;
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -815,7 +841,7 @@ static int scan(const WCHAR *git, const WCHAR *root, BOOL config)
         TerminateProcess(child.hProcess, 1);
         goto done;
     }
-    ULONGLONG deadline = GetTickCount64() + (config ? 2000u : 10000u);
+    ULONGLONG deadline = GetTickCount64() + (kind == SCAN_CONFIG ? 2000u : kind == SCAN_WORK_DIFF ? 3000u : 10000u);
     while (GetTickCount64() < deadline) {
         DWORD available = 0, n = 0;
         BOOL finished = WaitForSingleObject(child.hProcess, 0) == WAIT_OBJECT_0;
@@ -840,6 +866,8 @@ done:
     if (write) CloseHandle(write);
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     if (result == 0 && (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), output, total, &written, NULL) || written != total)) result = 1;
+    if (target != INVALID_HANDLE_VALUE) CloseHandle(target);
+    if (output) SecureZeroMemory(output, MAX_SCAN);
     free(output);
     return result;
 }
@@ -855,10 +883,10 @@ static int ok_result(BOOL valid)
     return 0;
 }
 
-/* Bounded local resource observation. The trusted host supplies a single
-   explicitly granted project-relative source/document path. Reject reparse
-   components, alternate streams, device names, multi-linked files and races. */
-static BOOL safe_relative(const WCHAR *relative)
+/* Bounded local resource observation. The host resolves an explicitly
+   authorized checkout and a literal relative path. Reject reparse components,
+   alternate streams, device names, multi-linked files and nonordinary handles. */
+static BOOL safe_relative(const WCHAR *relative, BOOL project)
 {
     size_t len = wcslen(relative);
     if (!len || len > 128 || relative[0] == L'/' || relative[len - 1] == L'/') return FALSE;
@@ -867,42 +895,65 @@ static BOOL safe_relative(const WCHAR *relative)
         WCHAR c = *p;
         if (c == L'/' || c == 0) {
             size_t n = (size_t)(p - part);
-            if (!n || part[0] == L'.' || part[n - 1] == L'.') return FALSE;
+            if (!n || part[0] == L'.' || part[0] == L' ' || part[n - 1] == L'.' || part[n - 1] == L' ') return FALSE;
+            size_t stem = 0;
+            while (stem < n && part[stem] != L'.') ++stem;
+            if ((stem == 3 && (!_wcsnicmp(part, L"con", 3) || !_wcsnicmp(part, L"prn", 3) ||
+                 !_wcsnicmp(part, L"aux", 3) || !_wcsnicmp(part, L"nul", 3))) ||
+                (stem == 4 && (!_wcsnicmp(part, L"com", 3) || !_wcsnicmp(part, L"lpt", 3)) &&
+                 part[3] >= L'0' && part[3] <= L'9')) return FALSE;
             if (!c) break;
             part = p + 1;
         } else if (!((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') ||
-                     (c >= L'0' && c <= L'9') || c == L'_' || c == L'-' || c == L'.')) return FALSE;
+                     (c >= L'0' && c <= L'9') || c == L'_' || c == L'-' || c == L'.' ||
+                     (project && c == L' '))) return FALSE;
     }
+    if (project) return TRUE;
     const WCHAR *ext = wcsrchr(part, L'.');
     return ext && (!_wcsicmp(ext, L".ex") || !_wcsicmp(ext, L".exs") || !_wcsicmp(ext, L".c") ||
         !_wcsicmp(ext, L".h") || !_wcsicmp(ext, L".md") || !_wcsicmp(ext, L".txt") || !_wcsicmp(ext, L".py") ||
         !_wcsicmp(ext, L".js") || !_wcsicmp(ext, L".ts"));
 }
 
-static int work_read(const WCHAR *root, const WCHAR *relative)
+static HANDLE open_work_file(const WCHAR *root, const WCHAR *relative, BOOL project,
+    BY_HANDLE_FILE_INFORMATION *info)
 {
     WCHAR base[MAX_PATH], full[MAX_PATH], checked[MAX_PATH], final[MAX_PATH + 4], expected[MAX_PATH + 4];
-    if (!safe_relative(relative) || !checkout(root, base) ||
-        FAILED(StringCchPrintfW(full, MAX_PATH, L"%s\\%s", base, relative))) return 1;
+    if (!safe_relative(relative, project) || !checkout(root, base) ||
+        FAILED(StringCchPrintfW(full, MAX_PATH, L"%s\\%s", base, relative))) return INVALID_HANDLE_VALUE;
     for (WCHAR *p = full; *p; ++p) if (*p == L'/') *p = L'\\';
     if (!ordinary_path(full, FALSE, checked) || _wcsicmp(full, checked) ||
-        FAILED(StringCchPrintfW(expected, ARRAYSIZE(expected), L"\\\\?\\%s", checked))) return 1;
+        FAILED(StringCchPrintfW(expected, ARRAYSIZE(expected), L"\\\\?\\%s", checked))) return INVALID_HANDLE_VALUE;
     HANDLE file = CreateFileW(checked, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-    if (file == INVALID_HANDLE_VALUE) return 1;
-    char data[2048];
-    DWORD read = 0, written = 0;
-    BY_HANDLE_FILE_INFORMATION info;
+    if (file == INVALID_HANDLE_VALUE) return file;
     DWORD name_len = GetFinalPathNameByHandleW(file, final, (DWORD)ARRAYSIZE(final), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    BOOL ok = name_len > 0 && name_len < (DWORD)ARRAYSIZE(final) && !_wcsicmp(final, expected) &&
-        GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info) &&
-        !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
-        info.nNumberOfLinks == 1 && info.nFileSizeHigh == 0 && info.nFileSizeLow > 0 &&
-        info.nFileSizeLow <= (DWORD)sizeof(data) && ordinary_path(full, FALSE, checked) &&
-        ReadFile(file, data, info.nFileSizeLow, &read, NULL) && read == info.nFileSizeLow;
+    if (!name_len || name_len >= (DWORD)ARRAYSIZE(final) || _wcsicmp(final, expected) ||
+        GetFileType(file) != FILE_TYPE_DISK || !GetFileInformationByHandle(file, info) ||
+        (info->dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
+        info->nNumberOfLinks != 1 || !ordinary_path(full, FALSE, checked)) {
+        CloseHandle(file);
+        return INVALID_HANDLE_VALUE;
+    }
+    return file;
+}
+
+static int work_read(const WCHAR *root, const WCHAR *relative, BOOL project)
+{
+    BY_HANDLE_FILE_INFORMATION info;
+    HANDLE file = open_work_file(root, relative, project, &info);
+    if (file == INVALID_HANDLE_VALUE) return 1;
+    DWORD limit = project ? MAX_SCAN : 2048u;
+    DWORD read = 0, written = 0;
+    BOOL ok = info.nFileSizeHigh == 0 && info.nFileSizeLow <= limit &&
+        (project || info.nFileSizeLow > 0);
+    char *data = ok ? malloc(info.nFileSizeLow ? info.nFileSizeLow : 1u) : NULL;
+    if (!data) ok = FALSE;
+    if (ok) ok = ReadFile(file, data, info.nFileSizeLow, &read, NULL) && read == info.nFileSizeLow;
     CloseHandle(file);
     if (ok) ok = WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), data, read, &written, NULL) && written == read;
-    SecureZeroMemory(data, sizeof(data));
+    if (data) SecureZeroMemory(data, info.nFileSizeLow);
+    free(data);
     return ok ? 0 : 1;
 }
 
@@ -912,8 +963,11 @@ int jarvis_native_helper(int argc, WCHAR **argv)
     if (argc == 2 && !wcscmp(argv[1], L"--jarvis-exchange")) return exchange();
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-profile-check")) return ok_result(profile_check(argv[2]));
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-checkout")) return ok_result(checkout(argv[2], checked));
-    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-work-read")) return work_read(argv[2], argv[3]);
-    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-scan")) return scan(argv[2], argv[3], FALSE);
-    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-config")) return scan(argv[2], argv[3], TRUE);
+    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-work-read")) return work_read(argv[2], argv[3], FALSE);
+    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-work-excerpt")) return work_read(argv[2], argv[3], TRUE);
+    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-scan")) return scan(argv[2], argv[3], SCAN_STATUS, NULL);
+    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-work-status")) return scan(argv[2], argv[3], SCAN_WORK_STATUS, NULL);
+    if (argc == 5 && !wcscmp(argv[1], L"--jarvis-work-diff")) return scan(argv[2], argv[3], SCAN_WORK_DIFF, argv[4]);
+    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-config")) return scan(argv[2], argv[3], SCAN_CONFIG, NULL);
     return 1;
 }

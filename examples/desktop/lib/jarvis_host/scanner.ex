@@ -9,6 +9,7 @@ defmodule NookDesktop.JarvisHost.Scanner do
     reset = for {k, _} <- System.get_env(), String.starts_with?(String.upcase(k), "GIT_"),
       do: {String.to_charlist(k), false}
     overrides = [{~c"GIT_TERMINAL_PROMPT", ~c"0"}, {~c"GIT_OPTIONAL_LOCKS", ~c"0"},
+      {~c"GIT_NO_LAZY_FETCH", ~c"1"}, {~c"GIT_ALLOW_PROTOCOL", ~c""},
       {~c"GIT_CONFIG_COUNT", ~c"0"}, {~c"GIT_CONFIG_NOSYSTEM", ~c"1"},
       {~c"GIT_CONFIG_GLOBAL", if(match?({:win32, _}, :os.type()), do: ~c"NUL", else: ~c"/dev/null")}]
     Map.to_list(Map.merge(Map.new(reset), Map.new(overrides)))
@@ -27,6 +28,63 @@ defmodule NookDesktop.JarvisHost.Scanner do
     _ -> {:error, :scan_unavailable}
   catch
     :exit, _ -> {:error, :scan_unavailable}
+  end
+
+  # Discovery is from fixed Git status, not model-generated locators.
+  def work_changes(project, registry) do
+    with {:ok, path, config} <- GenServer.call(registry, {:lookup, project}, 2_000),
+         {:ok, path} <- validate_root(path, config),
+         {:ok, raw} <- status(path, config),
+         {:ok, facts} <- parse(raw),
+         {:ok, discovery} <- status(path, config, :work_status),
+         {:ok, _discovery_facts, paths} <- work_paths(discovery) do
+      {:ok, path, config, facts, paths}
+    else
+      _ -> {:error, :scan_unavailable}
+    end
+  rescue
+    _ -> {:error, :scan_unavailable}
+  catch
+    :exit, _ -> {:error, :scan_unavailable}
+  end
+
+  def work_diff(path, config, relative) do
+    with true <- NookDesktop.JarvisHost.Work.safe_project_path?(relative),
+         {:ok, raw} <- run_git(path, config, :config),
+         true <- safe_config?(raw),
+         {:ok, diff} <- run_git(path, config, {:work_diff, relative}) do
+      {:ok, diff}
+    else
+      _ -> {:error, :diff_unavailable}
+    end
+  end
+
+  def work_paths(raw) do
+    with {:ok, facts} <- parse(raw) do
+      paths = raw |> :binary.split(<<0>>, [:global]) |> Enum.flat_map(fn record ->
+        if String.valid?(record) do
+          case String.split(record, " ", parts: 9) do
+            ["1", _, _, _, _, mode, _, _, path] when mode in ["100644", "100755"] ->
+              [{path, :tracked}]
+            ["1", _, _, _, _, "000000", _, _, path] ->
+              [{path, :deleted}]
+            _ ->
+              case String.split(record, " ", parts: 2) do
+                ["?", path] -> [{path, :untracked}]
+                _ ->
+                  case String.split(record, " ", parts: 11) do
+                    ["u", _, _, _, _, _, mode, _, _, _, path] when mode in ["100644", "100755"] -> [{path, :tracked}]
+                    ["u", _, _, _, _, _, "000000", _, _, _, path] -> [{path, :deleted}]
+                    _ -> []
+                  end
+              end
+          end
+        else
+          []
+        end
+      end) |> Enum.uniq() |> Enum.sort()
+      {:ok, facts, paths}
+    end
   end
 
   def validate(path, config) do
@@ -64,12 +122,12 @@ defmodule NookDesktop.JarvisHost.Scanner do
     end
   end
 
-  defp status(path, config) do
+  defp status(path, config, kind \\ :status) do
     # Git status can invoke configured clean filters. Refuse filter definitions
     # and config includes instead of trusting repository-provided executables.
     with {:ok, raw} <- run_git(path, config, :config),
          true <- safe_config?(raw),
-         {:ok, result} <- run_git(path, config, :status) do
+         {:ok, result} <- run_git(path, config, kind) do
       {:ok, result}
     else
       _ -> {:error, :unsafe_or_unavailable_checkout}
@@ -88,11 +146,21 @@ defmodule NookDesktop.JarvisHost.Scanner do
   defp run_git(path, %{git: git, helper: helper}, kind) do
     case :os.type() do
       {:win32, _} ->
-        flag = if kind == :config, do: "--jarvis-config", else: "--jarvis-scan"
-        Runner.run(helper, [flag, git || "", path], env: env(), timeout: if(kind == :config, do: 3_000, else: 12_000))
+        {flag, extra} = case kind do
+          :config -> {"--jarvis-config", []}
+          :status -> {"--jarvis-scan", []}
+          :work_status -> {"--jarvis-work-status", []}
+          {:work_diff, relative} -> {"--jarvis-work-diff", [relative]}
+        end
+        Runner.run(helper, [flag, git || "", path] ++ extra, env: env(), timeout: if(kind == :config, do: 3_000, else: 12_000))
       _ ->
-        tail = if kind == :config, do: ~w(config --local --null --list --no-includes), else: @status
-        Runner.run(git, @args ++ ["-C", path, "--git-dir=" <> Path.join(path, ".git"), "--work-tree=" <> path] ++ tail,
+        tail = case kind do
+          :config -> ~w(config --local --null --list --no-includes)
+          :status -> @status
+          :work_status -> Enum.map(@status, &if(&1 == "--untracked-files=normal", do: "--untracked-files=all", else: &1))
+          {:work_diff, relative} -> ~w(diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --unified=3 HEAD --) ++ [relative]
+        end
+        Runner.run(git, @args ++ ["--literal-pathspecs", "--no-pager", "-C", path, "--git-dir=" <> Path.join(path, ".git"), "--work-tree=" <> path] ++ tail,
           env: env(), timeout: if(kind == :config, do: 2_000, else: 10_000))
     end
   end

@@ -84,7 +84,7 @@ defmodule NookDesktop.JarvisHost.Console do
         conn |> delete_resp_cookie(@cookie, path: "/jarvis") |> redirect_to(nil)
       else
         project = params["project"]
-        outcome = if params["action"] in ["scan", "brief", "pin", "checkpoint", "reminder", "draft", "edit", "simulate", "run", "forget", "note", "review_checkpoint", "forget_session"] and project not in H.Registry.ids(),
+        outcome = if params["action"] in ["scan", "brief", "pin", "checkpoint", "reminder", "draft", "edit", "simulate", "run", "forget", "note", "review_checkpoint", "forget_session", "work_permission"] and project not in H.Registry.ids(),
           do: {:error, :unknown_project}, else: action(params["action"], project, params, token)
         case outcome do
           {:ok, selected, notice} -> page(conn, session, previews(token), selected, notice)
@@ -138,6 +138,10 @@ defmodule NookDesktop.JarvisHost.Console do
   defp action("model", _, %{"model" => model}, _), do: H.Activity.model(if(model == "", do: nil, else: model))
   defp action("auto_review", _, %{"enabled" => value}, _) when value in ["0", "1"],
     do: H.Activity.automatic(value == "1")
+  defp action("work_permission", id, %{"enabled" => enabled} = params, _) when enabled in ["0", "1"] do
+    if Enum.sort(Map.keys(params)) == Enum.sort(~w(csrf action project enabled)),
+      do: H.Activity.work_permission(id, enabled == "1"), else: {:error, :invalid_request}
+  end
   defp action("note", id, %{"note" => note}, _), do: H.Activity.note(id, note)
   defp action("brief", id, params, _) do
     note = Map.get(params, "note", "")
@@ -286,6 +290,17 @@ defmodule NookDesktop.JarvisHost.Console do
       form(session, id, "forget_session", input("session_id", "Closed session ID to forget", 64), "Forget session")]
   end
 
+  defp work_permission_panel(session, id) do
+    permission = H.Registry.work_permission(id)
+    if permission == :allowed do
+      ["<p>Automatic changed-file evidence is authorized for this checkout while pinned, armed and using the qualified local route.</p>",
+        form(session, id, "work_permission", hidden("enabled", "0"), "Revoke changed-file access")]
+    else
+      ["<p>Optional project-content permission: allow Jarvis to discover changed files in this enrolled checkout, read non-sensitive Git changes or text excerpts, interpret locally and retain bounded evidence. No application or file selection is needed. Do not grant access to a sensitive checkout. Revocation stops new reads; retained records can be forgotten separately.</p>",
+        form(session, id, "work_permission", hidden("enabled", "1"), "Allow automatic changed-file evidence for this checkout")]
+    end
+  end
+
   defp world_panel(id, status) do
     heading = "<h3>Continuous world model</h3><p>Model commentary is not verified fact, progress or authority. Scoped work evidence can trigger interpretation during ordinary active work. Refresh to inspect; this does not start cognition.</p>"
     case H.Activity.world(id) do
@@ -325,7 +340,7 @@ defmodule NookDesktop.JarvisHost.Console do
     workflow_fields = input("workflow", "Existing workflow ID", 64) <> input("revision", "Current revision", 2)
     ["<h2>Selected project</h2><p>", e(id), "</p>",
       form(session, id, "pin", "", "Pin project"), form(session, id, "clear_pin", "", "Clear pin"),
-      form(session, id, "scan", "", "Scan actual checkout"), world_panel(id, status), review_panel(session, id, status, expected),
+      form(session, id, "scan", "", "Scan actual checkout"), work_permission_panel(session, id), world_panel(id, status), review_panel(session, id, status, expected),
       "<h3>Authoritative facts / focus / checkpoint</h3><p>Absent scan facts are not zero. Stale facts are marked by the runtime.</p>", pre(recall),
       form(session, id, "checkpoint", note, "Preview checkpoint"),
       "<h3>Reminder inbox (durable)</h3>", pre(reminders),

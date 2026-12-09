@@ -1,6 +1,6 @@
 defmodule NookDesktop.JarvisWorkTest do
   use ExUnit.Case, async: true
-  alias NookDesktop.JarvisHost.{Wire, Work}
+  alias NookDesktop.JarvisHost.{Wire, Work, Scanner}
 
   @grant %{"project_id" => "work", "application" => "code", "resource" => "lib/work.ex",
     "retain" => true, "local_inference" => true}
@@ -25,6 +25,43 @@ defmodule NookDesktop.JarvisWorkTest do
     refute first["revision"] == second["revision"]
   end
 
+  test "discover changed files without an application or extension allowlist" do
+    hash = String.duplicate("a", 40)
+    raw = Enum.join(["# branch.head main", "1 .M N... 100644 100644 100644 #{hash} #{hash} lib/large.ex",
+      "? docs/Design Notes.md", "? src/new.rs", "? Makefile", "? README", "? .env", "? private/key.pem", ""], <<0>>)
+    assert {:ok, facts, paths} = Scanner.work_paths(raw)
+    assert facts["modified"] == 1
+    assert {"lib/large.ex", :tracked} in paths
+    assert {"docs/Design Notes.md", :untracked} in paths
+    {first, cursor} = Work.select_paths(paths, nil)
+    {second, _} = Work.select_paths(paths, cursor)
+    assert MapSet.new(first ++ second) == MapSet.new(Enum.filter(paths, fn {path, _} -> Work.safe_project_path?(path) end))
+    assert Enum.any?(second, fn path -> path not in first end)
+    refute Work.safe_project_path?("../outside.txt")
+    refute Work.safe_project_path?("x/COM1.txt")
+    refute Work.safe_project_path?(".env")
+    refute Work.safe_project_path?("private/key.pem")
+  end
+
+  test "large acquisitions preserve original digest and state omitted content" do
+    raw = String.duplicate("normal source line\n", 300) <> "actual ending"
+    assert {:ok, sample} = Work.project_sample("work", "src/large.rs", "file_excerpt", raw, @facts)
+    assert sample["application"] == nil
+    assert sample["complete"] == false
+    assert byte_size(sample["text"]) <= 4096
+    assert sample["text"] =~ "actual ending"
+    assert sample["text"] =~ "content omitted"
+    assert {:ok, changed} = Work.project_sample("work", "src/large.rs", "file_excerpt", String.replace(raw, "normal", "changed", global: false), @facts)
+    refute sample["content_sha256"] == changed["content_sha256"]
+    left = String.duplicate("a", 2500)
+    right = String.duplicate("z", 2500)
+    assert {:ok, middle_a} = Work.project_sample("work", "large.rs", "file_excerpt", left <> "old" <> right, @facts)
+    assert {:ok, middle_b} = Work.project_sample("work", "large.rs", "file_excerpt", left <> "new" <> right, @facts)
+    assert middle_a["revision"] == middle_b["revision"]
+    refute middle_a["content_sha256"] == middle_b["content_sha256"]
+    assert {:error, :resource_withheld} = Work.project_sample("work", "src/large.rs", "file_excerpt", "password = abc", @facts)
+  end
+
   test "J3 correlates alias, session and proof; legacy wire remains distinct" do
     key = String.duplicate("c", 64)
     session = String.duplicate("a", 32)
@@ -42,5 +79,77 @@ defmodule NookDesktop.JarvisWorkTest do
     assert {:ok, %{application: nil, paused: true}} = Wire.response(key, session, 7, hidden, "code")
     legacy = signed.("J1 N #{session} 7 #{boot} 1 active 1 0 - 0 -")
     assert {:ok, %{application: nil, semantic: false}} = Wire.response(key, session, 7, legacy)
+  end
+end
+
+if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
+  defmodule NookDesktop.JarvisCheckoutWorkTest do
+    use ExUnit.Case, async: false
+    alias NookDesktop.JarvisHost, as: H
+    alias Exqlite.Sqlite3, as: SQL
+
+    test "project permission is separate, persists, and cannot authorize an unknown project" do
+      dir = Path.join(System.tmp_dir!(), "nook-work-permission-" <> H.id())
+      File.mkdir!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      {:ok, db} = SQL.open(Path.join(dir, "projects.sqlite3"))
+      :ok = SQL.execute(db, "CREATE TABLE projects(id TEXT PRIMARY KEY,path TEXT UNIQUE NOT NULL,forgetting INTEGER NOT NULL DEFAULT 0); INSERT INTO projects(id,path) VALUES ('work','fixture');")
+      :ok = SQL.close(db)
+      config = %{dir: dir, git: nil, model: nil, helper: nil}
+      start_supervised!({H.Registry, config})
+      assert H.Registry.work_permission("work") == :unset
+      assert H.Registry.work_permission("unknown") == :denied
+      assert {:error, :unknown_project} = H.Registry.work_permission("unknown", true)
+      assert :ok = H.Registry.work_permission("work", true)
+      assert H.Registry.work_permission("work") == :allowed
+      stop_supervised!(H.Registry)
+      start_supervised!({H.Registry, config})
+      assert H.Registry.work_permission("work") == :allowed
+      assert :ok = H.Registry.work_permission("work", false)
+      assert H.Registry.work_permission("work") == :denied
+      assert :ok = H.Registry.remove("work")
+      assert H.Registry.work_permission("work") == :denied
+    end
+
+    @tag :real_checkout
+    test "actual Windows helper discovers a changed large tracked file and new file" do
+      assert match?({:win32, _}, :os.type())
+      git = System.fetch_env!("NOOK_JARVIS_TEST_GIT")
+      helper = System.fetch_env!("NOOK_JARVIS_TEST_NATIVE")
+      dir = Path.join(System.tmp_dir!(), "nook-work-native-" <> H.id())
+      repo = Path.join(dir, "repo")
+      profile = Path.join(dir, "profile")
+      hooks = Path.join(dir, "hooks")
+      Enum.each([repo, profile, hooks], &File.mkdir_p!/1)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      run = fn args ->
+        {_, 0} = System.cmd(git, ["-C", repo, "-c", "core.hooksPath=" <> hooks,
+          "-c", "commit.gpgsign=false" | args], stderr_to_stdout: true,
+          env: [{"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_CONFIG_GLOBAL", "NUL"}])
+      end
+      run.(["init"])
+      source = String.duplicate("// existing source line\n", 300)
+      File.write!(Path.join(repo, "large.rs"), source <> "fn value() -> i32 { 1 }\n")
+      run.(["add", "large.rs"])
+      run.(["-c", "user.name=Jarvis Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture"])
+      File.write!(Path.join(repo, "large.rs"), source <> "fn value() -> i32 { 2 }\n")
+      File.write!(Path.join(repo, "new file.md"), String.duplicate("new document line\n", 300))
+      config = %{dir: profile, git: git, model: nil, helper: helper}
+      start_supervised!({H.Registry, config})
+      assert {:ok, project, :new} = H.Registry.enroll(repo)
+      grant = H.Work.project_grant(project)
+      assert {:error, _} = H.Work.acquire_project(grant, H.Registry, nil)
+      assert :ok = H.Registry.work_permission(project, true)
+      assert {:ok, samples, _, :sample_admitted, _, _} = H.Work.acquire_project(grant, H.Registry, nil)
+      tracked = Enum.find(samples, &(&1["label"] == "large.rs"))
+      new = Enum.find(samples, &(&1["label"] == "new file.md"))
+      assert tracked["representation"] == "git_diff"
+      assert tracked["text"] =~ "+fn value() -> i32 { 2 }"
+      assert new["representation"] == "file_excerpt"
+      assert new["complete"] == false
+      assert Enum.all?(samples, &is_nil(&1["application"]))
+      assert :ok = H.Registry.work_permission(project, false)
+      assert {:error, _} = H.Work.acquire_project(grant, H.Registry, nil)
+    end
   end
 end

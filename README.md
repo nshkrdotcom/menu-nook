@@ -231,3 +231,16 @@ for the local inference, SQLite and native activity integration.
 ## License
 
 [MIT](LICENSE) © 2026 nshkrdotcom
+### Jarvis automatic checkout understanding
+
+Installation and release construction are noninteractive. In the existing
+private Jarvis console, select an enrolled project and use **Allow automatic
+changed-file evidence for this checkout** once if you authorize local reading,
+interpretation and retention of its non-sensitive changed text. No project ID,
+application name or individual resource path needs to be entered in a shell.
+Keep the project pinned, the existing qualified local model and automatic
+reviews enabled, and native activity armed. Jarvis discovers changed files
+from Git and updates its retained understanding during ordinary activity.
+Use **Revoke changed-file access** or native pause to stop new acquisition;
+existing retained knowledge remains until explicitly forgotten. No raw input,
+window titles, unrestricted filesystem indexing, or cloud inference is added.

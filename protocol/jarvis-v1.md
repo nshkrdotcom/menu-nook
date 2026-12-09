@@ -107,3 +107,49 @@ Revocation is effective at the trusted host/runtime boundary as observed by
 the authenticated polls; native pause disarms independently. Historical data
 is retained until explicit project history deletion. No claim of continuous
 focus, atomic file+Git snapshot, or proof that the user made the change.
+
+## Checkout-scoped changed-file observation (V1-D002)
+
+The ordinary J1 consent/activity binding suffices for project-content work.
+The private project's explicit changed-file permission is persisted in its
+existing registry. Existing exact J3 grants are not broadened; a project
+permission decision overrides that legacy grant. No application identity is
+invented for checkout evidence. The host discovers paths from fixed Git
+porcelain-v2 status, then rotates over the safe changed candidates. It uses
+`--jarvis-work-status` to enumerate untracked files and
+`--jarvis-work-diff <git> <root> <relative>` for literal-path tracked diffs
+relative to HEAD. The diff has no external diff, text conversion, pager,
+renames, or submodule expansion; the native helper validates and holds an
+ordinary, single-linked target handle. `--jarvis-work-excerpt <root> <relative>`
+reads ordinary local text with the existing 262144-byte process-output budget.
+No model-supplied path or command is accepted. Path and text filters are
+conservative defense in depth, not proof of non-sensitive content.
+
+The resulting evidence records distinguish a Git diff, a file excerpt, or
+metadata-only status, with nullable application identity, a full acquisition
+SHA-256, completeness and a bounded excerpt. Four candidates per worker cycle
+are a rotating scheduling budget, not a fixed file grant. The ordinary status
+counts keep their previous semantics. A verified status-only observation also
+updates the world model for a clean checkout or withheld content. Status and
+new material work samples are admitted as one contiguous generation-bound
+batch after a fresh native poll. Unchanged content does not schedule duplicate
+interpretations; separate resources retain separate attention identities.
+
+
+### V1-D002 checkout permission
+
+The existing private console persists explicit changed-file permission per
+enrolled checkout in the local registry. No application or filename is
+selected during deployment. Existing exact-file grants are not expanded.
+While the checkout is pinned, native activity is armed and qualified local
+automatic cognition is enabled, Git status discovers changed resources,
+and eligible literal paths are sampled in rotating batches. A separate
+project_status observation carries repository counts even when no resource
+content is available. The model cannot choose paths or execute commands.
+External diff, text conversion, lazy fetch and network Git protocols are
+disabled. Native file handles reject reparse points and hardlinks. Original
+acquisitions are bounded at 256 KiB; retained checkout excerpts at 4 KiB.
+Partial excerpts preserve a separate original digest. A null application
+means identity was not measured, and metadata is not file content. A fresh
+authorized native poll is required before admitting acquired evidence.
+Revocation disconnects the old generation and cancels pending work.

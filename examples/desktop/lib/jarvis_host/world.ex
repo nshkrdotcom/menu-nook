@@ -61,6 +61,18 @@ defmodule NookDesktop.JarvisHost.World do
     with :ok <- Jarvis.ingest(server, obs), do: {:ok, seq + 1}
   end
 
+  # One admission batch avoids scheduling a duplicate scan interpretation
+  # before the corresponding material file evidence is available.
+  def checkout_work(server, source, generation, seq, project, facts, samples) do
+    values = [{:project_status, %{project_id: project, facts: facts}} | Enum.map(samples, fn sample ->
+      {:work_sample, %{project_id: project, sample: sample}}
+    end)]
+    batch = Enum.with_index(values, seq + 1) |> Enum.map(fn {{kind, data}, sequence} ->
+      struct!(Jarvis.Observation, source_id: source, generation: generation, sequence: sequence, kind: kind, data: data)
+    end)
+    with :ok <- Jarvis.ingest_batch(server, batch), do: {:ok, seq + length(batch)}
+  end
+
   @doc "One committed project frame; never reuse a previous view on pause, error or scope loss."
   def frame(server, project) when is_binary(project) do
     case Jarvis.host_frame(server, project) do

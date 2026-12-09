@@ -1,8 +1,8 @@
 defmodule NookDesktop.JarvisHost.Work do
   @moduledoc """
-  One explicitly granted, bounded Windows work resource. Reads are performed by
-  the existing native helper and scanner, never by the model or native poll.
-  A pin and foreground alias do not establish document focus or user intent.
+  Explicit checkout change observation through the bounded native helper and
+  scanner. The model never chooses a resource or invokes a command. A pin and
+  ordinary activity do not establish document focus, authorship or intent.
   """
   alias NookDesktop.JarvisHost, as: H
 
@@ -10,6 +10,9 @@ defmodule NookDesktop.JarvisHost.Work do
   @extensions ~w(.ex .exs .c .h .md .txt .py .js .ts)
   @max_bytes 2_048
   @interval_ms 10_000
+  @max_acquired_bytes 262_144
+  @project_excerpt_bytes 4_096
+  @batch_size 4
 
   def interval_ms, do: @interval_ms
   def valid_grant?(nil), do: true
@@ -76,6 +79,127 @@ defmodule NookDesktop.JarvisHost.Work do
     _ -> {:error, :resource_or_scan_unavailable}
   catch
     :exit, _ -> {:error, :resource_or_scan_unavailable}
+  end
+
+  def project_grant(project), do: %{"project_id" => project, "scope" => "changed_checkout", "retain" => true, "local_inference" => true}
+
+  def project_grant?(%{"project_id" => project, "scope" => "changed_checkout",
+        "retain" => true, "local_inference" => true} = grant),
+    do: map_size(grant) == 4 and H.Wire.id?(project)
+  def project_grant?(_), do: false
+
+  # Git supplies paths, never the model. Reject hidden, credential-like,
+  # device and traversal components; no fixed application or extension list.
+  def safe_project_path?(path) when is_binary(path) and byte_size(path) in 1..128 do
+    String.valid?(path) and Regex.match?(~r/\A[A-Za-z0-9_-][A-Za-z0-9_.\/ -]*\z/, path) and
+      Enum.all?(String.split(path, "/"), fn part ->
+        part != "" and not String.starts_with?(part, [".", " "]) and not String.ends_with?(part, [".", " "]) and
+          not Regex.match?(~r/\A(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|\z)/i, part) and
+          not Regex.match?(~r/(credential|secret|password|token|private|\.env|keyring|id_rsa|id_ed25519|config|\.pem\z|\.pfx\z|\.key\z)/i, part)
+      end)
+  end
+  def safe_project_path?(_), do: false
+
+  # Full acquisition is checked before taking bounded excerpts. Pattern checks
+  # are not a guarantee of nonsensitivity; the explicit project grant is key.
+  defp safe_acquired?(raw) when is_binary(raw) and byte_size(raw) in 1..@max_acquired_bytes do
+    String.valid?(raw) and not Regex.match?(~r/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/, raw) and
+      not Regex.match?(~r/(-----BEGIN[^\r\n]*PRIVATE KEY|(?:password|passwd|credential|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*["']?[^\s"']+|authorization:\s*bearer\s|github_pat_|gh[pousr]_[A-Za-z0-9]+|\bsk-[A-Za-z0-9]{12,})/i, raw)
+  end
+  defp safe_acquired?(_), do: false
+
+  # Rotate across all safe candidates rather than repeatedly favoring the
+  # first modified file. Batch size is a scheduling budget, not grant scope.
+  def select_paths(paths, cursor) do
+    paths = paths |> Enum.filter(fn {path, _} -> safe_project_path?(path) end) |> Enum.sort()
+    {before, after_cursor} = Enum.split_while(paths, fn {path, _} -> not is_nil(cursor) and path <= cursor end)
+    selected = Enum.take(after_cursor ++ before, @batch_size)
+    {selected, case List.last(selected) do {path, _} -> path; nil -> nil end}
+  end
+
+  # Excerpts are UTF-8 safe and state whether the original was complete. Keep
+  # both ends of longer acquisitions, with the full original digest separate.
+  def resource_id(project, relative), do: hash(project <> ":" <> String.downcase(relative))
+
+  def project_sample(project, relative, representation, raw, facts) do
+    if H.Wire.id?(project) and safe_project_path?(relative) and safe_acquired?(raw) and
+        representation in ~w(git_diff file_excerpt git_status) do
+      complete = byte_size(raw) <= @project_excerpt_bytes
+      text = if complete, do: raw, else: excerpt(raw)
+      {:ok, %{"application" => nil, "resource_id" => resource_id(project, relative),
+        "label" => relative, "revision" => hash(text), "text" => text, "scan" => facts,
+        "representation" => representation, "complete" => complete, "content_sha256" => hash(raw)}}
+    else
+      {:error, :resource_withheld}
+    end
+  end
+
+  defp excerpt(raw) do
+    marker = "\n[intermediate content omitted]\n"
+    budget = div(@project_excerpt_bytes - byte_size(marker), 2)
+    prefix = raw |> binary_part(0, budget) |> trim_utf8_end()
+    suffix = raw |> binary_part(byte_size(raw) - budget, budget) |> trim_utf8_start()
+    prefix <> marker <> suffix
+  end
+  defp trim_utf8_end(text) do
+    if String.valid?(text), do: text, else: trim_utf8_end(binary_part(text, 0, byte_size(text) - 1))
+  end
+  defp trim_utf8_start(text) do
+    if String.valid?(text), do: text, else: trim_utf8_start(binary_part(text, 1, byte_size(text) - 1))
+  end
+
+  def acquire_project(grant, registry, cursor) do
+    Process.flag(:sensitive, true)
+    with true <- project_grant?(grant),
+         project = grant["project_id"],
+         :allowed <- GenServer.call(registry, {:work_permission, project}, 2_000),
+         {:ok, root, %{helper: helper} = config, facts, paths} <- H.Scanner.work_changes(project, registry),
+         true <- is_binary(helper),
+         {selected, next_cursor} = select_paths(paths, cursor),
+         samples = Enum.flat_map(selected, fn {relative, kind} ->
+           with :allowed <- GenServer.call(registry, {:work_permission, project}, 2_000),
+                {:ok, sample} <- project_read(project, root, config, relative, kind, facts) do
+             [sample]
+           else
+             _ -> []
+           end
+         end),
+         :allowed <- GenServer.call(registry, {:work_permission, project}, 2_000),
+         {:ok, ^root, ^config} <- GenServer.call(registry, {:lookup, project}, 2_000) do
+      status = cond do
+        samples != [] -> :sample_admitted
+        paths == [] -> :no_changed_files
+        true -> :resource_withheld
+      end
+      active = for {path, _} <- paths, safe_project_path?(path), do: resource_id(project, path)
+      {:ok, samples, next_cursor, status, facts, active}
+    else
+      _ -> {:error, :resource_or_scan_unavailable}
+    end
+  rescue
+    _ -> {:error, :resource_or_scan_unavailable}
+  catch
+    :exit, _ -> {:error, :resource_or_scan_unavailable}
+  end
+
+  defp project_read(project, root, config, relative, :tracked, facts) do
+    case H.Scanner.work_diff(root, config, relative) do
+      {:ok, raw} when byte_size(raw) > 0 ->
+        if String.valid?(raw) and String.contains?(raw, "\n@@"),
+          do: project_sample(project, relative, "git_diff", raw, facts),
+          else: project_sample(project, relative, "git_status", "Git reports a changed resource; no textual diff was available.", facts)
+      _ -> project_read(project, root, config, relative, :untracked, facts)
+    end
+  end
+  defp project_read(project, _root, _config, relative, :deleted, facts) do
+    project_sample(project, relative, "git_status", "Git status reports a missing worktree file.", facts)
+  end
+  defp project_read(project, root, config, relative, :untracked, facts) do
+    case H.Process.run(config.helper, ["--jarvis-work-excerpt", root, relative], timeout: 3_000) do
+      {:ok, ""} -> project_sample(project, relative, "git_status", "Verified empty worktree file.", facts)
+      {:ok, raw} -> project_sample(project, relative, "file_excerpt", raw, facts)
+      error -> error
+    end
   end
 
   defp read(helper, root, relative), do: H.Process.run(helper, ["--jarvis-work-read", root, relative], timeout: 3_000)
