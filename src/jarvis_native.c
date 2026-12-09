@@ -815,7 +815,7 @@ static BOOL revision_id(const WCHAR *value)
 }
 
 static int scan(const WCHAR *git, const WCHAR *root, ScanKind kind, const WCHAR *relative,
-    const WCHAR *revision)
+    const WCHAR *commit_revision)
 {
     WCHAR exe[MAX_PATH], path[MAX_PATH], command[2048], tail[512];
     HANDLE target = INVALID_HANDLE_VALUE;
@@ -830,23 +830,23 @@ static int scan(const WCHAR *git, const WCHAR *root, ScanKind kind, const WCHAR 
         }
     }
     if (kind == SCAN_HISTORY) {
-        if (!revision) return SCAN_INVALID_TARGET;
-        if (!wcscmp(revision, L"-")) {
+        if (!commit_revision) return SCAN_INVALID_TARGET;
+        if (!wcscmp(commit_revision, L"-")) {
             if (FAILED(StringCchCopyW(tail, ARRAYSIZE(tail),
                 L"rev-list --first-parent --parents --max-count=12 HEAD --"))) return SCAN_COMMAND_LIMIT;
         } else {
-            if (!revision_id(revision)) return SCAN_INVALID_TARGET;
+            if (!revision_id(commit_revision)) return SCAN_INVALID_TARGET;
             if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
-                L"rev-list --first-parent --parents --reverse %s..HEAD --", revision))) return SCAN_COMMAND_LIMIT;
+                L"rev-list --first-parent --parents --reverse %s..HEAD --", commit_revision))) return SCAN_COMMAND_LIMIT;
         }
     } else if (kind == SCAN_COMMIT_PATHS) {
-        if (!revision_id(revision)) return SCAN_INVALID_TARGET;
+        if (!revision_id(commit_revision)) return SCAN_INVALID_TARGET;
         if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
-            L"diff-tree --root --no-commit-id -r --name-only --no-renames --diff-merges=first-parent -z %s --", revision))) return SCAN_COMMAND_LIMIT;
+            L"diff-tree --root --no-commit-id -r --name-only --no-renames --diff-merges=first-parent -z %s --", commit_revision))) return SCAN_COMMAND_LIMIT;
     } else if (kind == SCAN_COMMIT_DIFF) {
-        if (!revision_id(revision) || !relative || !safe_relative(relative, TRUE)) return SCAN_INVALID_TARGET;
+        if (!revision_id(commit_revision) || !relative || !safe_relative(relative, TRUE)) return SCAN_INVALID_TARGET;
         if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
-            L"show --format= --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --diff-merges=first-parent --unified=3 %s -- \"%s\"", revision, relative))) return SCAN_COMMAND_LIMIT;
+            L"show --format= --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --diff-merges=first-parent --unified=3 %s -- \"%s\"", commit_revision, relative))) return SCAN_COMMAND_LIMIT;
     } else if (kind == SCAN_WORK_DIFF) {
         BY_HANDLE_FILE_INFORMATION info;
         target = open_work_file(path, relative, TRUE, &info);
