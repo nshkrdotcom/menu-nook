@@ -297,3 +297,10 @@ The live report separates these gaps from actionable current-chain repair.
 The report explicitly shows exhausted retained work capacity and blocked working
 admissions; checkout evidence is not silently evicted. The separate bounded
 interpretation window and scalable longitudinal archive remain open.
+
+## D024 target interpretation lifecycle and diagnostics
+
+`/jarvis?report=1` reports each outstanding target page from durable attempt metadata, not just the three displayed summaries or the event ring. Exact anchor, context and candidate IDs, offset, attempts, reason, settled time, retry due, scheduler/cooldown, queue and active flags identify the stalled stage. `data-tip="blocked"` means every outstanding page is currently terminal, corrected, ambiguous, expired or capacity-blocked; the qualifier no longer spends six minutes waiting for such a page. `OPEN` is not a product pass. Recovery-ready and backoff pages remain pending. Do not interpret an accepted page-local recovery as complete cross-revision understanding.
+
+`Write-SafeTrace` now preserves up to 128 important lifecycle/failure events plus the last 32 filtered recent events, deduplicated by sequence and ordered, with explicit omission/importance counts. Full bounded metadata is still saved to `out/jarvis-trace-last.json`. A previous provider boot's event ring may no longer exist, so durable target status is authoritative for its latest outcome. Never request raw prompts, patches, raw model completions or private profile uploads to diagnose this class of failure.
+Disposable fixture `Trace.print/0` uses the same importance/tail policy. Accepted page-local recovery is explicitly labeled in the report with its original failed context metadata.

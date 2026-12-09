@@ -68,6 +68,7 @@ defmodule NookDesktop.JarvisHost.Product do
       coverage["semantic_pages"] == 0 -> "no-evidence"
       coverage["accepted_pages"] == coverage["semantic_pages"] -> "accepted"
       not entry.model_available -> "unavailable"
+      terminal_pages?(coverage) -> "blocked"
       true -> "pending"
     end
     working = case status do
@@ -79,6 +80,40 @@ defmodule NookDesktop.JarvisHost.Product do
     end
     %{history: history, tip: tip, working: working}
   end
+
+  defp terminal_pages?(%{"page_states" => pages}) when is_list(pages) do
+    outstanding = Enum.reject(pages, &(&1["status"] == "accepted"))
+    outstanding != [] and Enum.all?(outstanding, &(&1["status"] in
+      ~w(terminal corrected ambiguous_context evidence_expired interpretation_capacity)))
+  end
+  defp terminal_pages?(_), do: false
+
+  @doc "Durable target attempt metadata remains available after worker traces expire."
+  def target_status_message(%{position: %{"coverage" => %{"page_states" => pages} = coverage}}) do
+    outstanding = Enum.reject(pages, &(&1["status"] == "accepted" and &1["recovered"] != true))
+    if outstanding == [] do
+      ""
+    else
+      details = Enum.map_join(outstanding, " | ", fn page ->
+        attempts = Enum.map_join(page["attempts"], ", ", fn row ->
+          "#{row["context"]} #{row["status"]} attempt #{row["attempts"]} (#{row["evidence_count"]} evidence rows)" <>
+            if(row["reason"], do: " (#{row["reason"]})", else: "") <>
+            if(row["created_at_ms"], do: " started #{scan_time(row["created_at_ms"])}", else: "") <>
+            if(row["settled_at_ms"], do: " settled #{scan_time(row["settled_at_ms"])}", else: "")
+        end)
+        state = if page["recovered"] == true, do: "accepted via page-local recovery", else: page["status"]
+        "offset #{page["offset"] || "legacy"}, anchor #{page["anchor"]}: " <>
+          "#{state}, queued=#{page["queued"] == true}, active=#{page["active"] == true}" <>
+          if(page["candidate"], do: "; candidate #{page["candidate"]}", else: "") <>
+          if(page["retry_due_at_ms"], do: "; retry due #{scan_time(page["retry_due_at_ms"])}", else: "") <>
+          if(attempts == "", do: "; no durable attempts", else: "; " <> attempts)
+      end)
+      "Target interpretation: scheduler=#{coverage["scheduler"] || "unknown"}, " <>
+        "queue=#{coverage["queue_depth"] || 0}, active=#{coverage["active_count"] || 0}, " <>
+        "cooldown=#{coverage["cooldown_ms"] || 0}ms. #{details}."
+    end
+  end
+  def target_status_message(_), do: ""
 
   def position_message(entry) do
     position = Map.get(entry, :position, %{})

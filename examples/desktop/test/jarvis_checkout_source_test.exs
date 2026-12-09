@@ -304,6 +304,40 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       assert %{history: "blocked"} = H.Product.progress(entry)
     end
 
+    test "durable terminal page is blocked rather than pending and keeps exact attempt metadata" do
+      commit = String.duplicate("a", 40)
+      anchor = String.duplicate("b", 64)
+      context = String.duplicate("c", 64)
+      page = %{"anchor" => anchor, "offset" => 0, "status" => "terminal", "queued" => false,
+        "active" => false, "attempts" => [%{"context" => context, "status" => "failed", "attempts" => 2,
+          "reason" => "invalid_interpretation_anchor", "settled_at_ms" => 1_700_000_000_000,
+          "evidence_count" => 2}]}
+      entry = %{model_available: true, status: %{history: :current, observed_frontier: commit, working: :no_changed_files},
+        position: %{"frontier" => commit, "progress" => nil, "coverage" => %{"target" => commit,
+          "retained_pages" => 2, "semantic_pages" => 2, "accepted_pages" => 1,
+          "page_states" => [page, %{"status" => "accepted"}], "scheduler" => "available"}}}
+      assert %{history: "current", tip: "blocked", working: "clean"} = H.Product.progress(entry)
+      message = H.Product.target_status_message(entry)
+      assert message =~ anchor
+      assert message =~ context
+      assert message =~ "invalid_interpretation_anchor"
+      assert message =~ "attempt 2"
+      assert message =~ "offset 0"
+      pending = put_in(entry[:position]["coverage"]["page_states"], [Map.put(page, "status", "retry_wait")])
+      assert %{tip: "pending"} = H.Product.progress(pending)
+      assert H.Product.target_status_message(pending) =~ "retry_wait"
+    end
+
+    test "trace printing retains early failure through a long routine scan tail" do
+      rows = [%{"seq" => 1, "event" => "interpretation_finished", "status" => "failed"}] ++
+        Enum.map(2..201, &%{"seq" => &1, "event" => "checkout_finished", "status" => "current"}) ++
+        [%{"seq" => 202, "event" => "git_command", "status" => "ok"}]
+      {selected, counts} = H.Trace.print_selection(rows)
+      assert Enum.map(selected, & &1["seq"]) == [1 | Enum.to_list(170..201)]
+      assert counts == %{"omitted_by_print_filter" => 1, "omitted_by_print_limit" => 168,
+        "important_events" => 1, "printed_important_events" => 1}
+    end
+
     test "ordinary projection never displays timing-only commentary" do
       assert [] == H.Product.records(%{"interpretations" => [%{"status" => "accepted", "context" => %{"purpose" => "interpret_episode"}}]})
       assert H.Product.message(%{model_available: false}) =~ "unavailable"

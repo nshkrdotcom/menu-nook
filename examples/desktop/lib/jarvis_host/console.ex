@@ -303,6 +303,7 @@ defmodule NookDesktop.JarvisHost.Console do
        "\" data-history=\"", progress.history, "\" data-tip=\"", progress.tip,
        "\" data-working=\"", progress.working, "\"><h2>", e(entry.label),
        "</h2><p>", e(H.Product.message(entry)), "</p><p>", e(H.Product.position_message(entry)),
+       "</p><p>", e(H.Product.target_status_message(entry)),
        "</p><p>Trace project: ", e(entry.id), "</p>",
        if(entry.reconciliation, do: ["<p>History realignments: ", e(entry.reconciliation["count"]),
          "; prior evidence retained. Retained gap repair is reported separately.</p>"], else: []), records, "</article>"]

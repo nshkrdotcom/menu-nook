@@ -66,11 +66,26 @@ function Write-SafeTrace {
         foreach ($property in $trace.PSObject.Properties) {
             if ($property.Name -ne 'events') { $header[$property.Name] = $property.Value }
         }
+        $allEvents = @($trace.events)
+        $filtered = @($allEvents | Where-Object {
+            $_.event -notin @('store_save','git_command') -or $_.status -ne 'ok'
+        })
+        # Retain inference lifecycle and failures even after long scan-only tails.
+        $important = @($filtered | Where-Object {
+            $_.event -in @('runtime_start_phase','runtime_start_failed','runtime_started',
+                'interpretation_queued','interpretation_started','interpretation_admission',
+                'interpretation_finished','inference_finished','citation_validation',
+                'worker_exception','worker_failed','store_failure','report_failed') -or
+            $_.status -in @('error','failed','cancelled','interrupted','denied','timeout','off_current_chain')
+        })
+        $events = @((@($important | Select-Object -Last 128) +
+            @($filtered | Select-Object -Last 32)) | Sort-Object -Property seq -Unique)
+        $header['omitted_by_print_filter'] = $allEvents.Count - $filtered.Count
+        $header['omitted_by_print_limit'] = $filtered.Count - $events.Count
+        $header['important_events'] = $important.Count
+        $header['printed_important_events'] = @($events | Where-Object { $_.seq -in $important.seq }).Count
         Write-Host 'JARVIS_TRACE_BEGIN'
         Write-Host (ConvertTo-Json -InputObject $header -Depth 12 -Compress)
-        $events = @($trace.events | Where-Object {
-            $_.event -notin @('store_save','git_command') -or $_.status -ne 'ok'
-        } | Select-Object -Last 128)
         foreach ($event in $events) { Write-Host (ConvertTo-Json -InputObject $event -Depth 12 -Compress) }
         Write-Host 'JARVIS_TRACE_END'
         Write-Host 'Full bounded metadata-only trace saved to out\jarvis-trace-last.json.'
@@ -282,15 +297,16 @@ try {
     $lastReport = ''
     $nextReport = Get-Date
     do {
-        $articles = [regex]::Matches($response.Content,'(?s)<article class="jarvis-work-result" data-state="(accepted|learning)" data-scan="(pending|settled)" data-history="(pending|advancing|current|blocked)" data-tip="(accepted|pending|no-evidence|unavailable)" data-working="(pending|clean|sampled|partial|blocked)">.*?</article>')
+        $articles = [regex]::Matches($response.Content,'(?s)<article class="jarvis-work-result" data-state="(accepted|learning)" data-scan="(pending|settled)" data-history="(pending|advancing|current|blocked)" data-tip="(accepted|pending|no-evidence|unavailable|blocked)" data-working="(pending|clean|sampled|partial|blocked)">.*?</article>')
         $accepted = @($articles | Where-Object { $_.Groups[1].Value -eq 'accepted' })
         $settled = @($articles | Where-Object { $_.Groups[2].Value -eq 'settled' })
         $current = @($articles | Where-Object { $_.Groups[3].Value -eq 'current' })
         $blocked = @($articles | Where-Object { $_.Groups[3].Value -eq 'blocked' })
         $tipAccepted = @($current | Where-Object { $_.Groups[4].Value -eq 'accepted' })
         $tipWaiting = @($current | Where-Object { $_.Groups[4].Value -eq 'pending' })
+        $tipBlocked = @($current | Where-Object { $_.Groups[4].Value -eq 'blocked' })
         $workingOk = @($articles | Where-Object { $_.Groups[5].Value -in @('clean','sampled') })
-        $report = "Installed report: $($settled.Count)/$($articles.Count) scans settled; $($current.Count)/$($articles.Count) frontiers match last observed HEAD; $($tipAccepted.Count)/$($articles.Count) targets with all retained semantic pages accepted; $($blocked.Count) blocked; $($accepted.Count) with retained commentary."
+        $report = "Installed report: $($settled.Count)/$($articles.Count) scans settled; $($current.Count)/$($articles.Count) frontiers match last observed HEAD; $($tipAccepted.Count)/$($articles.Count) targets with all retained semantic pages accepted; $($blocked.Count) acquisition blocked; $($tipBlocked.Count) semantic blocked; $($accepted.Count) with retained commentary."
         if ($report -ne $lastReport -or (Get-Date) -ge $nextReport) {
             Write-Host $report
             $lastReport = $report
