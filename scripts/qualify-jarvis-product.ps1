@@ -31,6 +31,44 @@ function Clear-FixtureEnvironment {
     }
 }
 function Gate([string]$Name) { Write-Host "PASS: $Name" }
+function Write-SafeTrace {
+    # This is a read-only projection of the allowlisted BEAM trace, not the
+    # profile, model response, Git stream or generic provider logs.
+    try {
+        $trace = Invoke-RestMethod -Uri 'http://127.0.0.1:47291/jarvis?trace=1' -TimeoutSec 5 -MaximumRedirection 0
+        $target = Join-Path $root 'out\jarvis-trace-last.json'
+        ConvertTo-Json -InputObject $trace -Depth 12 | Set-Content -LiteralPath $target -Encoding UTF8
+        $header = @{}
+        foreach ($property in $trace.PSObject.Properties) {
+            if ($property.Name -ne 'events') { $header[$property.Name] = $property.Value }
+        }
+        Write-Host 'JARVIS_TRACE_BEGIN'
+        Write-Host (ConvertTo-Json -InputObject $header -Depth 12 -Compress)
+        $events = @($trace.events | Where-Object {
+            $_.event -notin @('store_save','git_command') -or $_.status -ne 'ok'
+        } | Select-Object -Last 128)
+        foreach ($event in $events) { Write-Host (ConvertTo-Json -InputObject $event -Depth 12 -Compress) }
+        Write-Host 'JARVIS_TRACE_END'
+        Write-Host 'Full bounded metadata-only trace saved to out\jarvis-trace-last.json.'
+    } catch {
+        Write-Host 'JARVIS_TRACE_UNAVAILABLE: local snapshot unavailable; checking safe critical breadcrumbs.'
+        foreach ($name in @('desktop-provider.log','desktop-provider-errors.log')) {
+            $path = Join-Path (Join-Path $root 'out') $name
+            if (Test-Path -LiteralPath $path) {
+                Get-Content -LiteralPath $path -Tail 1000 -ErrorAction SilentlyContinue | ForEach-Object {
+                    if ($_ -match 'jarvis_trace (\{.*\})$') {
+                        try {
+                            $event = $Matches[1] | ConvertFrom-Json
+                            if ($event.event -in @('runtime_start_failed','store_failure','worker_exception')) {
+                                Write-Host ('JARVIS_TRACE_CRITICAL ' + (ConvertTo-Json -InputObject $event -Depth 12 -Compress))
+                            }
+                        } catch { }
+                    }
+                }
+            }
+        }
+    }
+}
 Push-Location $root
 try {
     $jarvis = (Resolve-Path -LiteralPath $JarvisRoot).Path
@@ -233,8 +271,10 @@ try {
         Write-Host "OPEN: installed work understanding ($($accepted.Count)/$($articles.Count) projects with qualified context results; $($settled.Count)/$($articles.Count) checkout attempts settled)."
         if ($articles.Count -eq 0) { Write-Host 'No active authorized scopes, or Jarvis is globally paused.' }
     }
+    Write-SafeTrace
 } catch {
     Write-Host "STOP: $stage"
+    if ($stage -in @('startup','installed-work-report')) { Write-SafeTrace }
     if ($stopped -and !$started) { Write-Host 'Tray/provider were stopped; deployment did not finish. Do not overwrite the profile.' }
     throw
 } finally {

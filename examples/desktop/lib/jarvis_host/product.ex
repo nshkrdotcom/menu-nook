@@ -2,7 +2,7 @@ defmodule NookDesktop.JarvisHost.Product do
   @moduledoc "Readable projection of accepted checkout knowledge, not another memory store."
   alias NookDesktop.JarvisHost, as: H
   @server NookDesktop.Jarvis
-  @compile {:no_warn_undefined, Jarvis.Core.WorldModel.Knowledge}
+  @compile {:no_warn_undefined, [Jarvis, Jarvis.Core.WorldModel.Knowledge]}
   @history_stages ~w(lookup checkout policy status status_parse head revision_list chain tip commit_paths page_position commit_patch)a
   @history_reasons ~w(invalid_revision invalid_history history_discontinuity history_discontinuity_or_changed
     head_unavailable history_policy_denied invalid_commit_paths history_page_changed history_resource_denied
@@ -10,7 +10,8 @@ defmodule NookDesktop.JarvisHost.Product do
     invalid_native_root invalid_native_target command_limit pipe_setup child_start child_job child_timeout
     pipe_read output_limit child_failed output_write native_helper_failed timeout process_failed unavailable
     invalid_status invalid_git_status invalid_scan invalid_checkout checkout_unavailable checkout_history_full unsafe_config
-    checkout_frontier_changed checkout_page_changed checkout_source_not_authorized storage_unavailable)a
+    checkout_frontier_changed checkout_page_changed checkout_source_not_authorized storage_unavailable
+    checkout_page_in_progress checkout_recovery_base_unretained store_write_failed)a
 
   def records(view) do
     view
@@ -32,8 +33,12 @@ defmodule NookDesktop.JarvisHost.Product do
         {:ok, view} -> view
         _ -> %{}
       end
-      %{label: Path.basename(projects[id] || "Project"), records: records(view),
-        status: status.results[id], model_available: is_binary(status.route)}
+      reconciliation = case Jarvis.checkout_position(@server, id) do
+        {:ok, position} -> position["reconciliation"]
+        _ -> nil
+      end
+      %{id: id, label: Path.basename(projects[id] || "Project"), records: records(view),
+        reconciliation: reconciliation, status: status.results[id], model_available: is_binary(status.route)}
     end)
   end
 
@@ -42,6 +47,8 @@ defmodule NookDesktop.JarvisHost.Product do
     do: "Some committed history is unavailable; coverage is incomplete (" <> history_category(reason) <> ")."
   def message(%{status: %{history: {:admission_failed, reason}}}),
     do: "Waiting to admit retained history; coverage is incomplete (" <> history_category(reason) <> ")."
+  def message(%{status: %{history: {:reconciled, _, _}}}),
+    do: "Committed history changed; resuming from a verified retained revision. Earlier evidence is retained."
   def message(%{status: %{history: {:committed, _, %{"remaining" => remaining}}}}) when remaining > 0,
     do: "Learning committed history; more paths in this revision remain."
   def message(%{status: %{history: {:committed, remaining, _}}}) when remaining > 0,

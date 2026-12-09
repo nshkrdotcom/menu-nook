@@ -1,6 +1,7 @@
 defmodule NookDesktop.JarvisHost.Scanner do
   @moduledoc "Read-only Git status for a deliberately enrolled local checkout."
   alias NookDesktop.JarvisHost.Process, as: Runner
+  alias NookDesktop.JarvisHost.Trace
   @max_output 262_144
   @args ~w(--no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c status.submoduleSummary=false)
   @status ~w(status --porcelain=v2 -z --branch --untracked-files=normal --ignore-submodules=all --no-renames --no-ahead-behind)
@@ -48,7 +49,10 @@ defmodule NookDesktop.JarvisHost.Scanner do
     :exit, _ -> {:error, {:work_discovery, :registry_unavailable}}
   end
 
-  defp work_step(stage, {:error, reason}), do: {:error, {:work_discovery, stage, reason}}
+  defp work_step(stage, {:error, reason}) do
+    Trace.emit(:git_command, %{component: :scanner, stage: stage, status: :error, reason: reason})
+    {:error, {:work_discovery, stage, reason}}
+  end
   defp work_step(_, result), do: result
 
   def work_diff(path, config, relative) do
@@ -76,8 +80,9 @@ defmodule NookDesktop.JarvisHost.Scanner do
          {:ok, raw} <- history_step(:status, status(path, config)),
          {:ok, facts} <- history_step(:status_parse, parse(raw)),
          {:ok, head} <- history_step(:head, parse_head(raw)),
+         :ok <- observed_head(previous, head),
          {:ok, revisions} <- history_step(:revision_list, run_git(path, config, {:history, previous})),
-         {:ok, chain} <- history_step(:chain, parse_history(revisions, previous)),
+         {:ok, chain} <- history_step(:chain, parse_history(revisions, previous, head)),
          :ok <- history_step(:tip, history_tip(chain, previous, head)) do
       {:ok, path, config, facts, chain}
     else
@@ -86,8 +91,16 @@ defmodule NookDesktop.JarvisHost.Scanner do
     end
   end
 
+  defp observed_head(previous, head) do
+    Trace.emit(:history_tip, %{component: :scanner, stage: :observed_head, frontier: previous, head: head, status: :ok})
+    :ok
+  end
+
   @doc false
-  def history_step(stage, {:error, reason}), do: {:error, {:history_stage, stage, reason}}
+  def history_step(stage, {:error, reason}) do
+    Trace.emit(:history_chain, %{component: :scanner, stage: stage, status: :error, reason: reason})
+    {:error, {:history_stage, stage, reason}}
+  end
   def history_step(_, result), do: result
 
   def parse_head(raw) when is_binary(raw) do
@@ -99,10 +112,14 @@ defmodule NookDesktop.JarvisHost.Scanner do
 
   def history_tip(chain, previous, head) do
     tip = case List.last(chain) do {commit, _} -> commit; nil -> previous end
-    if tip == head, do: :ok, else: {:error, :history_discontinuity_or_changed}
+    valid = tip == head
+    Trace.emit(:history_tip, %{component: :scanner, frontier: previous, head: head, last_commit: tip,
+      status: if(valid, do: :ok, else: :error), check: if(valid, do: :head_matches, else: :head_mismatch),
+      chain_count: length(chain)})
+    if valid, do: :ok, else: {:error, :history_discontinuity_or_changed}
   end
 
-  def parse_history(raw, previous) when is_binary(raw) do
+  def parse_history(raw, previous, head \\ nil) when is_binary(raw) do
     rows =
       if String.valid?(raw) and (raw == "" or String.ends_with?(raw, "\n")) do
         raw
@@ -116,11 +133,27 @@ defmodule NookDesktop.JarvisHost.Scanner do
       chain = Enum.map(rows, fn [commit | parents] -> {commit, List.first(parents)} end)
       chain = if is_nil(previous), do: Enum.reverse(chain), else: chain
       first_parent = case chain do [{_, parent} | _] -> parent; [] -> previous end
-      valid = (is_nil(previous) or first_parent == previous) and
-        Enum.all?(Enum.chunk_every(chain, 2, 1, :discard), fn [{commit, _}, {_, parent}] -> commit == parent end) and
-        length(Enum.uniq_by(chain, &elem(&1, 0))) == length(chain)
-      if valid, do: {:ok, chain}, else: {:error, :history_discontinuity}
+      first_commit = case List.first(chain) do {commit, _} -> commit; nil -> nil end
+      last_commit = case List.last(chain) do {commit, _} -> commit; nil -> previous end
+      broken = Enum.find(Enum.chunk_every(chain, 2, 1, :discard), fn [{commit, _}, {_, parent}] -> commit != parent end)
+      check = cond do
+        not is_nil(previous) and first_parent != previous -> :frontier_not_first_parent
+        not is_nil(broken) -> :noncontiguous_chain
+        length(Enum.uniq_by(chain, &elem(&1, 0))) != length(chain) -> :duplicate_commit
+        true -> :ok
+      end
+      Trace.emit(:history_chain, %{component: :scanner, stage: :chain, frontier: previous,
+        head: head, first_commit: first_commit, first_parent: first_parent, last_commit: last_commit,
+        check: check, status: if(check == :ok, do: :ok, else: :error), chain_count: length(chain), bytes: byte_size(raw)})
+      if broken do
+        [{expected, _}, {commit, actual}] = broken
+        Trace.emit(:history_chain, %{component: :scanner, stage: :link, status: :error,
+          frontier: expected, commit: commit, parent: actual, check: :noncontiguous_chain})
+      end
+      if check == :ok, do: {:ok, chain}, else: {:error, :history_discontinuity}
     else
+      Trace.emit(:history_chain, %{component: :scanner, stage: :chain, frontier: previous, head: head,
+        status: :error, check: :malformed_revision_rows, bytes: byte_size(raw)})
       {:error, :invalid_history}
     end
   end
@@ -150,20 +183,25 @@ defmodule NookDesktop.JarvisHost.Scanner do
   # No object alternates, grafts, worktree redirection or remote object fetch.
   defp history_scope(path, config) do
     metadata = ["objects/info/alternates", "objects/info/http-alternates", "info/grafts", "commondir"]
-    with true <- Enum.all?(metadata, &(File.lstat(Path.join([path, ".git", &1])) == {:error, :enoent})),
+    with true <- policy_check(:no_redirected_metadata, Enum.all?(metadata, &(File.lstat(Path.join([path, ".git", &1])) == {:error, :enoent}))),
          {:ok, raw} <- run_git(path, config, :config),
-         true <- safe_config?(raw),
-         true <- Enum.all?(["objects", "objects/pack", "refs"], fn rel ->
+         true <- policy_check(:safe_config, safe_config?(raw)),
+         true <- policy_check(:ordinary_git_directories, Enum.all?(["objects", "objects/pack", "refs"], fn rel ->
            match?({:ok, %{type: :directory}}, File.lstat(Path.join([path, ".git", rel])))
-         end),
-         false <- Enum.any?(:binary.split(raw, <<0>>, [:global]), fn record ->
+         end)),
+         true <- policy_check(:no_partial_clone, not Enum.any?(:binary.split(raw, <<0>>, [:global]), fn record ->
            key = record |> :binary.split("\n") |> hd() |> String.downcase()
            String.ends_with?(key, ".promisor") or key == "extensions.partialclone"
-         end) do
+         end)) do
       :ok
     else
       _ -> {:error, :history_policy_denied}
     end
+  end
+
+  defp policy_check(check, valid) do
+    unless valid, do: Trace.emit(:history_policy, %{component: :scanner, check: check, status: :denied})
+    valid
   end
 
   def work_paths(raw) do
@@ -251,7 +289,25 @@ defmodule NookDesktop.JarvisHost.Scanner do
   end
   def safe_config?(_), do: false
 
-  defp run_git(path, %{git: git, helper: helper}, kind) do
+  defp run_git(path, config, kind) do
+    started = System.monotonic_time(:millisecond)
+    raw = run_git_result(path, config, kind)
+    windows? = match?({:win32, _}, :os.type())
+    result = if windows?, do: native_scan_result(raw), else: unix_scan_result(raw)
+    operation = if is_tuple(kind), do: elem(kind, 0), else: kind
+    fields = %{component: :scanner, operation: operation,
+      duration_ms: System.monotonic_time(:millisecond) - started,
+      bytes: case(raw) do {:ok, bytes} -> byte_size(bytes); _ -> nil end,
+      exit_code: case(raw) do {:error, {:exit_status, code}} -> code; {:ok, _} -> 0; _ -> nil end,
+      commit: if(operation in [:commit_paths, :commit_diff], do: elem(kind, 1))}
+    Trace.emit(:git_command, Map.merge(Trace.outcome(result), fields))
+    result
+  end
+
+  defp unix_scan_result({:error, {:exit_status, _}}), do: {:error, :process_failed}
+  defp unix_scan_result(result), do: result
+
+  defp run_git_result(path, %{git: git, helper: helper}, kind) do
     case :os.type() do
       {:win32, _} ->
         {flag, extra} = case kind do
@@ -265,7 +321,6 @@ defmodule NookDesktop.JarvisHost.Scanner do
         end
         Runner.run(helper, [flag, git || "", path] ++ extra,
           env: env(), timeout: if(kind == :config, do: 3_000, else: 12_000), report_exit: true)
-        |> native_scan_result()
       _ ->
         tail = case kind do
           :config -> ~w(config --local --null --list --no-includes)
@@ -278,7 +333,7 @@ defmodule NookDesktop.JarvisHost.Scanner do
           {:commit_diff, revision, relative} -> ~w(show --format= --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --diff-merges=first-parent --unified=3) ++ [revision, "--", relative]
         end
         Runner.run(git, @args ++ ["--no-replace-objects", "--literal-pathspecs", "--no-pager", "-C", path, "--git-dir=" <> Path.join(path, ".git"), "--work-tree=" <> path] ++ tail,
-          env: env(), timeout: if(kind == :config, do: 2_000, else: 10_000))
+          env: env(), timeout: if(kind == :config, do: 2_000, else: 10_000), report_exit: true)
     end
   end
 

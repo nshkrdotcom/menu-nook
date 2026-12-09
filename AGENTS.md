@@ -48,3 +48,81 @@
   `Microsoft-Windows-CodeIntegrity/Operational` log for the exact file and
   policy. Workstation runbooks are in `../docs/20261205/windows_app_control/`
   relative to this repository.
+
+## Development observability (Jarvis + Menu Nook)
+
+The installed provider owns `Jarvis.Diagnostics` under its existing Jarvis host
+supervisor. Standalone Jarvis can opt in by supervising `Jarvis.Diagnostics`;
+without it tracing is a no-op. No extra package, service, cloud route or native
+stream is required. Trace is operational evidence, never permission or proof of
+semantic correctness. Do not add arbitrary `inspect`/Logger dumps to diagnose
+failures. Use the existing trace schema and add explicit safe fields if needed.
+
+- **First response to any qualification or live failure:** read the returned
+  `JARVIS_TRACE_BEGIN`/`END` records. Identify boot ID, sequence range, UTC time,
+  monotonic duration, BEAM PID, component, operation, stage, status and reason.
+  Correlate checkout work by project + trace, and admission by project +
+  generation + sequence. Correlate interpretation by context/anchor + trace;
+  distinguish queued, started, provider, decode, reconcile, worker return and
+  durable settlement. `retained: true` means the durable transition succeeded;
+  an accepted model response alone is not a durable result. SQLite revision
+  and stage identify the last write/CAS. Exception class and up to four code
+  frames (module/function/arity/line, no arguments) identify code failures.
+- **History diagnosis:** find `checkout_started` for the opaque project ID on
+  the product card, then `history_tip` (observed HEAD), `git_command` (operation,
+  exit code, output byte count, duration), `history_chain` (frontier, first
+  commit/parent, last commit, exact check), `history_page` (offset, examined,
+  included, withheld and remaining) and `checkout_admission`. A first-parent
+  mismatch is not proof of an amend: compare the recorded identities. A tip
+  mismatch may be a concurrent HEAD change. A revision-list error is distinct
+  from a chain error; do not infer it is a rewrite. Reconciliation is a
+  separate candidate/blocked/retained transition. Confirm the actual current
+  chain in the checkout with read-only Git only if the metadata is insufficient.
+  Never reset the frontier or silently re-enroll, delete or expand grants.
+- **BEAM health:** snapshot includes scheduler/process/port/run-queue/memory
+  counters and selected registered-process alive/status/mailbox length/memory/
+  reductions/PID. Compare two snapshots to distinguish inactivity from work in
+  progress. `boot_id` changes when the trace owner restarts. The 1,024-event
+  in-memory ring is bounded: `overwritten`, `omitted_by_limit`, `snapshot_gaps`
+  and `last_seq` indicate lost/in-flight events. Do not interpret a missing
+  event as proof an action did not happen. Critical store/start/worker exception
+  breadcrumbs also use the existing provider logs with `jarvis_trace` prefix.
+  A fatal VM exit before emission cannot be reconstructed from this ring.
+- **Privacy and safety:** all fields are allowlisted and bounded in
+  `Jarvis.Diagnostics`. IDs are opaque revision/project/context IDs or hashes;
+  codes are controlled atoms, counts and booleans. No raw Git output, paths,
+  source text, captured input, prompt/completion, tokens, SQL, exception
+  message, process state/dictionary/messages, profile database or backup.
+  Keep ordinary product summaries and trace separate. Never print/upload raw
+  provider logs or private profile files. Do not use `:sys.get_state`, process
+  message tracing, broad Logger inspection or arbitrary VM process dumps as
+  substitutes. Do not add user-controlled atoms or place arbitrary strings in
+  identifier fields. Use `Trace.exception` for class/code location and
+  `Trace.outcome` for safe result categories. No credential collection.
+- **Adding instrumentation:** extend event/field allowlists and privacy tests
+  deliberately; pass correlation with `with_context` across spawned tasks.
+  Use monotonic elapsed time; emit at boundaries and failures, not per byte,
+  capture event or polling iteration. Keep the optional trace nonblocking,
+  bounded, failure-isolated, and never let it influence authorization,
+  persistence or the task's return value. Assert admission/settlement, retry,
+  restart, bounded retention and absence of private markers in tests.
+
+Menu Nook's `scripts/qualify-jarvis-product.ps1 -Install` automatically reports
+safe trace metadata for the disposable fixture failures and the installed
+startup/report. It saves the installed snapshot as `out/jarvis-trace-last.json`
+and prints a bounded selection. Return the trace and the gate output, not the
+private backup. For a currently running installed provider, an optional
+read-only inspection is (PowerShell 5.1):
+
+```powershell
+$t = Invoke-RestMethod 'http://127.0.0.1:47291/jarvis?trace=1'
+$t | ConvertTo-Json -Depth 12
+```
+
+For a focused last-event view, keep the header for boot/loss accounting and use
+`$t.events | Select-Object -Last 30 | ConvertTo-Json -Depth 12`. The endpoint
+is GET-only, IPv4 loopback with exact Host/port and same-origin checks, does not
+create a session or call the runtime, and responds `no-store`. It is a local
+development metadata surface, not an authentication boundary against other
+local processes. Never bind it to a non-loopback interface. The operator does
+not need to open the UI, attach a remote BEAM shell or hand-create a fixture.

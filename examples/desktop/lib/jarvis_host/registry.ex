@@ -27,21 +27,31 @@ defmodule NookDesktop.JarvisHost.Registry do
     Process.flag(:sensitive, true)
     # Supervisor shutdown must run terminate/2 before the profile is reused.
     Process.flag(:trap_exit, true)
-    with {:ok, db} <- SQL.open(Path.join(config.dir, "projects.sqlite3")),
-         :ok <- SQL.execute(db, "PRAGMA busy_timeout=100; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, forgetting INTEGER NOT NULL DEFAULT 0 CHECK(forgetting IN (0,1))); CREATE TABLE IF NOT EXISTS desktop_preferences(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS work_permissions(project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, allowed INTEGER NOT NULL CHECK(allowed IN (0,1))); CREATE TABLE IF NOT EXISTS checkout_grants(project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, allowed INTEGER NOT NULL CHECK(allowed IN (0,1))); CREATE TABLE IF NOT EXISTS checkout_control(id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL CHECK(paused IN (0,1)));"),
-         {:ok, stmt} <- SQL.prepare(db, "SELECT id,path,forgetting FROM projects LIMIT 257") do
+    with {:ok, db} <- startup_step(:open, SQL.open(Path.join(config.dir, "projects.sqlite3"))),
+         :ok <- startup_step(:schema, SQL.execute(db, "PRAGMA busy_timeout=100; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, forgetting INTEGER NOT NULL DEFAULT 0 CHECK(forgetting IN (0,1))); CREATE TABLE IF NOT EXISTS desktop_preferences(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS work_permissions(project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, allowed INTEGER NOT NULL CHECK(allowed IN (0,1))); CREATE TABLE IF NOT EXISTS checkout_grants(project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, allowed INTEGER NOT NULL CHECK(allowed IN (0,1))); CREATE TABLE IF NOT EXISTS checkout_control(id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL CHECK(paused IN (0,1)));")),
+         {:ok, stmt} <- startup_step(:load_prepare, SQL.prepare(db, "SELECT id,path,forgetting FROM projects LIMIT 257")) do
       result = load(db, stmt, %{})
       SQL.release(db, stmt)
       case result do
         {:ok, projects} when map_size(projects) <= 256 ->
           s = %{db: db, projects: projects, config: config}
+          H.Trace.emit(:runtime_started, %{component: :registry, project_count: map_size(projects)})
           {:ok, Map.put(s, :preferences, load_preferences(s))}
-        _ -> SQL.close(db); {:stop, :invalid_registry}
+        _ ->
+          H.Trace.emit(:runtime_start_failed, %{component: :registry, stage: :load, reason: :invalid_registry})
+          SQL.close(db)
+          {:stop, :invalid_registry}
       end
     else
       _ -> {:stop, :registry_unavailable}
     end
   end
+
+  defp startup_step(stage, {:error, reason} = error) do
+    H.Trace.emit(:runtime_start_failed, %{component: :registry, stage: stage, reason: reason})
+    error
+  end
+  defp startup_step(_, result), do: result
 
   defp load(db, stmt, acc) do
     case SQL.step(db, stmt) do

@@ -69,6 +69,34 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       assert Enum.sum(Enum.map(pages, &get_in(&1, ["data", "coverage", "withheld"]))) == 1
       assert Enum.any?(pages, &String.contains?(&1["data"]["text"], "path_9.ex"))
       refute Enum.any?(pages, &String.contains?(&1["data"]["text"], "fixture-withheld-marker"))
+      # A genuine local amend replaces an already admitted revision. Keep the
+      # original and the root evidence, and resume only from the verified base.
+      File.write!(Path.join(repo, "extra.ex"), "defmodule Extra do\n  def value, do: 10\nend\n")
+      run.(["add", "extra.ex"])
+      run.(["-c", "user.name=Jarvis Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Extra value"])
+      old = run.(["rev-parse", "HEAD"])
+      assert %{"frontier" => ^old} = wait_position(project, &(&1["frontier"] == old), 100_000)
+      File.write!(Path.join(repo, "extra.ex"), "defmodule Extra do\n  def value, do: 11\nend\n")
+      run.(["add", "extra.ex"])
+      run.(["-c", "user.name=Jarvis Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--amend", "-qm", "Amended extra value"])
+      replacement = run.(["rev-parse", "HEAD"])
+      refute replacement == old
+      assert %{"frontier" => ^replacement, "reconciliation" => %{"previous" => ^old, "base" => ^head, "head" => ^replacement, "count" => 1}} =
+        wait_position(project, &(&1["frontier"] == replacement), 100_000)
+      events = H.Trace.snapshot(1024)["events"]
+      assert Enum.any?(events, &(&1["event"] == "history_chain" and &1["check"] == "frontier_not_first_parent" and
+        &1["frontier"] == old and &1["head"] == replacement and &1["first_parent"] == head and &1["project"] == project))
+      assert Enum.any?(events, &(&1["event"] == "history_reconciled" and &1["component"] == "runtime" and
+        &1["base"] == head and &1["frontier"] == old and &1["retained"] == true))
+      refute JSON.encode!(H.Trace.snapshot()) =~ "fixture-withheld-marker"
+      stop_supervised!(H.Supervisor)
+      start_supervised!({H.Supervisor, config})
+      assert {:ok, %{"frontier" => ^replacement, "reconciliation" => %{"previous" => ^old, "base" => ^head}}} =
+        Jarvis.checkout_position(NookDesktop.Jarvis, project)
+      assert {:ok, view} = Jarvis.world_model(NookDesktop.Jarvis, project)
+      by_id = Map.new(view["evidence"], &{&1["id"], &1})
+      commits = Enum.map(view["work_samples"], &Map.fetch!(by_id, &1)["data"]["commit"])
+      assert Enum.all?([head, old, replacement], &(&1 in commits))
       stop_supervised!(H.Supervisor)
       assert {:ok, _} = File.rm_rf(dir)
     end
@@ -82,9 +110,20 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       {:ok, position} = Jarvis.checkout_position(NookDesktop.Jarvis, project)
       cond do
         predicate.(position) -> position
-        System.monotonic_time(:millisecond) >= deadline -> flunk("checkout page did not settle: #{inspect(H.Checkout.status().results)}")
+        System.monotonic_time(:millisecond) >= deadline ->
+          H.Trace.print()
+          flunk("checkout page did not settle: #{inspect(H.Checkout.status().results)}")
         true -> Process.sleep(100); poll_position(project, predicate, deadline)
       end
+    end
+
+    test "history reconciliation needs a retained base on the verified first-parent chain" do
+      a = String.duplicate("a", 40)
+      b = String.duplicate("b", 40)
+      c = String.duplicate("c", 40)
+      assert {:ok, ^a, ^c} = H.Work.recovery_base([{a, nil}, {c, a}], b, [a, b])
+      assert {:error, :frontier_still_reachable} = H.Work.recovery_base([{a, nil}, {b, a}], b, [a])
+      assert {:error, :no_verified_retained_base} = H.Work.recovery_base([{c, nil}], b, [a, b])
     end
 
     test "history failures expose only bounded stage categories" do

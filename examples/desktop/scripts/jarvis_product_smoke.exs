@@ -27,6 +27,8 @@ defmodule NookJarvisProductSmoke do
       first = await_record(project, "git_commit", "3")
       IO.puts("PASS: independent committed-work interpretation (#{model})")
       print_summary(first)
+      verify_trace(project, first)
+      IO.puts("PASS: correlated acquisition, inference and durable trace")
       false = Jarvis.snapshot(@server).sources["desktop"].connected?
       %{pin: nil, auto_review: false} = H.Registry.preferences()
       {:ok, head} = Jarvis.checkout_frontier(@server, project)
@@ -61,6 +63,14 @@ defmodule NookJarvisProductSmoke do
       true = new_head != head
       false = Jarvis.snapshot(@server).sources["desktop"].connected?
       IO.puts("PASS: clean checkout advances durable history frontier")
+    rescue
+      error ->
+        H.Trace.print()
+        reraise error, __STACKTRACE__
+    catch
+      kind, reason ->
+        H.Trace.print()
+        :erlang.raise(kind, reason, __STACKTRACE__)
     after
       Supervisor.stop(supervisor)
     end
@@ -80,6 +90,14 @@ defmodule NookJarvisProductSmoke do
       [] = H.Registry.checkout_policy().projects
       IO.puts("PASS: revoked scope admits no new interpretation")
       :ok = H.Checkout.pause()
+    rescue
+      error ->
+        H.Trace.print()
+        reraise error, __STACKTRACE__
+    catch
+      kind, reason ->
+        H.Trace.print()
+        :erlang.raise(kind, reason, __STACKTRACE__)
     after
       Supervisor.stop(supervisor)
     end
@@ -88,6 +106,14 @@ defmodule NookJarvisProductSmoke do
       %{paused: true, projects: []} = H.Registry.checkout_policy()
       :paused = Jarvis.snapshot(@server).mode
       IO.puts("PASS: persistent global pause and denial")
+    rescue
+      error ->
+        H.Trace.print()
+        reraise error, __STACKTRACE__
+    catch
+      kind, reason ->
+        H.Trace.print()
+        :erlang.raise(kind, reason, __STACKTRACE__)
     after
       Supervisor.stop(supervisor)
     end
@@ -100,6 +126,25 @@ defmodule NookJarvisProductSmoke do
     end
     IO.puts("PASS: SQLite quick_check")
     IO.puts("JARVIS_INDEPENDENT_PRODUCT_FIXTURE_PASSED")
+  end
+
+  defp verify_trace(project, record) do
+    snapshot = H.Trace.snapshot(1024)
+    true = snapshot["available"]
+    events = snapshot["events"]
+    acquisition = Enum.find(events, &(&1["event"] == "checkout_started" and &1["project"] == project))
+    true = is_binary(acquisition["trace"])
+    true = Enum.any?(events, &(&1["event"] == "history_chain" and &1["trace"] == acquisition["trace"]))
+    true = Enum.any?(events, &(&1["event"] == "checkout_admission" and &1["component"] == "runtime" and
+      &1["project"] == project and &1["generation"] == acquisition["generation"] and &1["status"] == "ok"))
+    context = record["id"]
+    started = Enum.find(events, &(&1["event"] == "interpretation_started" and &1["context"] == context))
+    true = is_binary(started["trace"])
+    true = Enum.any?(events, &(&1["event"] == "inference_finished" and &1["stage"] == "provider" and
+      &1["trace"] == started["trace"]))
+    true = Enum.any?(events, &(&1["event"] == "interpretation_finished" and &1["context"] == context and
+      &1["status"] == "accepted" and &1["retained"] == true and &1["trace"] == started["trace"]))
+    false = String.contains?(JSON.encode!(snapshot), "def retry_limit")
   end
 
   defp write(resource, value) do

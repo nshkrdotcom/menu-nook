@@ -112,6 +112,7 @@ defmodule NookDesktop.JarvisHost.Supervisor do
   @impl true
   def init(config) do
     children = [
+      {Jarvis.Diagnostics, []},
       {H.Registry, config},
       %{id: Jarvis, start: {__MODULE__, :start_runtime, [config]}},
       {H.Checkout, config},

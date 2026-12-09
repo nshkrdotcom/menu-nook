@@ -36,6 +36,17 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       assert private.status == 200
       assert private.resp_body =~ "Private profile"
       assert Plug.Conn.get_resp_header(private, "referrer-policy") == ["same-origin"]
+      H.Trace.emit(:git_command, %{component: :scanner, operation: :history, stdout: "PRIVATE-MARKER"})
+      trace = fn -> Plug.Test.conn(:get, origin <> "/jarvis?trace=1") end
+      response = trace.() |> H.Console.call([])
+      assert response.status == 200
+      assert %{"available" => true, "schema" => 1, "events" => events} = JSON.decode!(response.resp_body)
+      assert Enum.any?(events, &(&1["event"] == "git_command"))
+      refute response.resp_body =~ "PRIVATE-MARKER"
+      assert Plug.Conn.get_resp_header(response, "cache-control") == ["no-store, max-age=0"]
+      assert (trace.() |> Plug.Conn.put_req_header("origin", "https://example.invalid") |> H.Console.call([])).status == 403
+      assert (trace.() |> Plug.Conn.put_req_header("sec-fetch-site", "cross-site") |> H.Console.call([])).status == 403
+      assert (Map.put(trace.(), :remote_ip, {192, 0, 2, 1}) |> H.Console.call([])).status == 403
       cookie = private.resp_cookies["_nook_jarvis"]
       assert cookie.http_only
       assert (post.(%{"action" => "pause"}, "https://example.invalid")

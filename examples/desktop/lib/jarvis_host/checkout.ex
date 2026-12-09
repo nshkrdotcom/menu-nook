@@ -2,6 +2,7 @@ defmodule NookDesktop.JarvisHost.Checkout do
   @moduledoc "Independent, authorized checkout observation. No desktop or browser dependency."
   use GenServer
   alias NookDesktop.JarvisHost, as: H
+  alias H.Trace
   @compile {:no_warn_undefined, Jarvis}
   @server NookDesktop.Jarvis
   @source "checkout"
@@ -31,7 +32,9 @@ defmodule NookDesktop.JarvisHost.Checkout do
   def handle_call({:grant, project, allowed}, _, s) when is_boolean(allowed) do
     # Persist denial first, so a crash cannot restore an obsolete grant. The
     # runtime generation fence completes before the successful reply.
-    case H.Registry.checkout_grant(project, allowed) do
+    result = H.Registry.checkout_grant(project, allowed)
+    Trace.emit(:checkout_authority, Map.merge(Trace.outcome(result), %{component: :checkout, stage: :persist_grant, project: project, authority: allowed}))
+    case result do
       :ok ->
         next = s |> disconnect() |> sync()
         {:reply, if(next.configured, do: :ok, else: {:error, :authority_sync_failed}), next}
@@ -46,7 +49,9 @@ defmodule NookDesktop.JarvisHost.Checkout do
     {:reply, if(result == :ok and not next.configured, do: {:error, :authority_sync_failed}, else: result), next}
   end
   def handle_call({:pause, paused}, _, s) do
-    case H.Registry.checkout_pause(paused) do
+    persisted = H.Registry.checkout_pause(paused)
+    Trace.emit(:checkout_authority, Map.merge(Trace.outcome(persisted), %{component: :checkout, stage: :persist_pause, paused: paused}))
+    case persisted do
       :ok ->
         resume_result = if paused, do: :ok, else: Jarvis.resume(@server)
         next = s |> disconnect() |> sync()
@@ -74,12 +79,15 @@ defmodule NookDesktop.JarvisHost.Checkout do
     # invalidates the runtime generation, which is checked on every batch.
     s = sync(s)
     if worker.generation == s.generation and worker.project in s.projects and not s.paused do
-      {:noreply, settle(s, worker, history, work)}
+      next = Trace.with_context(worker_fields(worker), fn -> settle(s, worker, history, work) end)
+      {:noreply, next}
     else
+      Trace.emit(:checkout_cancelled, Map.merge(worker_fields(worker), %{reason: :authority_invalidated}))
       {:noreply, s}
     end
   end
-  def handle_info({:DOWN, monitor, :process, _, _}, %{worker: %{monitor: monitor} = worker} = s) do
+  def handle_info({:DOWN, monitor, :process, _, reason}, %{worker: %{monitor: monitor} = worker} = s) do
+    Trace.emit(:checkout_cancelled, Map.merge(worker_fields(worker), %{status: :failed, reason: reason}))
     {:noreply, put_result(%{s | worker: nil}, worker.project, :worker_failed)}
   end
   def handle_info(_, s), do: {:noreply, s}
@@ -98,9 +106,15 @@ defmodule NookDesktop.JarvisHost.Checkout do
     with :ok <- Jarvis.configure_checkout(@server, projects),
          :ok <- Jarvis.configure_background(@server, route),
          :ok <- apply_pause(policy.paused, runtime.mode) do
+      if not s.configured or s.projects != projects or s.paused != paused or s.route != route do
+        Trace.emit(:checkout_authority, %{component: :checkout, configured: true, paused: paused,
+          route: route, project_count: length(projects)})
+      end
       %{s | projects: projects, paused: paused, route: route, configured: true}
     else
-      _ -> %{disconnect(s) | configured: false, projects: [], route: nil}
+      error ->
+        Trace.emit(:checkout_authority, Map.merge(Trace.outcome(error), %{component: :checkout, configured: false}))
+        %{disconnect(s) | configured: false, projects: [], route: nil}
     end
   end
 
@@ -112,14 +126,20 @@ defmodule NookDesktop.JarvisHost.Checkout do
       s
     else
       case Jarvis.connect_source(@server, @source) do
-        {:ok, generation} -> %{s | generation: generation, seq: 0}
-        _ -> s
+        {:ok, generation} ->
+          Trace.emit(:checkout_connection, %{component: :checkout, status: :connected, generation: generation})
+          %{s | generation: generation, seq: 0}
+        error ->
+          Trace.emit(:checkout_connection, Map.merge(Trace.outcome(error), %{component: :checkout}))
+          s
       end
     end
     if s.generation do
       case send_batch(s, [{:heartbeat, %{}}]) do
         {:ok, next} -> next
-        {:error, _} -> disconnect(s)
+        {:error, reason} ->
+          Trace.emit(:checkout_connection, %{component: :checkout, stage: :heartbeat, status: :error, reason: reason, generation: s.generation})
+          disconnect(s)
       end
     else
       s
@@ -129,7 +149,7 @@ defmodule NookDesktop.JarvisHost.Checkout do
 
   defp maybe_launch(%{worker: worker} = s) when not is_nil(worker) do
     if System.monotonic_time(:millisecond) >= worker.deadline do
-      put_result(cancel(s), worker.project, :acquisition_timeout)
+      put_result(cancel(s, :acquisition_timeout), worker.project, :acquisition_timeout)
     else
       s
     end
@@ -140,20 +160,44 @@ defmodule NookDesktop.JarvisHost.Checkout do
     if is_nil(s.next) or s.next <= now do
       project = Enum.at(s.projects, rem(s.index, length(s.projects)))
       case Jarvis.checkout_position(@server, project) do
-        {:ok, %{"frontier" => previous, "progress" => progress}} ->
+        {:ok, %{"frontier" => previous, "progress" => progress} = position} ->
           owner = self()
           token = make_ref()
           cursor = s.cursor[project]
+          trace = Trace.id()
+          fields = %{component: :checkout, project: project, trace: trace, generation: generation,
+            frontier: previous, commit: get_in(progress, ["commit"]), offset: get_in(progress, ["next"]),
+            paths: get_in(progress, ["paths"]), timeout_ms: @worker_timeout}
+          Trace.emit(:checkout_started, fields)
+          if reconciliation = position["reconciliation"] do
+            Trace.emit(:history_reconciled, %{component: :checkout, project: project, trace: trace,
+              stage: :retained_position, frontier: reconciliation["previous"], base: reconciliation["base"],
+              head: reconciliation["head"], count: reconciliation["count"], retained: true})
+          end
           {pid, monitor} = :erlang.spawn_opt(fn ->
             Process.flag(:sensitive, true)
-            history = H.Work.acquire_history(project, previous, H.Registry, progress)
-            work = H.Work.acquire_project(H.Work.project_grant(project), H.Registry, cursor, :checkout)
-            send(owner, {:checkout_result, token, history, work})
+            Trace.with_context(fields, fn ->
+              try do
+                history = H.Work.acquire_history(project, previous, H.Registry, progress, position["recovery_bases"] || [])
+                work = H.Work.acquire_project(H.Work.project_grant(project), H.Registry, cursor, :checkout)
+                send(owner, {:checkout_result, token, history, work})
+              rescue
+                error ->
+                  Trace.exception(:worker_exception, error, __STACKTRACE__, %{stage: :checkout_acquisition})
+                  send(owner, {:checkout_result, token, {:error, :history_acquisition_failed}, {:error, :work_acquisition_failed}})
+              catch
+                kind, _ ->
+                  Trace.emit(:worker_exception, %{stage: :checkout_acquisition, reason: kind})
+                  send(owner, {:checkout_result, token, {:error, :history_acquisition_failed}, {:error, :work_acquisition_failed}})
+              end
+            end)
           end, [:link, :monitor])
-          worker = %{token: token, pid: pid, monitor: monitor, project: project,
+          worker = %{token: token, pid: pid, monitor: monitor, project: project, trace: trace, started: now,
             generation: generation, previous: previous, deadline: now + @worker_timeout}
           %{s | worker: worker, next: now + H.Work.interval_ms(), index: s.index + 1}
-        _ -> put_result(%{s | next: now + H.Work.interval_ms()}, project, :frontier_unavailable)
+        error ->
+          Trace.emit(:checkout_position, Map.merge(Trace.outcome(error), %{component: :checkout, project: project}))
+          put_result(%{s | next: now + H.Work.interval_ms()}, project, :frontier_unavailable)
       end
     else
       s
@@ -165,6 +209,12 @@ defmodule NookDesktop.JarvisHost.Checkout do
     project = worker.project
     {s, history_status} = case history do
       {:ok, nil, 0} -> {s, :current}
+      {:reconcile, base, head} ->
+        data = %{project_id: project, previous: worker.previous, base: base, head: head}
+        case send_batch(s, [{:checkout_reconcile, data}]) do
+          {:ok, next} -> {next, {:reconciled, base, head}}
+          {:error, reason} -> {s, {:admission_failed, reason}}
+        end
       {:ok, sample, remaining} ->
         data = %{project_id: project, sample: sample, previous: worker.previous}
         case send_batch(s, [{:checkout_commit, data}]) do
@@ -184,15 +234,35 @@ defmodule NookDesktop.JarvisHost.Checkout do
         end
       {:error, reason} -> {s, {:working_tree_unavailable, reason}}
     end
+    Trace.emit(:checkout_finished, Map.merge(worker_fields(worker), status_fields(history_status, :history)))
+    Trace.emit(:checkout_finished, Map.merge(worker_fields(worker), status_fields(work_status, :working)))
     put_result(s, project, %{history: history_status, working: work_status})
   end
+
+  defp worker_fields(worker), do: %{component: :checkout, project: worker.project, trace: worker.trace,
+    generation: worker.generation, frontier: worker.previous,
+    duration_ms: System.monotonic_time(:millisecond) - worker.started}
+
+  defp status_fields({:committed, remaining, coverage}, stage), do: %{stage: stage, status: :committed,
+    chain_count: remaining, paths: coverage["paths"], offset: coverage["offset"], examined: coverage["examined"],
+    included: coverage["included"], withheld: coverage["withheld"], remaining: coverage["remaining"], partial: coverage["partial"]}
+  defp status_fields({:reconciled, base, head}, stage), do: %{stage: stage, status: :reconciled, base: base, head: head}
+  defp status_fields({:partial_samples, count, errors}, stage), do: %{stage: stage, status: :partial_samples, count: count, reason: {:resource_errors, errors}}
+  defp status_fields({:resource_unavailable, errors}, stage), do: %{stage: stage, status: :resource_unavailable, reason: {:resource_errors, errors}}
+  defp status_fields({status, reason}, stage), do: %{stage: stage, status: status, reason: reason}
+  defp status_fields(status, stage), do: %{stage: stage, status: status}
 
   defp send_batch(s, entries) do
     batch = Enum.with_index(entries, s.seq + 1) |> Enum.map(fn {{kind, data}, sequence} ->
       struct!(Jarvis.Observation, source_id: @source, generation: s.generation,
         sequence: sequence, kind: kind, data: data)
     end)
-    case Jarvis.ingest_batch(@server, batch) do
+    result = Jarvis.ingest_batch(@server, batch)
+    unless entries == [{:heartbeat, %{}}] do
+      Trace.emit(:checkout_admission, Map.merge(Trace.outcome(result), %{component: :checkout,
+        sequence: s.seq + 1, count: length(batch), generation: s.generation}))
+    end
+    case result do
       :ok -> {:ok, %{s | seq: s.seq + length(batch)}}
       error -> error
     end
@@ -200,8 +270,10 @@ defmodule NookDesktop.JarvisHost.Checkout do
 
   defp put_result(s, project, result), do: %{s | results: Map.put(s.results, project, result)}
 
-  defp cancel(%{worker: nil} = s), do: s
-  defp cancel(s) do
+  defp cancel(s, reason \\ :authority_invalidated)
+  defp cancel(%{worker: nil} = s, _), do: s
+  defp cancel(s, reason) do
+    Trace.emit(:checkout_cancelled, Map.merge(worker_fields(s.worker), %{status: :cancelled, reason: reason}))
     Process.demonitor(s.worker.monitor, [:flush])
     Process.exit(s.worker.pid, :kill)
     %{s | worker: nil}
@@ -209,13 +281,17 @@ defmodule NookDesktop.JarvisHost.Checkout do
 
   defp disconnect(s) do
     s = cancel(s)
-    if s.generation, do: Jarvis.disconnect_source(@server, @source, s.generation)
+    if s.generation do
+      result = Jarvis.disconnect_source(@server, @source, s.generation)
+      Trace.emit(:checkout_connection, Map.merge(Trace.outcome(result), %{component: :checkout,
+        stage: :disconnect, generation: s.generation}))
+    end
     %{s | generation: nil, seq: 0, next: nil, cursor: %{}, results: %{}}
   end
 
   @impl true
   def terminate(_, s) do
-    cancel(s)
+    cancel(s, :shutdown)
     :ok
   end
 end

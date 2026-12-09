@@ -9,12 +9,12 @@ defmodule NookDesktop.JarvisHost.Console do
 
   def init(opts), do: opts
   def call(%{request_path: "/jarvis"} = conn, _) do
-    conn = conn |> security_headers() |> fetch_cookies()
+    conn = conn |> security_headers() |> fetch_cookies() |> fetch_query_params()
 
-    if Process.whereis(H.Session) && Process.whereis(@server) do
-      dispatch(conn)
-    else
-      respond(conn, 503, "<p>Private Jarvis profile unavailable.</p>")
+    cond do
+      conn.query_params["trace"] == "1" -> trace_response(conn)
+      Process.whereis(H.Session) && Process.whereis(@server) -> dispatch(conn)
+      true -> respond(conn, 503, "<p>Private Jarvis profile unavailable.</p>")
     end
   rescue
     _ -> respond(conn, 503, "<p>Private operation unavailable. Refresh and check the operation receipt before retrying.</p>")
@@ -36,6 +36,22 @@ defmodule NookDesktop.JarvisHost.Console do
   def same_origin?(conn) do
     expected = "http://127.0.0.1:#{NookDesktop.DashboardEndpoint.config(:url)[:port]}"
     conn.host == "127.0.0.1" and conn.port == NookDesktop.DashboardEndpoint.config(:url)[:port] and get_req_header(conn, "origin") == [expected]
+  end
+
+  # No session creation or runtime call. A wedged runtime can still be
+  # diagnosed; reject browser cross-origin requests and non-loopback peers.
+  defp trace_response(conn) do
+    port = NookDesktop.DashboardEndpoint.config(:url)[:port]
+    expected = "http://127.0.0.1:#{port}"
+    allowed = conn.method == "GET" and conn.host == "127.0.0.1" and conn.port == port and
+      conn.remote_ip == {127, 0, 0, 1} and get_req_header(conn, "origin") in [[], [expected]] and
+      get_req_header(conn, "sec-fetch-site") in [[], ["none"], ["same-origin"]]
+    if allowed do
+      snapshot = H.Trace.snapshot(1024)
+      conn |> put_resp_content_type("application/json") |> send_resp(if(snapshot["available"], do: 200, else: 503), JSON.encode!(snapshot)) |> halt()
+    else
+      respond(conn, 403, "<p>Trace is available only to the local development host.</p>")
+    end
   end
 
   defp dispatch(%{method: "GET"} = conn) do
@@ -255,7 +271,9 @@ defmodule NookDesktop.JarvisHost.Console do
       end)
       scan = if is_nil(entry.status), do: "pending", else: "settled"
       ["<article class=\"jarvis-work-result\" data-state=\"", state, "\" data-scan=\"", scan, "\"><h2>", e(entry.label),
-       "</h2><p>", e(H.Product.message(entry)), "</p>", records, "</article>"]
+       "</h2><p>", e(H.Product.message(entry)), "</p><p>Trace project: ", e(entry.id), "</p>",
+       if(entry.reconciliation, do: ["<p>History realignments: ", e(entry.reconciliation["count"]),
+         "; prior evidence retained. Earlier gaps are not automatically backfilled.</p>"], else: []), records, "</article>"]
     end)
     description = cond do
       status.paused -> "Jarvis is paused. No automatic checkout learning."

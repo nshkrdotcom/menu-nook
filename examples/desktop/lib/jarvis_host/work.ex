@@ -5,6 +5,7 @@ defmodule NookDesktop.JarvisHost.Work do
   ordinary activity do not establish document focus, authorship or intent.
   """
   alias NookDesktop.JarvisHost, as: H
+  alias H.Trace
 
   @apps ~w(code notepad devenv)
   @extensions ~w(.ex .exs .c .h .md .txt .py .js .ts)
@@ -158,9 +159,14 @@ defmodule NookDesktop.JarvisHost.Work do
          true <- is_binary(Map.get(config, :helper)),
          {selected, next_cursor} = select_paths(paths, cursor),
          results = Enum.map(selected, fn {relative, kind} ->
-           with :ok <- permitted(registry, project, scope) do
-             project_read(project, root, config, relative, kind, facts)
-           end
+           result = Trace.with_context(%{resource: resource_id(project, relative)}, fn ->
+             with :ok <- permitted(registry, project, scope) do
+               project_read(project, root, config, relative, kind, facts)
+             end
+           end)
+           Trace.emit(:history_page, Map.merge(Trace.outcome(result), %{component: :work,
+             stage: :working_resource, project: project, resource: resource_id(project, relative), kind: kind}))
+           result
          end),
          :ok <- permitted(registry, project, scope),
          :ok <- unchanged_scope(registry, project, root, config) do
@@ -175,13 +181,18 @@ defmodule NookDesktop.JarvisHost.Work do
         true -> :resource_withheld
       end
       active = for {path, _} <- paths, safe_project_path?(path), do: resource_id(project, path)
+      Trace.emit(:history_page, %{component: :work, stage: :working_selection, project: project,
+        paths: length(paths), examined: length(selected), included: length(samples),
+        withheld: length(selected) - length(samples), excluded: length(paths) - length(active), remaining: max(0, length(active) - length(selected))})
       {:ok, samples, next_cursor, status, facts, active}
     else
       false -> {:error, :invalid_grant_or_helper}
       {:error, _} = error -> error
     end
   rescue
-    error -> {:error, {:work_acquisition_exception, error.__struct__}}
+    error ->
+      Trace.exception(:worker_exception, error, __STACKTRACE__, %{component: :work, stage: :working_acquisition})
+      {:error, {:work_acquisition_exception, error.__struct__}}
   catch
     :exit, _ -> {:error, :work_registry_unavailable}
   end
@@ -196,10 +207,10 @@ defmodule NookDesktop.JarvisHost.Work do
 
   # The native budget is a page size, not a permanent path limit. Once a
   # page is admitted, its immutable commit and next offset come from Jarvis.
-  def acquire_history(project, previous, registry, progress \\ nil) do
+  def acquire_history(project, previous, registry, progress \\ nil, recovery_bases \\ []) do
     Process.flag(:sensitive, true)
     with :ok <- permitted(registry, project, :checkout),
-         {:ok, root, config, facts, chain} <- history_target(project, previous, registry, progress) do
+         {:ok, root, config, facts, chain} <- history_target(project, previous, registry, progress, recovery_bases) do
       case chain do
         [] -> {:ok, nil, 0}
         [{commit, parent} | rest] ->
@@ -209,25 +220,83 @@ defmodule NookDesktop.JarvisHost.Work do
                {:ok, sample} <- H.Scanner.history_step(:commit_patch, commit_sample(project, root, config, commit, parent, paths, facts, registry, offset)),
                :ok <- permitted(registry, project, :checkout),
                :ok <- unchanged_scope(registry, project, root, config) do
+            coverage = sample["coverage"]
+            Trace.emit(:history_page, %{component: :work, project: project, commit: commit, parent: parent,
+              offset: offset, paths: coverage["paths"], examined: coverage["examined"], included: coverage["included"],
+              withheld: coverage["withheld"], remaining: coverage["remaining"], partial: coverage["partial"], status: :acquired})
             {:ok, sample, length(rest)}
           end
       end
     end
   rescue
-    _ -> {:error, :history_acquisition_failed}
+    error ->
+      Trace.exception(:worker_exception, error, __STACKTRACE__, %{component: :work, stage: :history_acquisition})
+      {:error, :history_acquisition_failed}
   catch
     :exit, _ -> {:error, :history_registry_unavailable}
   end
 
-  defp history_target(project, previous, registry, nil),
-    do: H.Scanner.history(project, previous, registry)
+  defp history_target(project, previous, registry, nil, recovery_bases) do
+    case H.Scanner.history(project, previous, registry) do
+      {:error, {:history_stage, stage, reason}} = error when is_binary(previous) and
+          ((stage == :chain and reason == :history_discontinuity) or
+           (stage == :tip and reason == :history_discontinuity_or_changed)) ->
+        reconcile_history(project, previous, registry, recovery_bases, error)
+      result -> result
+    end
+  end
 
   # A previously admitted historical object is immutable. Finish its pages
   # even if HEAD has moved; subsequent discovery still checks ancestry.
-  defp history_target(project, _previous, registry, %{"commit" => commit, "parent" => parent}) do
+  defp history_target(project, _previous, registry, %{"commit" => commit, "parent" => parent}, _recovery_bases) do
     with {:ok, root, config, facts, _paths} <- H.Scanner.work_changes(project, registry) do
       {:ok, root, config, facts, [{commit, parent}]}
     end
+  end
+
+  # Reconcile only when the independently validated current first-parent
+  # window contains a fully admitted retained base. Never drop the old
+  # frontier on an unknown gap, a moved HEAD, or a partial historical page.
+  defp reconcile_history(project, previous, registry, bases, original_error) do
+    with :ok <- permitted(registry, project, :checkout),
+         {:ok, root, config, _facts, chain} <- H.Scanner.history(project, nil, registry),
+         {:ok, base, head} <- recovery_base(chain, previous, bases),
+         {:ok, ^root, ^config, _facts, verified} <- H.Scanner.history(project, base, registry),
+         :ok <- verify_recovery_tip(verified, base, previous, head),
+         :ok <- permitted(registry, project, :checkout),
+         :ok <- unchanged_scope(registry, project, root, config) do
+      Trace.emit(:history_chain, %{component: :work, stage: :reconciliation, status: :candidate,
+        project: project, frontier: previous, base: base, head: head, chain_count: length(chain)})
+      {:reconcile, base, head}
+    else
+      failure ->
+        reason = case failure do
+          {:error, reason} -> reason
+          _ -> :reconciliation_scope_changed
+        end
+        Trace.emit(:history_chain, %{component: :work, stage: :reconciliation, status: :blocked,
+          project: project, frontier: previous, reason: reason})
+        original_error
+    end
+  end
+
+  @doc false
+  def recovery_base(chain, previous, bases) do
+    cond do
+      chain == [] -> {:error, :no_current_history}
+      Enum.any?(chain, fn {commit, _} -> commit == previous end) -> {:error, :frontier_still_reachable}
+      true ->
+        case Enum.find(Enum.reverse(chain), fn {commit, _} -> commit in bases end) do
+          {base, _} -> {:ok, base, elem(List.last(chain), 0)}
+          nil -> {:error, :no_verified_retained_base}
+        end
+    end
+  end
+
+  defp verify_recovery_tip(chain, base, previous, head) do
+    tip = case List.last(chain) do {commit, _} -> commit; nil -> base end
+    if tip == head and not Enum.any?(chain, fn {commit, _} -> commit == previous end),
+      do: :ok, else: {:error, :head_changed_during_reconciliation}
   end
 
   defp page_offset(_paths, nil), do: {:ok, 0}
@@ -275,15 +344,27 @@ defmodule NookDesktop.JarvisHost.Work do
       case permitted(registry, project, :checkout) do
         :ok ->
           if safe_project_path?(relative) do
-            case H.Scanner.commit_diff(root, config, commit, relative) do
+            result = Trace.with_context(%{resource: resource_id(project, relative)}, fn ->
+              H.Scanner.commit_diff(root, config, commit, relative)
+            end)
+            case result do
               {:ok, raw} ->
-                if safe_acquired?(raw) and String.contains?(raw, "\n@@"),
-                  do: {:cont, {:ok, [{relative, raw} | included]}},
-                  else: {:cont, {:ok, included}}
-              {:error, :output_limit} -> {:cont, {:ok, included}}
+                if safe_acquired?(raw) and String.contains?(raw, "\n@@") do
+                  {:cont, {:ok, [{relative, raw} | included]}}
+                else
+                  Trace.emit(:history_page, %{component: :work, stage: :patch, project: project, commit: commit,
+                    resource: resource_id(project, relative), status: :withheld, reason: :text_policy_or_no_hunk})
+                  {:cont, {:ok, included}}
+                end
+              {:error, :output_limit} ->
+                Trace.emit(:history_page, %{component: :work, stage: :patch, project: project, commit: commit,
+                  resource: resource_id(project, relative), status: :withheld, reason: :output_limit})
+                {:cont, {:ok, included}}
               {:error, reason} -> {:halt, {:error, reason}}
             end
           else
+            Trace.emit(:history_page, %{component: :work, stage: :patch, project: project, commit: commit,
+              status: :withheld, reason: :resource_path_policy})
             {:cont, {:ok, included}}
           end
         {:error, _} = error -> {:halt, error}
