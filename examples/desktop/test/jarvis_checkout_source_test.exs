@@ -60,7 +60,10 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       assert %{"frontier" => ^head, "progress" => nil} =
         wait_position(project, &(&1["frontier"] == head), 100_000)
       assert {:ok, view} = Jarvis.world_model(NookDesktop.Jarvis, project)
-      pages = Enum.filter(view["work_samples"], &(&1["data"]["commit"] == head))
+      by_id = Map.new(view["evidence"], &{&1["id"], &1})
+      pages = view["work_samples"]
+        |> Enum.map(&Map.fetch!(by_id, &1))
+        |> Enum.filter(&(&1["data"]["commit"] == head))
       assert Enum.sort(Enum.map(pages, &get_in(&1, ["data", "coverage", "offset"]))) == [0, 4, 8]
       assert Enum.sum(Enum.map(pages, &get_in(&1, ["data", "coverage", "included"]))) == 9
       assert Enum.sum(Enum.map(pages, &get_in(&1, ["data", "coverage", "withheld"]))) == 1
