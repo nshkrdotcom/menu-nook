@@ -123,15 +123,34 @@ defmodule NookJarvisProductSmoke do
       true = Enum.any?(events, &(&1["event"] == "store_history" and &1["stage"] == "select" and
         &1["project"] == project and &1["status"] == "ok" and &1["selected_count"] > 0))
       IO.puts("PASS: reference-normalized SQLite restart and indexed retained recall")
-      {:ok, request} = Jarvis.ask_work(@server, "What was the retry limit initially, in the intervening working edit, and after the final commit?", "qualification")
+      {:ok, request} = Jarvis.ask_work(@server, "What was the retry limit initially, in the intervening working edit, and after the final commit? Cite the original observation of each of those three events.", "qualification")
       answer = await_answer(request, System.monotonic_time(:millisecond) + 75_000)
-      "local_model_interpretation" = answer["basis"]
-      true = Enum.all?(["3", "5", "7"], &String.contains?(answer["answer"], &1))
+      if answer["basis"] != "local_model_interpretation" do
+        raise "Local work answer failed: #{answer["reason"] || "unavailable"}"
+      end
+      values = Regex.scan(~r/\b[0-9]+\b/, answer["answer"]) |> List.flatten()
+      true = Enum.all?(~w(3 5 7), &(&1 in values))
       true = answer["citations"] != []
-      for citation <- answer["citations"] do
+      originals = for citation <- answer["citations"] do
         {:ok, original} = Jarvis.work_evidence(@server, citation["project_id"], citation["id"])
         true = original["id"] == citation["id"]
+        original
       end
+      # An answer containing the right digits but citing unrelated work is
+      # not sufficient. Require the original of each actual observed event.
+      for {kind, value} <- [{"git_commit", "3"}, {"git_diff", "5"}, {"git_commit", "7"}] do
+        true = Enum.any?(originals, fn row ->
+          row["data"]["representation"] == kind and
+            Enum.any?(String.split(row["data"]["text"], "\n"), fn line ->
+              String.starts_with?(line, "+") and String.contains?(line, "def retry_limit, do: " <> value)
+            end)
+        end)
+      end
+      query_events = Enum.filter(H.Trace.snapshot(1024)["events"], &(&1["worker_id"] == request))
+      true = Enum.any?(query_events, &(&1["event"] == "worker_started" and &1["kind"] == "work_query" and &1["evidence_count"] >= 3))
+      true = Enum.any?(query_events, &(&1["event"] == "citation_validation" and &1["purpose"] == "answer_work" and &1["check"] == "ok" and &1["status"] == "ok"))
+      true = Enum.any?(query_events, &(&1["event"] == "worker_finished" and &1["status"] == "ok"))
+      IO.puts("  " <> answer["answer"])
       IO.puts("PASS: natural-language longitudinal recall with original-evidence citations")
       # Real bounded follow-up: the middle is missing from initial sampled
       # first/last text. Read the exact committed patch in successive chunks.
