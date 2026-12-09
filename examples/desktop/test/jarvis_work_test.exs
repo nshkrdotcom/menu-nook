@@ -98,6 +98,13 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       config = %{dir: dir, git: nil, model: nil, helper: nil}
       start_supervised!({H.Registry, config})
       assert H.Registry.work_permission("work") == :unset
+      {ids, logs} = ExUnit.CaptureLog.with_log(fn ->
+        send(H.Registry, {:unexpected, "fixture-private-payload"})
+        H.Registry.ids()
+      end)
+      assert ids == ["work"]
+      assert logs =~ "Jarvis registry received unexpected message in handle_info/2"
+      refute logs =~ "fixture-private-payload"
       grant = H.Work.project_grant("work")
       assert {:error, :work_permission_denied} = H.Work.acquire_project(grant, H.Registry, nil)
       assert H.Registry.work_permission("unknown") == :denied
@@ -153,7 +160,7 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
         _ = H.Registry.ids()
         result
       end)
-      refute logs =~ "received unexpected message in handle_info/2: {:EXIT, #Port"
+      refute logs =~ "received unexpected message in handle_info/2"
       grant = H.Work.project_grant(project)
       assert {:error, :work_permission_denied} = H.Work.acquire_project(grant, H.Registry, nil)
       assert :ok = H.Registry.work_permission(project, true)

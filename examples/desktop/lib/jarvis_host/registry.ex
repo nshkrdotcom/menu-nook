@@ -1,6 +1,7 @@
 defmodule NookDesktop.JarvisHost.Registry do
   @moduledoc "Private profile-only opaque ID to checkout mapping; never used as prompt context."
   use GenServer
+  require Logger
   alias NookDesktop.JarvisHost, as: H
   alias Exqlite.Sqlite3, as: SQL
   @compile {:no_warn_undefined, [Exqlite.Sqlite3, Jarvis]}
@@ -176,7 +177,11 @@ defmodule NookDesktop.JarvisHost.Registry do
   # the registry can also receive the linked port's normal exit notification.
   @impl true
   def handle_info({:EXIT, port, :normal}, s) when is_port(port), do: {:noreply, s}
-  def handle_info(message, s), do: super(message, s)
+  def handle_info(_message, s) do
+    # Keep unexpected messages observable without logging private payloads.
+    Logger.error("Jarvis registry received unexpected message in handle_info/2")
+    {:noreply, s}
+  end
 
   defp active(s), do: Map.new(for {id, %{path: path, forgetting: false}} <- s.projects, do: {id, path})
 
