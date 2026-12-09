@@ -139,14 +139,14 @@ defmodule NookDesktop.JarvisHost.Checkout do
     now = System.monotonic_time(:millisecond)
     if is_nil(s.next) or s.next <= now do
       project = Enum.at(s.projects, rem(s.index, length(s.projects)))
-      case Jarvis.checkout_frontier(@server, project) do
-        {:ok, previous} ->
+      case Jarvis.checkout_position(@server, project) do
+        {:ok, %{"frontier" => previous, "progress" => progress}} ->
           owner = self()
           token = make_ref()
           cursor = s.cursor[project]
           {pid, monitor} = :erlang.spawn_opt(fn ->
             Process.flag(:sensitive, true)
-            history = H.Work.acquire_history(project, previous, H.Registry)
+            history = H.Work.acquire_history(project, previous, H.Registry, progress)
             work = H.Work.acquire_project(H.Work.project_grant(project), H.Registry, cursor, :checkout)
             send(owner, {:checkout_result, token, history, work})
           end, [:link, :monitor])

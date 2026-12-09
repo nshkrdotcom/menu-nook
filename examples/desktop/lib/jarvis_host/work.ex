@@ -13,6 +13,7 @@ defmodule NookDesktop.JarvisHost.Work do
   @max_acquired_bytes 262_144
   @project_excerpt_bytes 4_096
   @batch_size 4
+  @commit_page_size 4
 
   def interval_ms, do: @interval_ms
   def valid_grant?(nil), do: true
@@ -193,18 +194,19 @@ defmodule NookDesktop.JarvisHost.Work do
     end
   end
 
-  # A coherent commit sample includes bounded original patches from multiple
-  # paths. Every omitted path and incomplete excerpt is represented as coverage.
-  def acquire_history(project, previous, registry) do
+  # The native budget is a page size, not a permanent path limit. Once a
+  # page is admitted, its immutable commit and next offset come from Jarvis.
+  def acquire_history(project, previous, registry, progress \\ nil) do
     Process.flag(:sensitive, true)
     with :ok <- permitted(registry, project, :checkout),
-         {:ok, root, config, facts, chain} <- H.Scanner.history(project, previous, registry) do
+         {:ok, root, config, facts, chain} <- history_target(project, previous, registry, progress) do
       case chain do
         [] -> {:ok, nil, 0}
         [{commit, parent} | rest] ->
           with {:ok, paths} <- H.Scanner.commit_paths(root, config, commit),
+               {:ok, offset} <- page_offset(paths, progress),
                :ok <- permitted(registry, project, :checkout),
-               {:ok, sample} <- commit_sample(project, root, config, commit, parent, paths, facts, registry),
+               {:ok, sample} <- commit_sample(project, root, config, commit, parent, paths, facts, registry, offset),
                :ok <- permitted(registry, project, :checkout),
                :ok <- unchanged_scope(registry, project, root, config) do
             {:ok, sample, length(rest)}
@@ -217,44 +219,80 @@ defmodule NookDesktop.JarvisHost.Work do
     :exit, _ -> {:error, :history_registry_unavailable}
   end
 
-  defp commit_sample(project, root, config, commit, parent, paths, facts, registry) do
-    eligible = paths |> Enum.filter(&safe_project_path?/1) |> Enum.sort()
-    selected = Enum.take(eligible, 8)
-    results = Enum.map(selected, fn relative ->
-      with :ok <- permitted(registry, project, :checkout),
-           {:ok, raw} <- H.Scanner.commit_diff(root, config, commit, relative),
-           true <- safe_acquired?(raw) and String.contains?(raw, "\n@@") do
-        {:ok, relative, raw}
-      else
-        _ -> :withheld
+  defp history_target(project, previous, registry, nil),
+    do: H.Scanner.history(project, previous, registry)
+
+  # A previously admitted historical object is immutable. Finish its pages
+  # even if HEAD has moved; subsequent discovery still checks ancestry.
+  defp history_target(project, _previous, registry, %{"commit" => commit, "parent" => parent}) do
+    with {:ok, root, config, facts, _paths} <- H.Scanner.work_changes(project, registry) do
+      {:ok, root, config, facts, [{commit, parent}]}
+    end
+  end
+
+  defp page_offset(_paths, nil), do: {:ok, 0}
+  defp page_offset(paths, %{"paths" => count, "next" => offset}) do
+    if length(paths) == count and is_integer(offset) and offset > 0 and offset < count,
+      do: {:ok, offset}, else: {:error, :history_page_changed}
+  end
+
+  defp commit_sample(project, root, config, commit, parent, paths, facts, registry, offset) do
+    selected = paths |> Enum.sort() |> Enum.slice(offset, @commit_page_size)
+    with {:ok, included} <- commit_patches(selected, project, root, config, commit, registry) do
+      # Give each sampled path a useful excerpt rather than the first eight
+      # paths competing for the whole commit's text budget.
+      budget = max(1, div(3400, max(1, length(included))))
+      parts = Enum.map(included, fn {relative, raw} ->
+        limit = max(1, budget - byte_size(relative) - 40)
+        text = if byte_size(raw) <= limit, do: raw, else: clip_commit(raw, limit)
+        {"Resource: " <> relative <> "\n" <> text <> "\n", text != raw}
+      end)
+      examined = length(selected)
+      remaining = length(paths) - offset - examined
+      coverage = %{"paths" => length(paths), "included" => length(included),
+        "withheld" => examined - length(included), "offset" => offset, "examined" => examined,
+        "remaining" => remaining,
+        "partial" => offset > 0 or remaining > 0 or length(included) != examined or Enum.any?(parts, &elem(&1, 1))}
+      header = "Historical commit change; first-parent comparison.\n" <>
+        if(offset == 0 and remaining == 0,
+          do: "Included #{coverage["included"]} of #{coverage["paths"]} changed paths.\n",
+          else: "Commit page: #{offset + 1}-#{offset + examined} of #{length(paths)} paths; #{remaining} remaining.\n")
+      raw = IO.iodata_to_binary([header | Enum.map(included, fn {relative, patch} -> "Resource: " <> relative <> "\n" <> patch <> "\n" end)])
+      bounded = IO.iodata_to_binary([header | Enum.map(parts, &elem(&1, 0))])
+      text = if byte_size(bounded) <= @project_excerpt_bytes, do: bounded, else: excerpt(bounded)
+      complete = not coverage["partial"] and raw == text
+      coverage = Map.put(coverage, "partial", not complete)
+      sample = %{"application" => nil, "resource_id" => resource_id(project, "checkout-history"),
+        "label" => "Committed checkout changes", "revision" => hash(text), "text" => text,
+        "scan" => facts, "representation" => "git_commit", "complete" => complete,
+        "content_sha256" => hash(raw), "commit" => commit, "parent" => parent, "coverage" => coverage}
+      {:ok, sample}
+    end
+  end
+
+  defp commit_patches(paths, project, root, config, commit, registry) do
+    result = Enum.reduce_while(paths, {:ok, []}, fn relative, {:ok, included} ->
+      case permitted(registry, project, :checkout) do
+        :ok ->
+          if safe_project_path?(relative) do
+            case H.Scanner.commit_diff(root, config, commit, relative) do
+              {:ok, raw} ->
+                if safe_acquired?(raw) and String.contains?(raw, "\n@@"),
+                  do: {:cont, {:ok, [{relative, raw} | included]}},
+                  else: {:cont, {:ok, included}}
+              {:error, :output_limit} -> {:cont, {:ok, included}}
+              {:error, reason} -> {:halt, {:error, reason}}
+            end
+          else
+            {:cont, {:ok, included}}
+          end
+        {:error, _} = error -> {:halt, error}
       end
     end)
-    included = for {:ok, relative, raw} <- results, do: {relative, raw}
-    # Allocate a fair excerpt to each included resource instead of letting
-    # the first large diff consume all context. The representation is explicit.
-    budget = max(1, div(3400, max(1, length(included))))
-    parts = Enum.map(included, fn {relative, raw} ->
-      limit = max(1, budget - byte_size(relative) - 40)
-      text = if byte_size(raw) <= limit, do: raw, else: clip_commit(raw, limit)
-      {"Resource: " <> relative <> "\n" <> text <> "\n", text != raw}
-    end)
-    coverage = %{"paths" => length(paths), "included" => length(included),
-      "withheld" => length(paths) - length(included),
-      "partial" => length(included) != length(paths) or Enum.any?(parts, &elem(&1, 1))}
-    header = "Historical commit change; first-parent comparison.\n" <>
-      "Included #{coverage["included"]} of #{coverage["paths"]} changed paths.\n"
-    raw = IO.iodata_to_binary([header | Enum.map(included, fn {relative, patch} -> "Resource: " <> relative <> "\n" <> patch <> "\n" end)])
-    bounded = IO.iodata_to_binary([header | Enum.map(parts, &elem(&1, 0))])
-    # A metadata-only commit is still admitted as historical observation, not
-    # as proof of its purpose or contents. No withheld text is retained.
-    text = if byte_size(bounded) <= @project_excerpt_bytes, do: bounded, else: excerpt(bounded)
-    complete = not coverage["partial"] and raw == text
-    coverage = Map.put(coverage, "partial", not complete)
-    sample = %{"application" => nil, "resource_id" => resource_id(project, "checkout-history"),
-      "label" => "Committed checkout changes", "revision" => hash(text), "text" => text,
-      "scan" => facts, "representation" => "git_commit", "complete" => complete,
-      "content_sha256" => hash(raw), "commit" => commit, "parent" => parent, "coverage" => coverage}
-    {:ok, sample}
+    case result do
+      {:ok, included} -> {:ok, Enum.reverse(included)}
+      error -> error
+    end
   end
 
   defp clip_commit(raw, limit) do
