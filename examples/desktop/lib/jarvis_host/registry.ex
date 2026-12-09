@@ -171,6 +171,13 @@ defmodule NookDesktop.JarvisHost.Registry do
     end
   end
 
+  # Scanner.validate/2 invokes bounded native helpers synchronously. The
+  # Process wrapper collects their exit status; with shutdown exits trapped,
+  # the registry can also receive the linked port's normal exit notification.
+  @impl true
+  def handle_info({:EXIT, port, :normal}, s) when is_port(port), do: {:noreply, s}
+  def handle_info(message, s), do: super(message, s)
+
   defp active(s), do: Map.new(for {id, %{path: path, forgetting: false}} <- s.projects, do: {id, path})
 
   defp write(db, sql, args) do

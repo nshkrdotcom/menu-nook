@@ -146,7 +146,14 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       File.write!(Path.join(repo, "new file.md"), String.duplicate("new document line\n", 300))
       config = %{dir: profile, git: git, model: nil, helper: helper}
       start_supervised!({H.Registry, config})
-      assert {:ok, project, :new} = H.Registry.enroll(repo)
+      # The registry traps exits to close SQLite on supervisor shutdown. Its
+      # synchronous scanner must not report normal helper exits as errors.
+      {{:ok, project, :new}, logs} = ExUnit.CaptureLog.with_log(fn ->
+        result = H.Registry.enroll(repo)
+        _ = H.Registry.ids()
+        result
+      end)
+      refute logs =~ "received unexpected message in handle_info/2: {:EXIT, #Port"
       grant = H.Work.project_grant(project)
       assert {:error, :work_permission_denied} = H.Work.acquire_project(grant, H.Registry, nil)
       assert :ok = H.Registry.work_permission(project, true)
