@@ -7,7 +7,7 @@ defmodule NookJarvisLiveSmoke do
 
   def run do
     for app <- [:jarvis, :exqlite, :ollixir], do: {:ok, _} = Application.ensure_all_started(app)
-    [{H.Supervisor, config}] = H.children()
+    {:ok, config} = H.configuration()
     [model] = config.qualified_models
     fixture = System.fetch_env!("NOOK_JARVIS_SMOKE_CHECKOUT")
     {:ok, registry} = H.Registry.start_link(config)

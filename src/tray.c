@@ -21,7 +21,6 @@ static BOOL icon_added;
 static HICON base_icon, pending_icon, ready_icon;
 static unsigned long change_count;
 static BOOL watcher_ok;
-static BOOL jarvis_balloon;
 
 static void update_tooltip(BOOL watching)
 {
@@ -69,7 +68,6 @@ static void provider_result(BOOL success)
 {
     if (!icon_added)
         return;
-    jarvis_balloon = FALSE;
     icon.uFlags = NIF_INFO;
     icon.dwInfoFlags = success ? NIIF_INFO : NIIF_WARNING;
     StringCchCopyW(icon.szInfoTitle, ARRAYSIZE(icon.szInfoTitle), L"Menu Nook");
@@ -85,7 +83,6 @@ static void provider_notify(void)
     BOOL warn = FALSE;
     if (!icon_added || !providers_pop_notification(title, ARRAYSIZE(title), body, ARRAYSIZE(body), &warn))
         return;
-    jarvis_balloon = FALSE;
     icon.uFlags = NIF_INFO;
     icon.dwInfoFlags = warn ? NIIF_WARNING : NIIF_INFO;
     StringCchCopyW(icon.szInfoTitle, ARRAYSIZE(icon.szInfoTitle), title);
@@ -112,7 +109,7 @@ static void show_menu(HWND window)
         if (jarvis_native_enabled()) {
             AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
             AppendMenuW(menu, MF_STRING, MENU_JARVIS_CARD, L"Pick up where you left off");
-            AppendMenuW(menu, MF_STRING, MENU_JARVIS_OPEN, L"Open Jarvis");
+            AppendMenuW(menu, MF_STRING, MENU_JARVIS_OPEN, L"Pair Jarvis console");
             AppendMenuW(menu, MF_STRING, MENU_JARVIS_PAUSE, jarvis_native_paused() ? L"Resume desktop observation" : L"Pause desktop observation");
         }
     }
@@ -162,12 +159,6 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
             capture_stop();
             jarvis_native_card(window);
         }
-        else if (LOWORD(lparam) == NIN_BALLOONUSERCLICK && jarvis_balloon) {
-            jarvis_balloon = FALSE;
-            capture_stop();
-            jarvis_native_open(window);
-        } else if (LOWORD(lparam) == NIN_BALLOONHIDE || LOWORD(lparam) == NIN_BALLOONTIMEOUT)
-            jarvis_balloon = FALSE;
         return 0;
 
     case WM_HOTKEY:
@@ -189,13 +180,6 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
             jarvis_native_sample(0);
             jarvis_native_refresh();
             update_tooltip(watcher_ok);
-            if (icon_added && jarvis_native_take_reminder()) {
-                icon.uFlags = NIF_INFO;
-                icon.dwInfoFlags = NIIF_INFO;
-                StringCchCopyW(icon.szInfoTitle, ARRAYSIZE(icon.szInfoTitle), L"Jarvis");
-                StringCchCopyW(icon.szInfo, ARRAYSIZE(icon.szInfo), L"Jarvis reminder. Open the private console for details.");
-                jarvis_balloon = Shell_NotifyIconW(NIM_MODIFY, &icon);
-            }
         }
         return 0;
     case WM_WTSSESSION_CHANGE:

@@ -36,12 +36,12 @@ defmodule NookDesktop do
   defp jarvis_children do
     case System.get_env("NOOK_JARVIS_PROJECT") do
       nil ->
-        NookDesktop.JarvisHost.children()
+        if Code.ensure_loaded?(Jarvis.ProfileGate), do: [NookDesktop.JarvisHost.Availability], else: []
 
       project_id ->
         path = System.fetch_env!("NOOK_JARVIS_DB")
         unless Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
-          raise "NOOK_JARVIS_DB requires a build with NOOK_JARVIS_APP_PATH"
+          raise "NOOK_JARVIS_DB requires the staged paired build"
         end
 
         unless Path.type(path) == :absolute and File.dir?(Path.dirname(path)) do
@@ -120,6 +120,16 @@ defmodule NookDesktop do
         ]
       }
     end)
+
+    legacy = if Process.whereis(NookDesktop.JarvisHost.Availability) do
+      case NookDesktop.JarvisHost.Availability.status() do
+        :setup_required -> %{legacy | status: legacy.status <> " | Private setup required"}
+        :recovery_required -> %{legacy | status: legacy.status <> " | Private recovery required"}
+        _ -> legacy
+      end
+    else
+      legacy
+    end
 
     if jarvis_enabled?() do
       case NookDesktop.JarvisBridge.menu() do

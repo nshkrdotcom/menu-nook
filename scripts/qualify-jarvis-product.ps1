@@ -12,7 +12,7 @@ $private = $null
 $fixturePassed = $false
 $stopped = $false
 $started = $false
-$vars = @('Path','MIX_HOME','MIX_ENV','NOOK_JARVIS_APP_PATH','NOOK_JARVIS_GIT_REF',
+$vars = @('Path','MIX_HOME','MIX_ENV','MIX_TARGET',
     'NOOK_JARVIS_DB','NOOK_JARVIS_NATIVE','NOOK_JARVIS_GIT','NOOK_JARVIS_PROJECT',
     'NOOK_JARVIS_OLLAMA_MODEL','NOOK_JARVIS_OLLAMA_MODELS',
     'NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED','NOOK_JARVIS_AUTO_BRIEF',
@@ -26,7 +26,7 @@ function Check-Exit([string]$Operation) {
     if ($LASTEXITCODE -ne 0) { throw "$Operation failed (exit $LASTEXITCODE)." }
 }
 function Clear-FixtureEnvironment {
-    foreach ($v in $vars | Where-Object { $_ -like 'NOOK_JARVIS_*' -and $_ -ne 'NOOK_JARVIS_APP_PATH' }) {
+    foreach ($v in $vars | Where-Object { $_ -like 'NOOK_JARVIS_*' }) {
         Remove-Item "Env:$v" -ErrorAction SilentlyContinue
     }
 }
@@ -136,7 +136,8 @@ try {
         $env:Path = "$runtime\otp\bin;$runtime\elixir\bin;$env:Path"
         $env:MIX_HOME = "$runtime\mix"
     } else { $mix = (Get-Command mix.bat -CommandType Application).Source }
-    $env:NOOK_JARVIS_APP_PATH = Join-Path $jarvis 'apps\jarvis'
+    $env:MIX_TARGET = 'host'
+    $desktop = & (Join-Path $root 'scripts\stage-desktop.ps1') -JarvisRoot $jarvis
     Clear-FixtureEnvironment
     Remove-Item Env:MIX_ENV -ErrorAction SilentlyContinue
     $profile = Join-Path $env:LOCALAPPDATA 'Menu Nook\Jarvis'
@@ -152,7 +153,7 @@ try {
     $info = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/show' -Method Post -ContentType 'application/json' -Body (@{model=$model} | ConvertTo-Json -Compress) -TimeoutSec 5 -MaximumRedirection 0
     if ($info.remote_host -or $info.remote_model) { throw 'Remote inference is not permitted.' }
     Write-Host "Local model: $model"
-    $locks = @((Join-Path $root 'examples\desktop\mix.lock'),(Join-Path $jarvis 'apps\jarvis\mix.lock'),(Join-Path $jarvis 'mix.lock'))
+    $locks = @((Join-Path $desktop 'mix.lock'),(Join-Path $root 'examples\desktop\mix.lock'),(Join-Path $jarvis 'apps\jarvis\mix.lock'),(Join-Path $jarvis 'mix.lock'))
     $hashes = @{}
     foreach ($lock in $locks) { $hashes[$lock] = (Get-FileHash -LiteralPath $lock).Hash }
 
@@ -209,10 +210,12 @@ try {
     $env:NOOK_JARVIS_SMOKE_PRIVATE_PARENT = $private
     $env:NOOK_JARVIS_OLLAMA_MODEL = $model
     $env:NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED = '1'
-    Push-Location (Join-Path $root 'examples\desktop')
+    Push-Location $desktop
     try {
         $stage = 'host-tests'
         $env:MIX_ENV = 'test'
+        & $mix deps.get --check-locked
+        Check-Exit 'Staged dependencies'
         & $mix compile --warnings-as-errors
         Check-Exit 'Host test compilation'
         & $mix test --include real_checkout --warnings-as-errors
@@ -243,6 +246,8 @@ try {
         Clear-FixtureEnvironment
         $stage = 'production-compile'
         $env:MIX_ENV = 'prod'
+        & $mix deps.get --check-locked
+        Check-Exit 'Staged dependencies'
         & $mix compile --warnings-as-errors
         Check-Exit 'Production compile'
         Gate $stage
@@ -259,7 +264,7 @@ try {
     if ($LASTEXITCODE -ge 8) { throw 'Private backup failed.' }
     Write-Host 'Private profile backup created locally; do not upload it.'
     $stage = 'release'
-    Push-Location (Join-Path $root 'examples\desktop')
+    Push-Location $desktop
     try {
         & $mix release --overwrite --path (Join-Path $root 'out\desktop-provider')
         Check-Exit 'Provider release'
@@ -275,7 +280,7 @@ try {
         Write-Host ('Authorizing bounded committed and changed checkout text, local retention and local inference for: ' + ($scopes -join '; '))
         $env:NOOK_JARVIS_PRODUCT_SCOPES = ConvertTo-Json -InputObject @($scopes) -Compress
         $env:NOOK_JARVIS_PRODUCT_AUTHORITY = 'grant'
-        Push-Location (Join-Path $root 'examples\desktop')
+        Push-Location $desktop
         try {
             & $mix run --no-start scripts/jarvis_checkout_admin.exs
             Check-Exit 'Standing authorization'
@@ -294,7 +299,7 @@ try {
     $env:NOOK_JARVIS_QUALIFICATION_RECEIPTS = ConvertTo-Json -Compress -InputObject @(
         @{path=$jarvis; commit=$qualifiedJarvis; check='jarvis_release_quality'; run_id=$run},
         @{path=$root; commit=$qualifiedNook; check='menu_nook_product_qualification'; run_id=$run})
-    Push-Location (Join-Path $root 'examples\desktop')
+    Push-Location $desktop
     try {
         & $mix run --no-start scripts/jarvis_record_qualification.exs
         Check-Exit 'Private qualified revision receipts'

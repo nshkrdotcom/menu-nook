@@ -2,7 +2,7 @@
 # while the installed provider is stopped and a private backup exists.
 alias NookDesktop.JarvisHost, as: H
 for app <- [:jarvis, :exqlite, :ollixir], do: {:ok, _} = Application.ensure_all_started(app)
-[{H.Supervisor, config}] = H.children()
+{:ok, config} = H.configuration()
 {:ok, diagnostics} = Jarvis.Diagnostics.start_link([])
 {:ok, registry} = H.Registry.start_link(config)
 try do

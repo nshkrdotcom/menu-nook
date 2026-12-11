@@ -4,7 +4,6 @@ defmodule NookDesktop.JarvisHost.Activity do
   alias NookDesktop.JarvisHost, as: H
   @compile {:no_warn_undefined, Jarvis}
   @server NookDesktop.Jarvis
-  @source "desktop"
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
   def pin(id), do: GenServer.call(__MODULE__, {:pin, id}, 10_000)
@@ -29,10 +28,10 @@ defmodule NookDesktop.JarvisHost.Activity do
     prefs = H.Registry.preferences()
     routes = Jarvis.snapshot(@server).routes |> Enum.filter(&(&1["mode"] == "local"))
     Process.send_after(self(), :poll, 0)
-    {:ok, %{config: config, key: key, session: H.id(), wire_seq: 0, generation: nil,
-      seq: 0, frame: nil, pin: prefs.pin, model: prefs.model, auto_review: prefs.auto_review,
+    {:ok, %{config: config, key: key, session: H.id(), wire_seq: 0, gate: nil,
+      frame: nil, pin: prefs.pin, model: prefs.model, auto_review: prefs.auto_review,
       routes: routes, note: nil, last_review: nil, card_revision: nil, native_card_live: false,
-      blocked_boot: nil, host_paused: H.Registry.checkout_policy().paused, transport_paused: not is_nil(config.helper), live: false,
+      last_card: nil, host_paused: H.Registry.checkout_policy().paused, transport_paused: not is_nil(config.helper), live: false,
       background_route: nil, background_error: nil, work_status: :independent_checkout}}
   end
 
@@ -97,6 +96,7 @@ defmodule NookDesktop.JarvisHost.Activity do
     end
   end
   def handle_call(:pause, _, s) do
+    s = stop_control(s)
     result = H.Checkout.pause()
     H.Session.invalidate_previews()
     {:reply, result, %{disconnect(s) | host_paused: true}}
@@ -123,34 +123,87 @@ defmodule NookDesktop.JarvisHost.Activity do
   end
 
   @impl true
+  def handle_info(:poll, %{gate: nil} = s) do
+    case H.ProfileOwner.bind() do
+      {:ok, gate} -> handle_info(:poll, %{s | gate: gate})
+      :retry ->
+        Process.send_after(self(), :poll, 50)
+        {:noreply, s}
+    end
+  end
+
   def handle_info(:poll, s) do
+    started = now()
     s = %{s | host_paused: H.Registry.checkout_policy().paused}
-    next = if s.config.helper, do: poll(s), else: s
-    Process.send_after(self(), :poll, 2_000)
+    next = if s.config.helper || Map.has_key?(s.config, :exchange), do: poll(s), else: s
+    Process.send_after(self(), :poll, max(0, 250 - (now() - started)))
     {:noreply, next}
   end
 
   def handle_info(_, s), do: {:noreply, s}
+  defp now, do: System.monotonic_time(:millisecond)
+
+  defp exchange(%{config: %{exchange: run}} = s, request), do: run.(s.key, request)
+  defp exchange(s, request),
+    do: H.Process.run(s.config.helper, ["--jarvis-exchange"], input: request, timeout: 900)
 
   defp poll(s) do
+    verb = cond do
+      is_nil(s.frame) -> :hello
+      s.host_paused and s.frame.state in [:armed, :arming] -> :disarm
+      s.frame.state == :arming -> :confirm_arm
+      true -> :poll
+    end
+    control(s, verb)
+  end
+
+  defp control(s, verb) do
+    challenge = H.id()
     seq = s.wire_seq + 1
-    reminder = pending(s)
-    started = System.monotonic_time(:millisecond)
-    application = nil
-    request = H.Wire.request(s.key, s.session, seq, if(s.frame, do: s.frame.boot, else: nil), reminder, application)
+    boot = s.frame && s.frame.boot
+    epoch = if verb in [:disarm, :confirm_arm], do: s.frame.epoch, else: 0
+    request = H.Wire.request(s.key, s.session, seq, boot, challenge, verb, epoch)
     s = %{s | wire_seq: seq}
-    with {:ok, raw} <- H.Process.run(s.config.helper, ["--jarvis-exchange"], input: request, timeout: 2_500),
-         {:ok, frame} <- H.Wire.response(s.key, s.session, seq, raw, application),
-         true <- System.monotonic_time(:millisecond) - started <= 3_000,
-         true <- is_nil(frame.accepted) or frame.accepted == reminder,
-         true <- fresh?(s.frame, frame) do
-      s |> apply_frame(frame, reminder) |> publish_card()
+    started = now()
+    with {:ok, raw} <- exchange(s, request),
+         {:ok, frame} <- H.Wire.response(s.key, s.session, seq, boot, challenge, raw),
+         true <- now() - started < 1_000 and fresh?(s.frame, frame),
+         true <- verb != :confirm_arm or (frame.state == :armed and frame.epoch == epoch),
+         true <- verb != :disarm or frame.state in [:disarmed, :locked, :stopping],
+         true <- frame.state != :arming or
+           (not s.host_paused and Jarvis.snapshot(@server).mode == :running),
+         state = if(verb == :confirm_arm, do: :confirmed, else: frame.state),
+         result when result in [:ok, :confirm_arm] <-
+           Jarvis.native_state(s.gate, {state, frame.boot, frame.epoch}) do
+      :ok = H.Session.observe(frame, s.gate)
+      next = %{s | frame: frame, live: true, transport_paused: frame.state != :armed}
+      if armed?(next), do: publish_card(next), else: disconnect(next)
     else
       _ -> lost(s)
     end
   end
 
-  defp armed?(s), do: s.live and not s.host_paused and not s.transport_paused and not is_nil(s.generation)
+  def fresh?(nil, _), do: true
+  def fresh?(%{boot: boot, epoch: old} = a, %{boot: boot, epoch: new} = b),
+    do: new > old or (new == old and (a.state == b.state or
+      {a.state, b.state} in [{:arming, :armed}, {:locked, :disarmed}, {:disarmed, :locked}]))
+  def fresh?(_, _), do: false
+
+  defp stop_control(%{gate: nil} = s), do: s
+  defp stop_control(s) do
+    Jarvis.native_state(s.gate, :stop)
+    H.Session.observe(nil, s.gate)
+    if s.frame, do: control(%{s | host_paused: true}, :disarm), else: s
+  end
+
+  defp lost(s) do
+    Jarvis.native_state(s.gate, :stop)
+    H.Session.observe(nil, s.gate)
+    %{disconnect(s) | frame: nil, live: false, transport_paused: true}
+  end
+
+  defp armed?(s), do: s.live and not s.host_paused and not s.transport_paused and
+    Jarvis.gate_health(s.gate).phase == :armed
   defp route(s), do: Enum.find_value(s.routes, fn r -> if r["model"] == s.model, do: r["id"] end)
 
   defp world(s, project) do
@@ -159,100 +212,36 @@ defmodule NookDesktop.JarvisHost.Activity do
       else: {:error, :world_unavailable}
   end
 
-  defp publish_card(%{frame: nil} = s), do: s
+
   defp publish_card(s) do
-    card = cond do
-      s.blocked_boot == s.frame.boot and not s.frame.paused -> H.Card.rearm()
-      s.frame.paused -> nil
-      true ->
-        projection = if s.pin && armed?(s) do
-          case Jarvis.review_card(@server, s.pin) do
-            {:ok, card} -> card
-            _ -> %{}
-          end
-        else
-          %{}
-        end
-        label = if s.pin, do: Map.get(H.Registry.projects(), s.pin), else: nil
-        view = case world(s, s.pin) do
-          {:ok, value} -> value
-          _ -> %{}
-        end
-        H.Card.snapshot(s.pin, label && Path.basename(label), projection, armed?(s), view)
-    end
-    if card do
-      seq = s.wire_seq + 1
-      request = H.Wire.review_request(s.key, s.session, seq, s.frame.boot, card, s.card_revision)
-      s = %{s | wire_seq: seq}
-      with {:ok, raw} <- H.Process.run(s.config.helper, ["--jarvis-exchange"], input: request, timeout: 2_500),
-           :ok <- H.Wire.review_response(s.key, s.session, seq, s.frame.boot, card.revision, raw) do
-        %{s | card_revision: card.revision, native_card_live: true}
-      else
-        _ -> %{s | card_revision: nil, native_card_live: false}
-      end
+    if s.last_card && now() - s.last_card < 750 do
+      s
     else
-      %{s | card_revision: nil, native_card_live: false}
-    end
-  end
-
-  defp pending(s) do
-    if armed?(s) do
-      case Jarvis.outbox(@server) do
-        {:ok, events} -> Enum.find_value(events, fn e -> if e["delivery"] == "pending", do: e["id"] end)
-        _ -> nil
+      projection = case s.pin && Jarvis.review_card(@server, s.pin) do
+        {:ok, card} -> card
+        _ -> %{}
       end
-    end
-  end
-
-  def fresh?(nil, _), do: true
-  def fresh?(%{boot: boot, revision: old} = a, %{boot: boot, revision: new} = b),
-    do: new > old or (new == old and {a.state, a.engaged, a.paused} == {b.state, b.engaged, b.paused})
-  def fresh?(_, _), do: true
-
-  defp lost(s) do
-    if s.live do
-      H.Session.invalidate_previews()
-    end
-    %{disconnect(s) | live: false, transport_paused: true,
-      blocked_boot: if(s.frame, do: s.frame.boot, else: nil)}
-  end
-
-  defp apply_frame(s, f, reminder) do
-    changed_boot = not is_nil(s.frame) and s.frame.boot != f.boot
-    gap = not is_nil(s.frame) and s.frame.boot == f.boot and f.revision > s.frame.revision + 1
-    invalid = gap or (is_nil(s.frame) and not f.paused) or f.state in [:locked, :unknown] and not f.paused
-    blocked = invalid or (s.blocked_boot == f.boot and not f.paused)
-    if changed_boot or invalid or f.paused and not s.transport_paused do
-      H.Session.invalidate_previews()
-    end
-    s = if changed_boot or invalid or f.paused, do: disconnect(s), else: s
-    cond do
-      f.paused -> %{s | frame: f, live: true, transport_paused: true, blocked_boot: nil}
-      blocked -> %{disconnect(s) | frame: f, live: true, transport_paused: true, blocked_boot: f.boot}
-      s.host_paused -> %{disconnect(s) | frame: f, live: true, transport_paused: false, blocked_boot: nil}
-      true ->
-        if Jarvis.snapshot(@server).mode == :running do
-          if not is_nil(reminder) and f.accepted == reminder and not changed_boot,
-            do: Jarvis.acknowledge_notification(@server, reminder, "delivered_to_host")
-          s = %{s | live: true, transport_paused: false, blocked_boot: nil}
-          next = translate(s, f)
-          if next.generation, do: %{next | frame: f}, else: lost(%{next | frame: f})
-        else
-          lost(%{s | frame: f})
-        end
-    end
-  end
-
-  defp translate(s, f) do
-    case H.World.ingest(@server, @source, s.generation, s.seq, s.pin, f, s.frame) do
-      {:ok, generation, seq} -> %{s | generation: generation, seq: seq}
-      _ -> disconnect(s)
+      label = s.pin && Map.get(H.Registry.projects(), s.pin)
+      view = case world(s, s.pin) do
+        {:ok, value} -> value
+        _ -> %{}
+      end
+      card = H.Card.snapshot(s.pin, label && Path.basename(label), projection, true, view)
+      seq = s.wire_seq + 1
+      challenge = H.id()
+      request = H.Wire.review_request(s.key, s.session, seq, s.frame, challenge, card)
+      s = %{s | wire_seq: seq}
+      with true <- armed?(s),
+           {:ok, raw} <- exchange(s, request),
+           :ok <- H.Wire.review_response(s.key, s.session, seq, s.frame, challenge, card.revision, raw) do
+        %{s | last_card: now(), card_revision: card.revision, native_card_live: true}
+      else
+        _ -> lost(s)
+      end
     end
   end
 
   defp disconnect(s) do
-    if s.generation, do: Jarvis.disconnect_source(@server, @source, s.generation)
-    %{s | generation: nil, seq: 0, note: nil, last_review: nil, card_revision: nil,
-      native_card_live: false}
+    %{s | last_card: nil, note: nil, last_review: nil, card_revision: nil, native_card_live: false}
   end
 end

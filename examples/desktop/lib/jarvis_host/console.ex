@@ -36,7 +36,7 @@ defmodule NookDesktop.JarvisHost.Console do
 
   def same_origin?(conn) do
     expected = "http://127.0.0.1:#{NookDesktop.DashboardEndpoint.config(:url)[:port]}"
-    conn.host == "127.0.0.1" and conn.port == NookDesktop.DashboardEndpoint.config(:url)[:port] and get_req_header(conn, "origin") == [expected]
+    conn.remote_ip == {127, 0, 0, 1} and conn.host == "127.0.0.1" and conn.port == NookDesktop.DashboardEndpoint.config(:url)[:port] and get_req_header(conn, "origin") == [expected]
   end
 
   # No session creation or runtime call. A wedged runtime can still be
@@ -83,7 +83,7 @@ defmodule NookDesktop.JarvisHost.Console do
   end
 
   defp dispatch(%{method: "GET"} = conn) do
-    if get_req_header(conn, "sec-fetch-site") == ["cross-site"] do
+    if not local_read?(conn) do
       respond(conn, 403, "<p>Open Jarvis from Menu Nook.</p>")
     else
       open_page(conn)
@@ -111,13 +111,33 @@ defmodule NookDesktop.JarvisHost.Console do
     case H.Session.get(conn.req_cookies[@cookie]) do
       {:ok, session, previews} -> page(conn, session, previews)
       _ ->
-        {:ok, session} = H.Session.open()
+        nonce = H.id()
         conn
-        |> put_resp_cookie(@cookie, session.token, http_only: true, same_site: "Strict",
-          max_age: 1800, path: "/jarvis", secure: false)
-        |> page(session, %{})
+        |> put_resp_cookie("_nook_pair", nonce, http_only: true, same_site: "Strict",
+          max_age: 60, path: "/jarvis", secure: conn.scheme == :https)
+        |> respond(200, ["<h1>Pair Jarvis console</h1><p>Choose Pair Jarvis console in the tray. Enter the code within 60 seconds.</p>",
+          "<form method='post' action='/jarvis'><input type='hidden' name='action' value='pair'>",
+          "<input type='hidden' name='csrf' value='", nonce, "'>",
+          "<label>Pairing code <input name='code' autocomplete='off' maxlength='32' required></label>",
+          "<button>Pair</button></form>"])
     end
   end
+
+  defp post(conn, %{"action" => "pair", "csrf" => csrf, "code" => code} = fields)
+       when map_size(fields) == 3 do
+    with nonce when is_binary(nonce) <- conn.req_cookies["_nook_pair"],
+         true <- byte_size(nonce) == 32 and byte_size(csrf) == 32 and Plug.Crypto.secure_compare(nonce, csrf),
+         {:ok, session} <- H.Session.pair(code) do
+      conn
+      |> delete_resp_cookie("_nook_pair", path: "/jarvis")
+      |> put_resp_cookie(@cookie, session.token, http_only: true, same_site: "Strict",
+          max_age: 1800, path: "/jarvis", secure: conn.scheme == :https)
+      |> page(session, %{})
+    else
+      _ -> respond(conn, 403, "<p>Pairing failed. Request a fresh code from the tray.</p>")
+    end
+  end
+
   defp post(conn, params) do
     token = conn.req_cookies[@cookie]
     with {:ok, session, _} <- H.Session.get(token),
@@ -131,6 +151,9 @@ defmodule NookDesktop.JarvisHost.Console do
         outcome = if params["action"] in ["scan", "brief", "pin", "checkpoint", "reminder", "draft", "edit", "simulate", "run", "forget", "note", "review_checkpoint", "forget_session", "work_permission", "checkout_permission"] and project not in H.Registry.ids(),
           do: {:error, :unknown_project}, else: action(params["action"], project, params, token)
         case outcome do
+          {:originals, rows} ->
+            conn |> put_private(:jarvis_owner, session.token)
+            |> respond(200, [editor_rows(rows), "<a href='/jarvis'>Back to current work</a>"])
           {:work_answer, id} -> conn |> put_resp_header("location", "/jarvis?answer=" <> id) |> send_resp(303, "") |> halt()
           {:ok, selected, notice} -> page(conn, session, previews(token), selected, notice)
           :ok -> page(conn, session, previews(token), project, "Operation accepted. Review the correlated receipt or preview below.")
@@ -160,6 +183,12 @@ defmodule NookDesktop.JarvisHost.Console do
           if disposition == :new, do: H.Registry.remove(id)
           error
       end
+    end
+  end
+  defp action("search_editor", _, %{"terms" => terms}, token) do
+    case H.Session.history(token, terms) do
+      {:ok, rows} -> {:originals, rows}
+      _ -> {:error, :search_unavailable}
     end
   end
   defp action("ask_work", _, %{"question" => question}, token) do
@@ -283,7 +312,9 @@ defmodule NookDesktop.JarvisHost.Console do
   defp page(conn, session, previews, project \\ nil, notice \\ "") do
     # Do not render any private projection after expiry or session rotation.
     case H.Session.get(session.token) do
-      {:ok, _, _} -> render_page(conn, session, previews, project, notice)
+      {:ok, _, _} ->
+        conn |> put_private(:jarvis_owner, session.token)
+        |> render_page(session, previews, project, notice)
       _ -> respond(conn, 401, "<p>Session expired. Reload the console.</p>")
     end
   end
@@ -302,7 +333,7 @@ defmodule NookDesktop.JarvisHost.Console do
     entries = H.Product.entries()
     body = Enum.map(entries, fn entry ->
       state = if entry.records == [], do: "learning", else: "accepted"
-      records = Enum.map(entry.records, fn row ->
+      records = Enum.map(if(session, do: entry.records, else: []), fn row ->
         summary = row["result"]["summary"]["text"]
         ["<section><p class=\"jarvis-summary\">", e(summary), "</p><p>",
           e(H.Product.coverage(row)), "</p>",
@@ -313,7 +344,7 @@ defmodule NookDesktop.JarvisHost.Console do
       progress = H.Product.progress(entry)
       ["<article class=\"jarvis-work-result\" data-state=\"", state, "\" data-scan=\"", scan,
        "\" data-history=\"", progress.history, "\" data-tip=\"", progress.tip,
-       "\" data-working=\"", progress.working, "\"><h2>", e(entry.label),
+       "\" data-working=\"", progress.working, "\"><h2>", e(if(session, do: entry.label, else: "Checkout")),
        "</h2><p>", e(H.Product.message(entry)), "</p><p>", e(H.Product.position_message(entry)),
        "</p><p>", e(H.Product.target_status_message(entry)),
        "</p><p>Trace project: ", e(entry.id), "</p>",
@@ -334,11 +365,44 @@ defmodule NookDesktop.JarvisHost.Console do
       else
         ""
       end
-    respond(conn, 200, ["<p>Private profile. Local work understanding.</p><p>", e(notice), "</p><p>",
+    page_body = ["<p>Private profile. Local work understanding.</p><p>", e(notice), "</p><p>",
       e(description), "</p>", if(session && not status.paused, do: ask_panel(conn, session), else: []),
+      if(session, do: live_summary(session), else: []),
       "<h2>Recent work</h2>", body,
       "<p>Interpretations describe observed changes, not verified test results or established intent.</p>",
-      controls, "<p><a href=\"/jarvis\">Refresh understanding</a> | <a href=\"/jarvis?diagnostics=1\">Settings and diagnostics</a></p>"])
+      controls, "<p><a href=\"/jarvis\">Refresh understanding</a> | <a href=\"/jarvis?diagnostics=1\">Settings and diagnostics</a></p>"]
+    respond(conn, 200, page_body)
+  end
+
+  defp live_summary(session) do
+    activity = case H.Session.activity(session.token) do
+      {:ok, rows} when rows != [] ->
+        ["<h2>Current activity</h2>", Enum.map(rows, fn row ->
+          label = case row.relation do
+            :retry -> "Possible retry after a blocker. Completion unknown."
+            :queued -> "Queue acknowledged. Completion unknown."
+            :unresolved -> "Insufficient evidence to infer intent."
+          end
+          ["<p>", label, "</p><small>Local model ", e(row.model), " · ", e(Enum.join(row.refs ++ row.frame_refs, ", ")), "</small>"]
+        end)]
+      _ -> []
+    end
+    history = case H.Session.history(session.token) do
+      {:ok, rows} when rows != [] ->
+        [ordinary_form(session, nil, "search_editor",
+          "<label>Find saved editor words <input name='terms' maxlength='256' required></label>", "Search"),
+         editor_rows(rows)]
+      _ -> []
+    end
+    [activity, history]
+  end
+
+  defp editor_rows([]), do: "<p>No matching editor originals.</p>"
+  defp editor_rows(rows) do
+    ["<h2>Editor originals</h2>", Enum.map(rows, fn row ->
+          ["<details><summary>", e(row.id), " · observed ", e(row.occurred_us),
+           " · recorded ", e(row.recorded_us), " (UTC µs)</summary><pre>", e(row.text), "</pre></details>"]
+        end)]
   end
 
   defp ordinary_form(session, project, action, fields, label),
@@ -547,6 +611,15 @@ defmodule NookDesktop.JarvisHost.Console do
   defp pre(value), do: "<pre>" <> e(inspect(value, limit: 200, printable_limit: 16_384, pretty: true)) <> "</pre>"
   defp e(value), do: Phoenix.HTML.html_escape(to_string(value)) |> Phoenix.HTML.safe_to_string()
   defp redirect_to(conn, _), do: conn |> put_resp_header("location", "/jarvis") |> send_resp(303, "") |> halt()
+  defp respond(%{private: %{jarvis_owner: token}} = conn, status, body) do
+    # Recheck after potentially slow checkout, history and inference queries.
+    conn = %{conn | private: Map.delete(conn.private, :jarvis_owner)}
+    case H.Session.get(token) do
+      {:ok, _, _} -> respond(conn, status, body)
+      _ -> respond(conn, 401, "<p>Pair the console again.</p>")
+    end
+  end
+
   defp respond(conn, status, body) do
     conn |> security_headers() |> put_resp_content_type("text/html") |> send_resp(status, ["<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Jarvis</title><link rel=\"stylesheet\" href=\"/assets/jarvis.css\"><main><h1>Jarvis</h1>", body, "</main></html>"]) |> halt()
   end

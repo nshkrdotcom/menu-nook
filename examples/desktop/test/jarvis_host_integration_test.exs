@@ -4,6 +4,7 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
   defmodule NookDesktop.JarvisHostIntegrationTest do
     use ExUnit.Case, async: false
     alias NookDesktop.JarvisHost, as: H
+    alias NookDesktop.ControlFixture
     @server NookDesktop.Jarvis
 
     defp settle(id, remaining \\ 200)
@@ -43,9 +44,13 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       File.mkdir!(dir)
       unless match?({:win32, _}, :os.type()), do: File.chmod!(dir, 0o700)
       on_exit(fn -> File.rm_rf!(dir) end)
-      config = %{dir: dir, path: Path.join(dir, "jarvis.sqlite3"), git: nil, model: nil, helper: nil}
+      code = H.id()
+      config = %{dir: dir, path: Path.join(dir, "jarvis.sqlite3"), git: nil, model: nil,
+        helper: nil, exchange: ControlFixture.exchange(code, self())}
       start_supervised!({H.Supervisor, config})
-      {:ok, session} = H.Session.open()
+      assert_receive :poll_seen, 2_000
+      assert_receive :poll_seen, 2_000
+      {:ok, session} = H.Session.pair(code)
       response = await_report(report)
       assert H.Checkout.status().configured
       assert response.status == 200
@@ -56,12 +61,14 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       assert {:ok, ^session, %{}} = H.Session.get(session.token)
     end
 
-    test "private HTTP console opens directly and rejects cross-origin requests and bad CSRF" do
+    test "private HTTP console requires a code and rejects cross-origin requests and bad CSRF" do
       dir = Path.join(System.tmp_dir!(), "nook-http-" <> H.id())
       File.mkdir!(dir)
       unless match?({:win32, _}, :os.type()), do: File.chmod!(dir, 0o700)
       on_exit(fn -> File.rm_rf!(dir) end)
-      config = %{dir: dir, path: Path.join(dir, "jarvis.sqlite3"), git: nil, model: nil, helper: nil}
+      code = H.id()
+      config = %{dir: dir, path: Path.join(dir, "jarvis.sqlite3"), git: nil, model: nil,
+        helper: nil, exchange: ControlFixture.exchange(code, self())}
       assert is_pid(start_supervised!({H.Supervisor, config}))
       start_supervised!({Phoenix.PubSub, name: NookDesktop.PubSub})
       start_supervised!(NookDesktop.DashboardEndpoint)
@@ -73,7 +80,20 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
         |> Plug.Conn.put_req_header("content-type", "application/x-www-form-urlencoded")
       end
       assert (get.() |> Plug.Conn.put_req_header("sec-fetch-site", "cross-site") |> H.Console.call([])).status == 403
-      private = get.() |> H.Console.call([])
+      assert_receive :poll_seen, 2_000
+      assert_receive :poll_seen, 2_000
+      challenge = get.() |> H.Console.call([])
+      assert challenge.resp_body =~ "Pair Jarvis console"
+      refute Map.has_key?(challenge.resp_cookies, "_nook_jarvis")
+      nonce = challenge.resp_cookies["_nook_pair"].value
+      pair = fn value ->
+        post.(%{"action" => "pair", "code" => value, "csrf" => nonce}, origin)
+        |> Plug.Test.put_req_cookie("_nook_pair", nonce)
+        |> H.Console.call([])
+      end
+      assert pair.(H.id()).status == 403
+      private = pair.(code)
+      assert pair.(code).status == 403
       assert private.status == 200
       assert private.resp_body =~ "Private profile"
       assert Plug.Conn.get_resp_header(private, "referrer-policy") == ["same-origin"]
@@ -149,7 +169,8 @@ if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
       assert %{job: %{"status" => "verified"}, receipt: receipt} = settle(scan, 400)
       assert receipt
       assert {:ok, %{"facts" => %{"scan" => %{"branch" => _}}}} = Jarvis.recall(@server, project)
-      assert {:ok, session} = H.Session.open()
+      Process.register(self(), H.Activity)
+      assert {:ok, session} = ControlFixture.pair()
       op = H.id()
       assert {:ok, p} = Jarvis.prepare(@server, op, "checkpoint.save", 1, %{"project_id" => project, "text" => "smoke checkpoint"})
       assert :ok = H.Session.remember(session.token, p)

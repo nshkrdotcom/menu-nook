@@ -4,27 +4,31 @@ defmodule NookDesktop.JarvisHost do
   import Bitwise, only: [band: 2]
   @compile {:no_warn_undefined, [Jarvis, Inference.Client]}
 
-  def children do
+  def configuration do
     case System.get_env("NOOK_JARVIS_DB") do
-      nil -> installed_children()
-      path -> [{__MODULE__.Supervisor, config!(path, nil)}]
+      nil -> installed_config()
+      path -> {:ok, config!(path, nil)}
     end
   rescue
     _ ->
       Logger.warning("Private Jarvis profile unavailable; diagnostics remain enabled")
-      []
+      :recovery_required
   end
 
   # Both installed launchers inherit LOCALAPPDATA. Explicit provisioning, not
   # merely presence of a build dependency, enables this profile.
-  defp installed_children do
+  defp installed_config do
     with {:win32, _} <- :os.type(),
-         local when is_binary(local) <- System.get_env("LOCALAPPDATA"),
-         dir = Path.join(local, "Menu Nook/Jarvis"),
-         true <- File.regular?(Path.join(dir, "profile.json")) do
-      [{__MODULE__.Supervisor, config!(Path.join(dir, "jarvis.sqlite3"), dir)}]
+         local when is_binary(local) <- System.get_env("LOCALAPPDATA") do
+      dir = Path.join(local, "Menu Nook/Jarvis")
+      case File.lstat(Path.join(dir, "profile.json")) do
+        {:ok, %{type: :regular}} -> {:ok, config!(Path.join(dir, "jarvis.sqlite3"), dir)}
+        {:error, :enoent} ->
+          if File.exists?(dir), do: :recovery_required, else: :setup_required
+        _ -> :recovery_required
+      end
     else
-      _ -> []
+      _ -> :setup_required
     end
   end
 
@@ -115,11 +119,13 @@ defmodule NookDesktop.JarvisHost.Supervisor do
       {Jarvis.Diagnostics, []},
       {H.Registry, config},
       %{id: Jarvis, start: {__MODULE__, :start_runtime, [config]}},
+      {H.ProfileOwner, config},
+      {H.SourceManager, config},
       {H.Checkout, config},
       H.Session,
       {H.Activity, config}
     ]
-    Supervisor.init(children, strategy: :rest_for_one)
+    Supervisor.init(children, strategy: :rest_for_one, max_restarts: 3, max_seconds: 30)
   end
 
   def start_runtime(config) do

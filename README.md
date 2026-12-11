@@ -149,11 +149,7 @@ Add the reusable Mix adapter from [`sdk/provider`](sdk/provider) to any Elixir a
 Build the standalone Elixir release and install it alongside Menu Nook:
 
 ```powershell
-Set-Location examples/desktop
-$env:MIX_ENV = 'prod'
-mix deps.get
-mix release --overwrite --path ../../out/desktop-provider
-Set-Location ../..
+.\scripts\build-desktop.ps1 -Generic
 
 .\build.ps1
 .\scripts\install.ps1 -Demo -Start
@@ -220,7 +216,7 @@ The installed private profile supports persisted project/model/automatic review
 preferences, deterministic session cards, and a native review popout. Native
 activity always requires explicit consent. See the [desktop build and private
 profile walkthrough](examples/desktop/README.md#automatic-desktop-handoff) and
-[review presentation protocol](protocol/jarvis-review-v1.md). Use the existing
+[review presentation protocol](protocol/jarvis-j4.md). Use the existing
 signed native build and installation procedure; the Windows/Elixir/model
 qualification gate is not satisfied by the portable decoder tests alone.
 Use [the WM-16 Windows walkthrough](examples/desktop/README.md#wm-16-integration-windows-qualification-and-daily-use)

@@ -1,0 +1,56 @@
+# Private control and presentation
+
+The matched Desktop and tray use the owner-only local message pipe
+`\\.\pipe\menu-nook-jarvis-j4`. Generic diagnostics and activity-v1 are
+independent. Each ASCII frame ends in one space, a lowercase HMAC-SHA256
+hex digest over the preceding body and one LF. The key is the 64 ASCII bytes
+of the protected wire.key. Each exchange uses a fresh 16-byte challenge.
+Host, boot, challenge and pairing ID use 32 lowercase hex characters.
+A dash represents absent pairing. Sequence increases across both operations.
+Positive decimals are canonical signed int64 values.
+
+```
+J4 H host seq boot challenge verb epoch_arg
+J4 N host seq boot challenge epoch state pair
+J4 H host seq boot challenge card epoch state revision project review label text
+J4 N host seq boot challenge epoch card revision accepted
+```
+
+Hello uses a zero boot and argument 0. Poll uses the returned boot and 0.
+Only confirm_arm with the arming epoch completes the handshake. Disarm sends
+the last observed epoch. States are locked, disarmed, arming, armed and
+stopping. Bound control to 512 bytes and presentation to 8192. Cards use
+recording, pending, ready, paused or rearm. Only ready carries a project,
+review digest, hex UTF-8 label or text. Empty fields use a dash. No delta
+encoding. Receipt indicates acceptance only. Stop clears the card locally.
+
+Pair Jarvis console displays a fresh code. Enter it within 60 seconds on the
+fixed loopback form. Only its SHA-256 prefix crosses the pipe. Lock, lost
+polls, pause and epoch changes close access. Resume from the tray after loss.
+The J4 channel does not transmit activity, notifications or source content.
+### V1-D003 native Git completion and failure reporting
+
+For Git helper commands, success requires both complete stdout EOF and a
+successful child exit within the existing deadline and output budget. A pipe
+can close before the process signals; child exit alone is not EOF. The helper
+returns no output on failure. Fixed non-content exit classes 10–20 distinguish
+invalid root/target, command limit, pipe setup, child startup/job admission,
+timeout, pipe read, output limit, child failure and output write. The bridge
+reports the failed discovery stage and class without including Git stderr,
+paths or source text. Partial resource results explicitly identify failed
+reads; a valid status observation remains usable. Permission and scope
+checks still apply before acquisition and result admission.
+
+## D027 checkout work integration
+
+No change to the existing native observation/review wire or its permission
+boundary is implied by work memory. The trusted provider's independent
+checkout source submits validated manifest, backward-page, investigation and
+executed-verification observations to the single Jarvis runtime under its
+existing registration/generation. Fixed native Git reads select exact
+revision/ancestor, index and unstaged evidence; they are not a generic command
+channel. Original evidence, local answers, corrections and archive remain
+private to the authorized provider; a review or desktop grant is not checkout
+content authorization. Model output is never a locator or executable action.
+The ordinary local web projection exposes evidence links and questions; the
+existing session-free qualification report does not create an answer session.

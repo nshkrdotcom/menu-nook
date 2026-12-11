@@ -20,10 +20,7 @@
 From the repository root using the portable toolchain in `out/dev-runtime` (or Elixir 1.18+ / OTP 27+ on `PATH`):
 
 ```powershell
-Set-Location examples/desktop
-$env:MIX_ENV = 'prod'
-mix deps.get
-mix release --overwrite --path ../../out/desktop-provider
+.\scripts\build-desktop.ps1 -Generic
 ```
 
 Install and start alongside Menu Nook:
@@ -51,25 +48,15 @@ from the Windows build checkout and never share `_build` or `deps` across OSes.
 Use the full sibling Windows checkout, including `core/`:
 
 ```powershell
-$Jarvis = Join-Path $HOME 'projects\jarvis'
-$Nook = Join-Path $HOME 'projects\menu-nook'
-$env:NOOK_JARVIS_APP_PATH = Join-Path $Jarvis 'apps\jarvis'
-Remove-Item Env:NOOK_JARVIS_GIT_REF -ErrorAction SilentlyContinue
-Set-Location (Join-Path $Nook 'examples\desktop')
-mix deps.get --check-locked
-mix test
-$env:MIX_ENV = 'prod'
-mix release --overwrite --path ../../out/desktop-provider
-Set-Location $Nook
+.\scripts\build-desktop.ps1 -Test
+.\scripts\build-desktop.ps1
 .\build.ps1
 ```
 
-After the Jarvis revision is qualified and pushed, an alternative reproducible
-build uses `NOOK_JARVIS_GIT_REF` set to the exact 40-character commit SHA,
-instead of `NOOK_JARVIS_APP_PATH`. This selects GitHub with `subdir: "apps/jarvis"`;
-Mix resolves and records the Git lock in the Nook repo. Review the actual lock
-change. No branch-floating dependency, Hex publish, WSL runtime or remote model
-is required. The default build with neither variable remains diagnostics-only.
+Use sibling Jarvis and Menu Nook working trees. Each invocation stages a
+fresh Desktop project, provider SDK and self-contained Jarvis dependency
+under out. The default host target uses vendor/jarvis. Pass -Generic to
+build a dashboard without private dependencies.
 
 With permission to update the installed application, install the matching tray
 and packaged release first, then stop both and explicitly provision Jarvis:
@@ -94,9 +81,9 @@ profile out of Git and delivery archives. `NOOK_JARVIS_DB` remains an explicit
 run override for isolated qualification; on Windows use `jarvis.sqlite3` in a
 validated private parent plus `NOOK_JARVIS_NATIVE` pointing to the matching
 built executable, and `NOOK_JARVIS_GIT` for the explicit Git executable.
-Right-click the tray and choose **Open Jarvis console**. The tray pauses raw
+Right-click the tray and choose **Pair Jarvis console**. The tray pauses raw
 diagnostic capture and opens `http://127.0.0.1:47291/jarvis` directly.
-The console is accessible to browsers and processes on this trusted PC.
+Enter the one-use code from the tray within 60 seconds. GET does not grant access.
 Keep capture paused while entering private text.
 Enroll a deliberately selected ordinary local checkout (no UNC, junction or
 symlink components, linked worktrees or repository-configured clean filters).
@@ -107,20 +94,19 @@ Ollama model for briefing; facts are separate from commentary and no cloud
 fallback is enabled. Enter reminder civil time with an explicit offset, review
 the UTC instant and confirm. Named-zone DST validation is a remaining gate.
 Save/simulate/edit/run the closed wrap-up recipe; `project.verify@0` is always
-simulation-only. Use the durable inbox for detail; generic tray intent admission
-is **not** a display receipt. Native pause stops its coarse producer independently
-of BEAM; resume uses a new boot and snapshot. Host pause revokes pending work.
+simulation-only. Use the durable inbox for reminder details. J4 does not acknowledge
+reminder deliveries. Native pause revokes the live epoch independently of BEAM.
+Host pause also stops checkout work.
 
 `/` and provider-v1 remain available independently. The dedicated Jarvis profile
-is described in [protocol/jarvis-v1.md](../../protocol/jarvis-v1.md). Windows
+is described in [protocol/jarvis-j4.md](../../protocol/jarvis-j4.md). Windows
 build, SQLite driver, named pipe, local model and actual tray acceptance have
 not been run in the source-authoring environment. Do not claim completion until
 the real Windows walkthrough succeeds.
 
 ## Opt-in pinned activity stream
 
-Before building the release, set `NOOK_JARVIS_APP_PATH` to the absolute
-`apps/jarvis` directory in a separate full Jarvis checkout. Set the following
+Use the paired build. Set the following
 runtime settings on the provider launch. Setting a project selects this mode
 in place of the private console for that launch. Use a separate database file
 for the stream.
@@ -150,11 +136,10 @@ No file scanner, screenshot/audio adapter or browser pairing is added here.
 
 In the installed private console, enroll and pin one checkout, select a
 configured local model (or deterministic only), and enable automatic reviews.
-These preferences are retained separately from native recording consent. After
-both processes are running, explicitly arm activity from the tray. Do not
-auto-arm at startup, after lock/suspend, or after transport loss. Five minutes
-of observed active time and three minutes of uninterrupted idle qualify a
-session. Short idle intervals merge. The tray uses an amber pending dot and a
+These preferences are retained separately from native recording consent. The unlocked tray launch requests a bounded arm.
+After lock, pause or transport loss use Resume desktop observation.
+Control messages cannot establish active time or close an activity session.
+The tray uses an amber pending dot and a
 green ready dot; left click or the keyboard selection opens the card. Copy,
 Dismiss, and Evidence/history are local controls; Save checkpoint opens the
 private console with the exact review revision for edit and approval. Return to
@@ -169,21 +154,18 @@ one exact tag has been tested against the packaged local Ollama adapter, leave
 with the switch (or for the explicit isolated launch set
 `NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED=1`). The deterministic review remains
 available when inference is unavailable. Never enable a remote fallback.
-See [review presentation v1](../../protocol/jarvis-review-v1.md) for the separate
-J2 contract. The signed build, SQLite migration, local inference, and native
+See [private presentation](../../protocol/jarvis-j4.md) for the separate
+J4 contract. The signed build, SQLite migration, local inference, and native
 walkthrough remain required before claiming platform qualification.
 
 
 ## WM-16 integration: Windows qualification and daily use
 
 Use the installed private profile, not the older `NOOK_JARVIS_PROJECT`
-WebSocket mode. The native J1 poll already reports explicitly armed coarse
-active/idle states. The host now selects the WM-16 background route **before**
-feeding the snapshot, and disables it on pause, disconnect, pin/model change,
-or loss of consent. Ordinary closed activity episodes can therefore trigger
-Inference 0.6.0 / Ollixir 0.2.1 automatically on the selected local structured
-model, without waiting for the separate legacy grouped-session review threshold.
-Native J2 cards can show accepted world-model commentary and citation IDs;
+WebSocket mode. J4 reports only control state. Qualification of real desktop
+observations requires a separate source. The live packet fixture alone does
+not establish Windows coverage.
+Native J4 cards can show accepted world-model commentary and citation IDs;
 legacy checkpoint approval remains bound only to a legacy review revision.
 The private console shows the latest interpretation, outcome and original
 context. Activity alone does not establish what work was performed.
@@ -219,7 +201,7 @@ checker gates opening the profile. No raw key/mouse data enters either file.
 Raw capture diagnostics remain independent and volatile. No private databases,
 wire key or configuration are included in evidence archives.
 
-After successful installation, open **Open Jarvis console** from the tray,
+After successful installation, open **Pair Jarvis console** from the tray,
 enroll a deliberately chosen local checkout if necessary, pin it, select the
 qualified model and enable automatic reviews if the retained preference is off.
 Explicitly choose **Resume Jarvis activity**. Use the computer briefly, then

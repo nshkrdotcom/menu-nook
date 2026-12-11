@@ -1,7 +1,7 @@
 # Offline, explicit operator authorization. Never invoked by ordinary startup.
 alias NookDesktop.JarvisHost, as: H
 for app <- [:jarvis, :exqlite, :ollixir], do: {:ok, _} = Application.ensure_all_started(app)
-[{H.Supervisor, config}] = H.children()
+{:ok, config} = H.configuration()
 {:ok, registry} = H.Registry.start_link(config)
 try do
   scopes = JSON.decode!(System.fetch_env!("NOOK_JARVIS_PRODUCT_SCOPES"))

@@ -7,7 +7,11 @@ defmodule NookDesktop.JarvisHost.Session do
   @server NookDesktop.Jarvis
 
   def start_link(_), do: GenServer.start_link(__MODULE__, [], name: __MODULE__)
-  def open, do: GenServer.call(__MODULE__, :open)
+  def observe(frame, gate), do: GenServer.call(__MODULE__, {:observe, frame, gate})
+  def pair(code), do: GenServer.call(__MODULE__, {:pair, code})
+  def activity(token), do: GenServer.call(__MODULE__, {:view, token, :activity})
+  def history(token, query \\ nil), do: GenServer.call(__MODULE__, {:view, token, {:editor, query}})
+  def view(token, handle), do: GenServer.call(__MODULE__, {:view, token, handle})
   def get(token), do: GenServer.call(__MODULE__, {:get, token})
   def remember(token, preview), do: GenServer.call(__MODULE__, {:remember, token, preview})
   def decide(token, id, digest, yes), do: GenServer.call(__MODULE__, {:decide, token, id, digest, yes})
@@ -18,7 +22,8 @@ defmodule NookDesktop.JarvisHost.Session do
   def init(_) do
     Process.flag(:sensitive, true)
     Process.send_after(self(), :expire, 1_000)
-    {:ok, %{session: nil, previews: %{}}}
+    {:ok, %{session: nil, previews: %{}, binding: nil, pending: nil,
+            last_pair: nil, deadline: nil, gate: nil, native: nil}}
   end
 
   defp now, do: System.monotonic_time(:millisecond)
@@ -34,6 +39,11 @@ defmodule NookDesktop.JarvisHost.Session do
   end
 
   defp expire(s) do
+    s = if s.deadline && (now() >= s.deadline or not Process.alive?(s.native)) do
+      revoke_previews(%{s | binding: nil, deadline: nil, pending: nil, gate: nil})
+    else
+      s
+    end
     s = if s.session && s.session.expires <= now(), do: revoke_previews(s), else: s
     %{s | previews: Map.reject(s.previews, fn {_, p} -> p.expires <= now() end)}
   end
@@ -45,10 +55,55 @@ defmodule NookDesktop.JarvisHost.Session do
   end
 
   @impl true
-  def handle_call(:open, _, s) do
-    s = revoke_previews(s)
-    session = %{token: H.id() <> H.id(), csrf: H.id(), expires: now() + @session_ms}
-    {:reply, {:ok, session}, %{s | session: session}}
+  def handle_call({:observe, frame, gate}, {pid, _}, s) do
+    if Process.whereis(H.Activity) == pid do
+      s = expire(s)
+      if is_nil(frame) or frame.state in [:locked, :stopping, :arming] do
+        {:reply, :ok, revoke_previews(%{s | binding: nil, pending: nil, deadline: nil, gate: nil})}
+      else
+        binding = {pid, gate, frame.boot, frame.epoch, frame.state}
+        s = if binding == s.binding, do: s, else: revoke_previews(%{s | pending: nil})
+        pending = cond do
+          is_nil(frame.pair) -> nil
+          frame.pair == s.last_pair -> s.pending
+          true -> {frame.pair, now() + 60_000}
+        end
+        {:reply, :ok, %{s | binding: binding, pending: pending, gate: gate, native: pid,
+                        last_pair: frame.pair || s.last_pair, deadline: now() + 2_000}}
+      end
+    else
+      {:reply, {:error, :denied}, s}
+    end
+  end
+
+  def handle_call({:pair, code}, _, s) do
+    s = expire(s)
+    with {expected, deadline} <- s.pending,
+         true <- now() < deadline and is_binary(code) and byte_size(code) == 32,
+         true <- Regex.match?(~r/\A[0-9a-f]+\z/, code),
+         digest = binary_part(:crypto.hash(:sha256, code), 0, 16),
+         true <- Plug.Crypto.secure_compare(expected, Base.encode16(digest, case: :lower)) do
+      s = revoke_previews(s)
+      session = %{token: H.id() <> H.id(), csrf: H.id(), expires: now() + @session_ms}
+      {:reply, {:ok, session}, %{s | session: session, pending: nil}}
+    else
+      _ -> {:reply, {:error, :unauthenticated}, s}
+    end
+  end
+
+  def handle_call({:view, token, handle}, _, s) do
+    s = expire(s)
+    if valid?(s, token) and is_pid(s.gate) do
+      value = case handle do
+        :activity -> Jarvis.current_activity(s.gate)
+        {:editor, query} -> Jarvis.editor_history(s.gate, query)
+        _ -> Jarvis.live_view(s.gate, handle)
+      end
+      s = expire(s)
+      {:reply, if(valid?(s, token), do: value, else: {:error, :denied}), s}
+    else
+      {:reply, {:error, :denied}, s}
+    end
   end
 
   def handle_call(:invalidate_previews, _, s), do: {:reply, :ok, %{s | previews: %{}}}

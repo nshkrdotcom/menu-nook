@@ -12,25 +12,21 @@
 #include <string.h>
 #include <wchar.h>
 
-#define PIPE_NAME L"\\\\.\\pipe\\menu-nook-jarvis-v1"
+#define PIPE_NAME L"\\\\.\\pipe\\menu-nook-jarvis-j4"
 #define ACTIVITY_FRAME 512
 #define FRAME JARVIS_REVIEW_FRAME
-#define CONSENT_TTL 10000ULL
-#define CARD_TTL 10000ULL
+#define CONSENT_TTL 2000ULL
+#define CARD_TTL 2000ULL
 #define MAX_SCAN 262144u
-#define REMINDERS 2048u
 #define CONSOLE L"http://127.0.0.1:47291/jarvis"
 
 static CRITICAL_SECTION guard;
 static HANDLE stop_event, server_thread;
-static BOOL enabled, paused, queued;
+static BOOL enabled, paused, unlocked, launch_pending;
 static WCHAR profile[MAX_PATH];
 static char boot[33], last_key[65], host_session[33];
-static char seen[REMINDERS][65];
-static unsigned seen_count;
-static ULONGLONG revision, last_request;
-static const char *session_state = "unknown";
-static BOOL engaged;
+static ULONGLONG revision, last_request, arm_until, pair_until;
+static char pair_id[33];
 static ULONGLONG last_exchange, last_card_at;
 static JarvisReviewFrame review_card;
 static WCHAR review_text[JARVIS_REVIEW_TEXT * 2 + 1], review_label[JARVIS_REVIEW_LABEL + 1];
@@ -65,13 +61,11 @@ static BOOL random_hex(char *output, ULONG bytes)
 /* Called only with guard held. Native consent is independent of BEAM. */
 static void revoke_locked(void)
 {
-    char next[33];
     paused = TRUE;
-    engaged = FALSE;
-    session_state = "unknown";
-    queued = FALSE;
+    launch_pending = FALSE;
+    arm_until = pair_until = 0;
+    SecureZeroMemory(pair_id, sizeof(pair_id));
     clear_card_locked();
-    if (random_hex(next, 16)) StringCchCopyA(boot, ARRAYSIZE(boot), next);
     ++revision;
 }
 
@@ -80,21 +74,14 @@ static BOOL hex(const char *s, size_t len)
     return strlen(s) == len && strspn(s, "0123456789abcdef") == len;
 }
 
-static BOOL identifier(const char *s)
-{
-    size_t n = strlen(s);
-    return n > 0 && n <= 64 && strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == n &&
-        strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") > 0;
-}
-
 static BOOL mac(const char *key, const char *body, char proof[65])
 {
     BCRYPT_ALG_HANDLE algorithm = NULL;
     BCRYPT_HASH_HANDLE hash = NULL;
     UCHAR digest[32];
     static const char digits[] = "0123456789abcdef";
-    BOOL ok = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, NULL, BCRYPT_ALG_HANDLE_HMAC_FLAG) >= 0 &&
-        BCryptCreateHash(algorithm, &hash, NULL, 0, (PUCHAR)key, 64, 0) >= 0 &&
+    BOOL ok = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, NULL, key ? BCRYPT_ALG_HANDLE_HMAC_FLAG : 0) >= 0 &&
+        BCryptCreateHash(algorithm, &hash, NULL, 0, (PUCHAR)key, key ? 64u : 0u, 0) >= 0 &&
         BCryptHashData(hash, (PUCHAR)body, (ULONG)strlen(body), 0) >= 0 &&
         BCryptFinishHash(hash, digest, sizeof(digest), 0) >= 0;
     if (ok) {
@@ -264,120 +251,74 @@ static BOOL connect_pipe(HANDLE pipe)
     return ok;
 }
 
-/* Return only the explicitly requested approved alias, never a window title,
-   process ID, full executable path, or the identity of an unapproved app. */
-static const WCHAR *approved_application(const char *alias)
+static void expire_locked(ULONGLONG now)
 {
-    if (!strcmp(alias, "code")) return L"Code.exe";
-    if (!strcmp(alias, "notepad")) return L"notepad.exe";
-    if (!strcmp(alias, "devenv")) return L"devenv.exe";
-    return NULL;
-}
-
-static BOOL foreground_matches(const char *alias)
-{
-    const WCHAR *expected = approved_application(alias);
-    HWND foreground = GetForegroundWindow();
-    DWORD pid = 0;
-    if (!expected || !foreground || !GetWindowThreadProcessId(foreground, &pid) || !pid) return FALSE;
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!process) return FALSE;
-    WCHAR path[MAX_PATH];
-    DWORD size = (DWORD)ARRAYSIZE(path);
-    BOOL ok = FALSE;
-    if (QueryFullProcessImageNameW(process, 0, path, &size) && size && size < (DWORD)ARRAYSIZE(path)) {
-        const WCHAR *name = wcsrchr(path, L'\\');
-        ok = name && !_wcsicmp(name + 1, expected) && GetForegroundWindow() == foreground;
+    if ((arm_until && now >= arm_until) ||
+        ((!paused || arm_until || pair_until) && last_exchange && now - last_exchange >= CONSENT_TTL))
+        revoke_locked();
+    if (pair_until && now >= pair_until) {
+        pair_until = 0;
+        SecureZeroMemory(pair_id, sizeof(pair_id));
     }
-    SecureZeroMemory(path, sizeof(path));
-    CloseHandle(process);
-    return ok;
+    if (last_card_at && now - last_card_at >= CARD_TTL) clear_card_locked();
 }
 
-/* HMAC covers role, version, host session, request sequence, native boot and
-   the sole allowed presentation intent. A wrong/stale boot can only discover
-   the current snapshot; it cannot admit a reminder. */
 static BOOL answer(char *request, DWORD len, char response[FRAME])
 {
     char key[65] = {0}, expected[65] = {0}, body[FRAME];
-    char *tokens[7], *context = NULL;
+    JarvisControl f;
     BOOL ok = FALSE;
-    if (len < 1 || len >= ACTIVITY_FRAME || request[len - 1] != '\n' || memchr(request, 0, len)) return FALSE;
+    if (len < 1 || len > ACTIVITY_FRAME || request[len - 1] != '\n' || memchr(request, 0, len)) return FALSE;
     request[len - 1] = 0;
     char *proof = strrchr(request, ' ');
     if (!proof || !hex(proof + 1, 64) || !read_key(key)) goto done;
     *proof++ = 0;
     if (!mac(key, request, expected) || !equals_secret(proof, expected, 64)) goto done;
-    if (!request[0] || strstr(request, "  ") || request[0] == ' ' || request[strlen(request)-1] == ' ') goto done;
-    BOOL work = !strncmp(request, "J3 ", 3);
-    unsigned fields = work ? 7u : 6u;
-    for (unsigned i = 0; i < fields; ++i) {
-        tokens[i] = strtok_s(i == 0 ? request : NULL, " ", &context);
-        if (!tokens[i]) goto done;
-    }
-    if (strtok_s(NULL, " ", &context) || strcmp(tokens[0], work ? "J3" : "J1") || strcmp(tokens[1], "H") ||
-        (work && !approved_application(tokens[6])) ||
-        !hex(tokens[2], 32) || (strcmp(tokens[4], "-") && !hex(tokens[4], 32)) ||
-        (strcmp(tokens[5], "-") && !identifier(tokens[5])) ||
-        tokens[3][0] == '0' || strspn(tokens[3], "0123456789") != strlen(tokens[3]) || strlen(tokens[3]) > 18) goto done;
-    ULONGLONG sequence = _strtoui64(tokens[3], NULL, 10);
-    if (!sequence) goto done;
+    if (!jarvis_control_decode(request, strlen(request), &f)) goto done;
     EnterCriticalSection(&guard);
+    ULONGLONG now = GetTickCount64();
+    expire_locked(now);
     if (strcmp(last_key, key)) {
-        if (!paused) revoke_locked();
+        if (f.verb != J4_HELLO) goto unlock;
+        if (*last_key) revoke_locked();
         StringCchCopyA(last_key, ARRAYSIZE(last_key), key);
-        StringCchCopyA(host_session, ARRAYSIZE(host_session), tokens[2]);
+        StringCchCopyA(host_session, ARRAYSIZE(host_session), f.session);
         last_request = 0;
     }
-    if (strcmp(host_session, tokens[2]) || sequence <= last_request) {
-        LeaveCriticalSection(&guard);
-        goto done;
+    if (strcmp(host_session, f.session) || f.sequence <= last_request ||
+        (f.verb != J4_HELLO && strcmp(boot, f.boot))) goto unlock;
+    last_request = f.sequence;
+    if (f.verb == J4_HELLO && last_exchange) revoke_locked();
+    if (f.verb == J4_DISARM) revoke_locked();
+    if (f.verb == J4_CONFIRM) {
+        if (!unlocked || f.epoch != revision || (paused && !arm_until)) goto unlock;
+        paused = FALSE;
+        arm_until = 0;
     }
-    last_request = sequence;
-    last_exchange = GetTickCount64();
-    const char *accepted = "-";
-    if (!paused && !strcmp(tokens[4], boot) && strcmp(tokens[5], "-")) {
-        BOOL duplicate = FALSE;
-        for (unsigned i = 0; i < seen_count; ++i)
-            if (!strcmp(seen[i], tokens[5])) { duplicate = TRUE; break; }
-        if (duplicate) accepted = tokens[5];
-        else if (!queued && seen_count < REMINDERS) {
-            StringCchCopyA(seen[seen_count++], 65, tokens[5]);
-            queued = TRUE;
-            accepted = tokens[5];
-        }
-    }
-    const char *application = "-";
-    if (work && !paused && engaged && !strcmp(session_state, "active") && !strcmp(tokens[4], boot)) {
-        /* Only a bounded Win32 identity query, no content or native raw capture. */
-        if (foreground_matches(tokens[6])) application = tokens[6];
-    }
-    HRESULT formatted;
-    if (work)
-        formatted = StringCchPrintfA(body, ARRAYSIZE(body), "J3 N %s %s %s %llu %s %u %u - 0 %s %s",
-            host_session, tokens[3], boot, revision, paused ? "unknown" : session_state,
-            (unsigned)(!paused && engaged), (unsigned)paused, accepted, application);
-    else
-        formatted = StringCchPrintfA(body, ARRAYSIZE(body), "J1 N %s %s %s %llu %s %u %u - 0 %s",
-            host_session, tokens[3], boot, revision, paused ? "unknown" : session_state,
-            (unsigned)(!paused && engaged), (unsigned)paused, accepted);
+    last_exchange = now;
+    const char *state = !unlocked ? "locked" : arm_until ? "arming" : paused ? "disarmed" : "armed";
+    HRESULT formatted = StringCchPrintfA(body, ARRAYSIZE(body), "J4 N %s %llu %s %s %llu %s %s",
+        host_session, (unsigned long long)f.sequence, boot, f.challenge, revision, state,
+        unlocked && !arm_until && pair_until ? pair_id : "-");
     LeaveCriticalSection(&guard);
     ok = SUCCEEDED(formatted) && mac(key, body, expected) &&
         SUCCEEDED(StringCchPrintfA(response, FRAME, "%s %s\n", body, expected));
+    goto done;
+unlock:
+    LeaveCriticalSection(&guard);
 done:
     SecureZeroMemory(key, sizeof(key));
     SecureZeroMemory(expected, sizeof(expected));
     return ok;
 }
 
-/* Separate authenticated J2 presentation request; no changes to J1 grammar. */
 static BOOL answer_review(char *request, DWORD len, char response[FRAME])
 {
     char key[65] = {0}, expected[65] = {0}, body[ACTIVITY_FRAME];
     JarvisReviewFrame frame = {0};
     WCHAR text[JARVIS_REVIEW_TEXT + 1] = {0}, label[JARVIS_REVIEW_LABEL + 1] = {0};
     BOOL ok = FALSE;
-    if (len < 1 || len >= FRAME || request[len - 1] != '\n' || memchr(request, 0, len)) return FALSE;
+    if (len < 1 || len > FRAME || request[len - 1] != '\n' || memchr(request, 0, len)) return FALSE;
     request[len - 1] = 0;
     char *proof = strrchr(request, ' ');
     if (!proof || !hex(proof + 1, 64) || !read_key(key)) goto done;
@@ -385,24 +326,18 @@ static BOOL answer_review(char *request, DWORD len, char response[FRAME])
     if (!mac(key, request, expected) || !equals_secret(proof, expected, 64) ||
         !jarvis_review_decode(request, strlen(request), &frame)) goto done;
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, frame.label, -1, label, (int)ARRAYSIZE(label)) ||
-        (!frame.unchanged && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, frame.text, -1, text, (int)ARRAYSIZE(text)))) goto done;
+        (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, frame.text, -1, text, (int)ARRAYSIZE(text)))) goto done;
     EnterCriticalSection(&guard);
-    if (paused || strcmp(last_key, key) || strcmp(frame.session, host_session) ||
+    if (paused || frame.epoch != revision || strcmp(last_key, key) || strcmp(frame.session, host_session) ||
         strcmp(frame.boot, boot) || frame.sequence <= last_request || !last_exchange ||
         GetTickCount64() - last_exchange >= CONSENT_TTL) {
-        LeaveCriticalSection(&guard);
-        goto done;
-    }
-    if (frame.unchanged && (strcmp(frame.revision, review_card.revision) ||
-        strcmp(frame.state, review_card.state) || strcmp(frame.project, review_card.project) ||
-        strcmp(frame.review_revision, review_card.review_revision) || strcmp(frame.label, review_card.label))) {
         LeaveCriticalSection(&guard);
         goto done;
     }
     last_request = frame.sequence;
     if (!strcmp(frame.state, "rearm")) revoke_locked();
     else {
-        if (!frame.unchanged) {
+        {
             if (strcmp(frame.revision, review_card.revision)) SecureZeroMemory(dismissed_revision, sizeof(dismissed_revision));
             SecureZeroMemory(&review_card, sizeof(review_card));
             review_card = frame;
@@ -418,8 +353,8 @@ static BOOL answer_review(char *request, DWORD len, char response[FRAME])
         last_card_at = GetTickCount64();
     }
     LeaveCriticalSection(&guard);
-    ok = SUCCEEDED(StringCchPrintfA(body, ARRAYSIZE(body), "J2 N %s %llu %s %s accepted",
-        frame.session, (unsigned long long)frame.sequence, frame.boot, frame.revision)) &&
+    ok = SUCCEEDED(StringCchPrintfA(body, ARRAYSIZE(body), "J4 N %s %llu %s %s %llu card %s accepted",
+        frame.session, (unsigned long long)frame.sequence, frame.boot, frame.challenge, (unsigned long long)frame.epoch, frame.revision)) &&
         mac(key, body, expected) && SUCCEEDED(StringCchPrintfA(response, FRAME, "%s %s\n", body, expected));
 done:
     SecureZeroMemory(key, sizeof(key));
@@ -442,11 +377,11 @@ static DWORD WINAPI server(LPVOID unused)
     LocalFree(sd);
     if (pipe == INVALID_HANDLE_VALUE) return 1;
     while (WaitForSingleObject(stop_event, 0) == WAIT_TIMEOUT) {
-        char request[FRAME], response[FRAME];
+        char request[FRAME + 1], response[FRAME];
         DWORD n = 0, written = 0;
         if (connect_pipe(pipe)) {
-            if (io(pipe, FALSE, request, sizeof(request), &n, 700, stop_event) &&
-                (n > 3 && !memcmp(request, "J2 ", 3) ? answer_review(request, n, response) : answer(request, n, response)) &&
+            if (io(pipe, FALSE, request, FRAME, &n, 700, stop_event) &&
+                ((request[n] = 0, strstr(request, " card ") != NULL) ? answer_review(request, n, response) : answer(request, n, response)) &&
                 io(pipe, TRUE, response, (DWORD)strlen(response), &written, 700, stop_event)) {
                 /* Wait for the bridge to read before disconnect discards buffered bytes. */
                 char ack[2];
@@ -476,7 +411,8 @@ BOOL jarvis_native_start(HWND window)
     InitializeCriticalSection(&guard);
     stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
     revision = 1;
-    paused = TRUE; /* startup never grants consent */
+    paused = TRUE;
+    launch_pending = TRUE;
     enabled = TRUE;
     if (!stop_event || !(server_thread = CreateThread(NULL, 0, server, NULL, 0, NULL))) {
         if (stop_event) CloseHandle(stop_event);
@@ -508,7 +444,7 @@ BOOL jarvis_native_paused(void)
 {
     if (!enabled) return TRUE;
     EnterCriticalSection(&guard);
-    BOOL result = paused;
+    BOOL result = paused && !arm_until;
     LeaveCriticalSection(&guard);
     return result;
 }
@@ -517,7 +453,8 @@ void jarvis_native_revoke(void)
 {
     if (!enabled) return;
     EnterCriticalSection(&guard);
-    if (!paused) revoke_locked();
+    unlocked = FALSE;
+    revoke_locked();
     LeaveCriticalSection(&guard);
     if (card_window) DestroyWindow(card_window);
 }
@@ -533,12 +470,9 @@ void jarvis_native_sample(UINT event)
         return;
     }
     EnterCriticalSection(&guard);
-    ULONGLONG now = GetTickCount64();
-    if (!paused && (!last_exchange || now - last_exchange >= CONSENT_TTL)) revoke_locked();
-    if (last_card_at && now - last_card_at >= CARD_TTL) clear_card_locked();
-    BOOL stopped = paused;
+    expire_locked(GetTickCount64());
+    ULONGLONG before = revision;
     LeaveCriticalSection(&guard);
-    if (stopped) { refresh_dialog(); return; }
     const char *state = "unknown";
     BOOL active = FALSE;
     if (event == WTS_SESSION_LOCK) state = "locked";
@@ -564,37 +498,56 @@ void jarvis_native_sample(UINT event)
         if (buffer) WTSFreeMemory(buffer);
     }
     EnterCriticalSection(&guard);
-    if (!paused && (strcmp(state, "locked") == 0 || strcmp(state, "unknown") == 0)) revoke_locked();
-    else if (!paused && (strcmp(state, session_state) || active != engaged)) {
-        session_state = state;
-        engaged = active;
-        ++revision;
+    if (before == revision) {
+        unlocked = !strcmp(state, "active") || !strcmp(state, "idle");
+        if (!unlocked && (!paused || arm_until || pair_until)) revoke_locked();
+        if (launch_pending) {
+            launch_pending = FALSE;
+            if (unlocked) {
+                ++revision;
+                arm_until = GetTickCount64() + 30000ULL;
+            }
+        }
     }
     LeaveCriticalSection(&guard);
+    refresh_dialog();
 }
 
 void jarvis_native_toggle_pause(void)
 {
     if (!enabled) return;
-    if (!jarvis_native_paused()) { jarvis_native_revoke(); return; }
-    char next[33];
     EnterCriticalSection(&guard);
-    if (last_exchange && GetTickCount64() - last_exchange < CONSENT_TTL && random_hex(next, 16)) {
-        paused = FALSE;
-        engaged = FALSE;
-        session_state = "unknown";
-        queued = FALSE;
-        clear_card_locked();
-        StringCchCopyA(boot, ARRAYSIZE(boot), next);
-        ++revision;
-    }
+    BOOL resume = paused && !arm_until;
+    revoke_locked();
+    launch_pending = resume;
     LeaveCriticalSection(&guard);
-    jarvis_native_sample(0);
+    if (resume) jarvis_native_sample(0);
+    else if (card_window) DestroyWindow(card_window);
 }
 
 void jarvis_native_open(HWND window)
 {
-    (void)ShellExecuteW(window, L"open", CONSOLE, NULL, NULL, SW_SHOWNORMAL);
+    char token[33], digest[65];
+    WCHAR message[160];
+    if (!enabled) return;
+    jarvis_native_sample(0);
+    EnterCriticalSection(&guard);
+    BOOL ok = unlocked && last_exchange && GetTickCount64() - last_exchange < CONSENT_TTL &&
+        random_hex(token, 16) && mac(NULL, token, digest);
+    if (ok) {
+        memcpy(pair_id, digest, 32);
+        pair_id[32] = 0;
+        pair_until = GetTickCount64() + 60000ULL;
+    }
+    LeaveCriticalSection(&guard);
+    if (ok) {
+        StringCchPrintfW(message, ARRAYSIZE(message), L"Enter this code in the private console within 60 seconds:\n%hs", token);
+        (void)ShellExecuteW(window, L"open", CONSOLE, NULL, NULL, SW_SHOWNORMAL);
+        MessageBoxW(window, message, L"Pair Jarvis console", MB_OK);
+        SecureZeroMemory(message, sizeof(message));
+    } else MessageBoxW(window, L"Private session unavailable.", L"Jarvis", MB_OK);
+    SecureZeroMemory(token, sizeof(token));
+    SecureZeroMemory(digest, sizeof(digest));
 }
 
 static BOOL card_fresh_locked(void)
@@ -607,7 +560,7 @@ void jarvis_native_status(WCHAR *out, size_t cap)
 {
     if (!enabled || !cap) return;
     EnterCriticalSection(&guard);
-    const WCHAR *state = paused ? L"Paused" : !card_fresh_locked() ? L"Waiting" :
+    const WCHAR *state = arm_until ? L"Arming" : paused ? L"Paused" : !card_fresh_locked() ? L"Waiting" :
         !strcmp(review_card.state, "pending") ? L"Review pending" :
         !strcmp(review_card.state, "ready") && strcmp(dismissed_revision, review_card.revision) ? L"Review ready" : L"Recording";
     if (!paused && last_card_at && !strcmp(review_card.state, "paused")) state = L"Host paused";
@@ -749,19 +702,9 @@ BOOL jarvis_native_dialog_message(MSG *message)
     return card_window && IsDialogMessageW(card_window, message);
 }
 
-BOOL jarvis_native_take_reminder(void)
-{
-    if (!enabled) return FALSE;
-    EnterCriticalSection(&guard);
-    BOOL result = queued && !paused;
-    queued = FALSE;
-    LeaveCriticalSection(&guard);
-    return result;
-}
-
 static int exchange(void)
 {
-    char request[FRAME], response[FRAME];
+    char request[FRAME + 1], response[FRAME];
     DWORD n = 0, total = 0, written = 0;
     HANDLE in = GetStdHandle(STD_INPUT_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE);
     do {
@@ -1052,9 +995,44 @@ static int work_read(const WCHAR *root, const WCHAR *relative, BOOL project)
     return ok ? 0 : 1;
 }
 
+/* The selector is a digest, never a caller-supplied path. Keep the file open
+   without write/delete sharing through validation and bounded read. */
+static int read_settings(const WCHAR *dir, const WCHAR *digest)
+{
+    WCHAR root[MAX_PATH], path[MAX_PATH], checked[MAX_PATH], folder[MAX_PATH];
+    if (wcslen(digest) != 64 || wcsspn(digest, L"0123456789abcdef") != 64 ||
+        !ordinary_path(dir, TRUE, root) || !private_acl(root) ||
+        FAILED(StringCchPrintfW(path, MAX_PATH, L"%s\\settings", root)) ||
+        !ordinary_path(path, TRUE, folder) || !private_acl(folder) ||
+        FAILED(StringCchPrintfW(path, MAX_PATH, L"%s\\%s.json", folder, digest)) ||
+        !ordinary_path(path, FALSE, checked)) return 1;
+    HANDLE file = CreateFileW(checked, GENERIC_READ | READ_CONTROL, FILE_SHARE_READ,
+        NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE) return 1;
+    BY_HANDLE_FILE_INFORMATION info, after;
+    WCHAR final_path[MAX_PATH + 4];
+    DWORD length = GetFinalPathNameByHandleW(file, final_path, ARRAYSIZE(final_path), FILE_NAME_NORMALIZED);
+    DWORD read = 0, written = 0;
+    BOOL ok = length > 4 && length < ARRAYSIZE(final_path) && !_wcsicmp(final_path + 4, checked) &&
+        GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info) &&
+        !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+        info.nNumberOfLinks == 1 && !info.nFileSizeHigh && info.nFileSizeLow && info.nFileSizeLow <= 65536 &&
+        private_acl(checked);
+    char *data = ok ? malloc(info.nFileSizeLow) : NULL;
+    ok = data && ReadFile(file, data, info.nFileSizeLow, &read, NULL) && read == info.nFileSizeLow &&
+        GetFileInformationByHandle(file, &after) && after.nFileSizeLow == read && !after.nFileSizeHigh &&
+        !CompareFileTime(&info.ftLastWriteTime, &after.ftLastWriteTime) && after.nNumberOfLinks == 1;
+    CloseHandle(file);
+    if (ok) ok = WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), data, read, &written, NULL) && written == read;
+    if (data) SecureZeroMemory(data, info.nFileSizeLow);
+    free(data);
+    return ok ? 0 : 1;
+}
+
 int jarvis_native_helper(int argc, WCHAR **argv)
 {
     WCHAR checked[MAX_PATH];
+    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-settings-read")) return read_settings(argv[2], argv[3]);
     if (argc == 2 && !wcscmp(argv[1], L"--jarvis-exchange")) return exchange();
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-profile-check")) return ok_result(profile_check(argv[2]));
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-checkout")) return ok_result(checkout(argv[2], checked));

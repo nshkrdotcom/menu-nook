@@ -69,10 +69,16 @@ $env:NOOK_EXAMPLE_PORT = "$port"
 $env:NOOK_EXAMPLE_TOKEN = $token
 Write-Host 'In Nook, select Refresh integrations once IEx starts.'
 Write-Host 'At the IEx prompt: NookDesktop.snapshot()'
-Push-Location (Join-Path $root 'examples\desktop')
+$savedTarget = $env:MIX_TARGET
+$env:MIX_TARGET = 'host'
+$desktop = & (Join-Path $root 'scripts\stage-desktop.ps1')
+Push-Location $desktop
 try {
+    & mix deps.get --check-locked
+    if ($LASTEXITCODE) { throw 'Staged dependency resolution failed.' }
     & $iex -S mix
     if ($LASTEXITCODE) { throw "IEx exited with code $LASTEXITCODE." }
 } finally {
     Pop-Location
+    $env:MIX_TARGET = $savedTarget
 }

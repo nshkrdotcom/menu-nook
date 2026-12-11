@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $names = @('esc-qwen3:14b-nothink', 'qwen3:14b', 'qwen3:8b', 'qwen3-vl:8b-instruct')
-$environmentNames = @('Path','MIX_HOME','MIX_ENV','NOOK_JARVIS_APP_PATH','NOOK_JARVIS_GIT_REF',
+$environmentNames = @('Path','MIX_HOME','MIX_ENV','MIX_TARGET',
     'NOOK_JARVIS_DB','NOOK_JARVIS_NATIVE','NOOK_JARVIS_GIT','NOOK_JARVIS_PROJECT',
     'NOOK_JARVIS_OLLAMA_MODEL','NOOK_JARVIS_OLLAMA_MODELS','NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED',
     'NOOK_JARVIS_AUTO_BRIEF','NOOK_JARVIS_SMOKE_CHECKOUT')
@@ -47,8 +47,8 @@ try {
         $env:Path = "$runtime\otp\bin;$runtime\elixir\bin;$env:Path"
         $env:MIX_HOME = "$runtime\mix"
     } else { $mix = (Get-Command mix.bat -CommandType Application).Source }
-    $env:NOOK_JARVIS_APP_PATH = Join-Path $jarvis 'apps\jarvis'
-    Remove-Item Env:NOOK_JARVIS_GIT_REF -ErrorAction SilentlyContinue
+    $env:MIX_TARGET = 'host'
+    $desktop = & (Join-Path $root 'scripts\stage-desktop.ps1') -JarvisRoot $jarvis
     foreach ($name in @('NOOK_JARVIS_DB','NOOK_JARVIS_NATIVE','NOOK_JARVIS_GIT','NOOK_JARVIS_PROJECT','NOOK_JARVIS_OLLAMA_MODEL','NOOK_JARVIS_OLLAMA_MODELS','NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED','NOOK_JARVIS_AUTO_BRIEF','NOOK_JARVIS_SMOKE_CHECKOUT')) {
         Remove-Item "Env:$name" -ErrorAction SilentlyContinue
     }
@@ -66,7 +66,7 @@ try {
     $Model | Set-Content -LiteralPath (Join-Path $run 'model.txt') -Encoding ASCII
     $signConfig = Join-Path $HOME '.config\menu-nook\development-signing.json'
     if (!$env:MENU_NOOK_SIGN_THUMBPRINT -and !(Test-Path -LiteralPath $signConfig)) { throw 'Existing development signing configuration is required.' }
-    $locks = @((Join-Path $root 'examples\desktop\mix.lock'), (Join-Path $jarvis 'apps\jarvis\mix.lock'))
+    $locks = @((Join-Path $desktop 'mix.lock'),(Join-Path $root 'examples\desktop\mix.lock'), (Join-Path $jarvis 'apps\jarvis\mix.lock'))
     $hashes = @{}
     foreach ($lock in $locks) { $hashes[$lock] = (Get-FileHash -LiteralPath $lock).Hash }
     Gate 'preflight'
@@ -78,12 +78,12 @@ try {
     Gate 'native-build'
 
     $stage = 'desktop-tests'
-    Push-Location (Join-Path $root 'examples\desktop')
+    Push-Location $desktop
     try {
         $env:MIX_ENV = 'test'
         & $mix deps.get --check-locked
         Check-Native 'Locked desktop dependencies'
-        & $mix test test/jarvis_stream_test.exs test/jarvis_host_boundary_test.exs test/jarvis_host_integration_test.exs test/jarvis_world_activity_test.exs
+        & $mix test test/jarvis_control_test.exs test/jarvis_settings_snapshot_test.exs test/jarvis_editor_evidence_test.exs test/jarvis_stream_test.exs test/jarvis_host_boundary_test.exs test/jarvis_host_integration_test.exs test/jarvis_world_activity_test.exs
         Check-Native 'Focused Jarvis host tests'
         Gate 'desktop-tests'
 
@@ -145,7 +145,9 @@ try {
         & (Join-Path $root 'scripts\enable-jarvis.ps1') -Git $git -Model $Model -AutoReview -StructuredReviewQualified
         & (Join-Path $root 'scripts\nook-control.ps1') -Action StartBoth
         $response = Invoke-WebRequest -Uri 'http://127.0.0.1:47291/jarvis' -UseBasicParsing -TimeoutSec 5 -MaximumRedirection 0
-        if ($response.StatusCode -ne 200 -or !$response.Content.Contains('Private profile')) { throw 'Installed private console unavailable.' }
+        if ($response.StatusCode -ne 200 -or !$response.Content.Contains('Pair Jarvis console') -or $response.Content.Contains('Private profile')) { throw 'Installed private console unavailable.' }
+        $health = Invoke-WebRequest -Uri 'http://127.0.0.1:47291/jarvis?report=1' -UseBasicParsing -TimeoutSec 10 -MaximumRedirection 0
+        if ($health.StatusCode -ne 200 -or !$health.Content.Contains('Private profile')) { throw 'Installed projection unavailable.' }
         Gate 'install'
     }
     Write-Host 'Build and isolated local loop qualified. Native live activity still needs explicit tray consent.'

@@ -8,45 +8,49 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
   defp frame(body), do: body <> " " <> Wire.mac(@key, body) <> "\n"
 
   test "wire authenticates direction, version, fresh challenge and exact fields" do
-    body = "J1 N #{@host} 1 #{@boot} 1 active 1 0 - 0 -"
-    assert {:ok, %{boot: @boot, state: :active, engaged: true, accepted: nil}} = Wire.response(@key, @host, 1, frame(body))
-    assert {:error, :invalid_frame} = Wire.response(@key, @host, 2, frame(body))
-    assert {:error, :invalid_frame} = Wire.response(String.duplicate("d", 64), @host, 1, frame(body))
-    for bad <- [String.replace(body, "J1 N", "J2 N"), String.replace(body, "J1 N", "J1 H"), body <> " raw-title", String.replace(body, "active 1", "locked 1"), String.replace(body, "active 1 0", "active 1 1")] do
-      assert {:error, :invalid_frame} = Wire.response(@key, @host, 1, frame(bad))
+    challenge = String.duplicate("e", 32)
+    body = "J4 N #{@host} 1 #{@boot} #{challenge} 7 arming -"
+    check = fn raw -> Wire.response(@key, @host, 1, @boot, challenge, raw) end
+    assert {:ok, %{state: :arming, epoch: 7}} = check.(frame(body))
+    for bad <- [String.replace(body, "J4 N", "J2 N"), String.replace(body, "J4 N", "J4 H"),
+                String.replace(body, " 7 ", " 07 "), String.replace(body, challenge, @boot),
+                body <> " alias", body <> " ", String.replace(body, "arming", "active")] do
+      assert {:error, :invalid_frame} = check.(frame(bad))
     end
-    assert {:error, :invalid_frame} = Wire.response(@key, @host, 1, String.duplicate("x", 513))
-    request = Wire.request(@key, @host, 1, @boot, "opaque-id")
-    assert String.starts_with?(request, "J1 H #{@host} 1 #{@boot} opaque-id ")
+    assert {:error, _} = check.(String.duplicate("x", 513))
+    assert {:error, _} = Wire.response(@key, @host, 2, @boot, challenge, frame(body))
+    assert {:error, _} = Wire.response(@host, @host, 1, @boot, challenge, frame(body))
+    assert Wire.request(@key, @host, 1, @boot, challenge, :confirm_arm, 7) ==
+      frame("J4 H #{@host} 1 #{@boot} #{challenge} confirm_arm 7")
   end
 
-  test "review frames authenticate scope and distinguish unchanged presentation" do
+  test "cards bind challenge and epoch and hide non-ready content" do
     alias NookDesktop.JarvisHost.Card
     card = Card.snapshot("work", "Work", %{"status" => "no_session"}, true)
-    raw = Wire.review_request(@key, @host, 3, @boot, card, nil)
-    assert String.starts_with?(raw, "J2 H #{@host} 3 #{@boot} recording #{card.revision} work - 576f726b ")
-    unchanged = Wire.review_request(@key, @host, 4, @boot, card, card.revision)
-    assert String.contains?(unchanged, " 576f726b = ")
-    response = frame("J2 N #{@host} 3 #{@boot} #{card.revision} accepted")
-    assert :ok = Wire.review_response(@key, @host, 3, @boot, card.revision, response)
-    assert {:error, :invalid_review_ack} = Wire.review_response(@key, @host, 4, @boot, card.revision, response)
-    assert {:error, :invalid_review_ack} = Wire.review_response(@key, @host, 3, @host, card.revision, response)
+    f = %{boot: @boot, epoch: 7}
+    raw = Wire.review_request(@key, @host, 3, f, @host, card)
+    assert raw == frame("J4 H #{@host} 3 #{@boot} #{@host} card 7 recording #{card.revision} - - - -")
+    ack = frame("J4 N #{@host} 3 #{@boot} #{@host} 7 card #{card.revision} accepted")
+    assert :ok = Wire.review_response(@key, @host, 3, f, @host, card.revision, ack)
+    assert {:error, _} = Wire.review_response(@key, @host, 4, f, @host, card.revision, ack)
+    assert {:error, _} = Wire.review_response(@key, @host, 3, %{f | epoch: 8}, @host, card.revision, ack)
     assert Card.snapshot("work", "Work", %{}, false).text == ""
   end
 
-  test "native revisions never go backward or change state at the same revision" do
-    old = %{boot: @boot, revision: 4, state: :active, engaged: true, paused: false}
-    refute Activity.fresh?(old, %{old | revision: 3})
-    refute Activity.fresh?(old, %{old | state: :locked, engaged: false})
-    assert Activity.fresh?(old, %{old | revision: 5, state: :locked, engaged: false})
-    assert Activity.fresh?(old, %{old | boot: @host, revision: 1})
+  test "only confirmation advances arming to armed at a fixed epoch" do
+    old = %{boot: @boot, epoch: 4, state: :arming}
+    refute Activity.fresh?(old, %{old | epoch: 3})
+    refute Activity.fresh?(old, %{old | state: :disarmed})
+    assert Activity.fresh?(old, %{old | state: :armed})
+    refute Activity.fresh?(old, %{old | boot: @host, epoch: 5})
   end
 
   test "local browser sessions rotate and can be revoked" do
     start_supervised!(Session)
-    assert {:ok, session} = Session.open()
+    Process.register(self(), Activity)
+    assert {:ok, session} = NookDesktop.ControlFixture.pair()
     assert {:ok, ^session, %{}} = Session.get(session.token)
-    assert {:ok, rotated} = Session.open()
+    assert {:ok, rotated} = NookDesktop.ControlFixture.pair()
     refute rotated.token == session.token
     assert {:error, :unauthenticated} = Session.get(session.token)
     assert :ok = Session.revoke(rotated.token)

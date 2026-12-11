@@ -3,6 +3,27 @@ defmodule NookDesktop.JarvisSettingsSnapshotTest do
   alias NookDesktop.JarvisHost.SettingsSnapshot
 
   @tag :tmp_dir
+  test "protected local reader rejects loose permissions and symlinks", %{tmp_dir: root} do
+    unless match?({:win32, _}, :os.type()) do
+      dir = Path.join(root, "settings")
+      File.mkdir!(dir)
+      for path <- [root, dir], do: File.chmod!(path, 0o700)
+      digest = store(dir, ~s({"schema_version":1,"profile_id":"p"}))
+      name = Base.encode16(digest, case: :lower) <> ".json"
+      path = Path.join(dir, name)
+      read = SettingsSnapshot.reader(%{dir: root})
+      File.chmod!(path, 0o600)
+      assert {:ok, _} = SettingsSnapshot.load("p", 1, digest, read, fn _ -> :ok end)
+      File.chmod!(path, 0o644)
+      assert {:error, :unsafe_file} = read.(name, 65_536)
+      File.chmod!(path, 0o600)
+      File.rename!(path, path <> ".real")
+      File.ln_s!(path <> ".real", path)
+      assert {:error, :unsafe_file} = read.(name, 65_536)
+    end
+  end
+
+  @tag :tmp_dir
   test "staged, selected, lost reply and missing-selected states read only the journal selection",
        %{tmp_dir: folder} do
     old = store(folder, ~s({"schema_version":1,"profile_id":"p","route":"a"}))

@@ -2,15 +2,37 @@ defmodule NookDesktop.JarvisHost.EditorEvidence do
   @moduledoc """
   Prepare one already-authorized editor change for the fresh journal.
   The host owns the stable buffer, revision, source position and locator ref.
-  This function performs no editor I/O and issues no lease or receipt.
+  read/6 opens the source only under a current ticket. prepare/4 is pure.
   """
   alias Jarvis.Contracts.EvidenceIdentity
-  @compile {:no_warn_undefined, EvidenceIdentity}
+  @compile {:no_warn_undefined, [Jarvis, EvidenceIdentity]}
 
-  def prepare(
-        secret,
-        scope,
-        source,
+  def read(%{gate: gate, lease: lease}, spec, seq, previous, following, fetch)
+      when is_function(fetch, 0) do
+    with {:ok, ticket} <- Jarvis.reserve_page(gate, lease, spec) do
+      try do
+        with :ok <- Jarvis.begin_read(gate, ticket),
+             {:ok, change} <- fetch.(),
+             true <- :erlang.external_size(change) <= spec.wire,
+             {:ok, item} <- build(change) do
+          Jarvis.retain_editor(gate, ticket, seq, previous, following, item)
+        else
+          _ -> {:error, :invalid_change}
+        end
+      after
+        Jarvis.release_page(gate, ticket)
+      end
+    end
+  end
+
+  def prepare(secret, scope, source, change) do
+    with {:ok, item} <- build(change),
+         {:ok, identity} <- EvidenceIdentity.item(secret, scope, source, item) do
+      {:ok, %{item: item, identity: identity}}
+    end
+  end
+
+  defp build(
         %{
           buffer: buffer,
           revision: rev,
@@ -55,11 +77,9 @@ defmodule NookDesktop.JarvisHost.EditorEvidence do
             ]
           )
 
-        with {:ok, identity} <- EvidenceIdentity.item(secret, scope, source, item) do
-          {:ok, %{item: item, identity: identity}}
-        end
+        {:ok, item}
     end
   end
 
-  def prepare(_, _, _, _), do: {:error, :invalid_change}
+  defp build(_), do: {:error, :invalid_change}
 end

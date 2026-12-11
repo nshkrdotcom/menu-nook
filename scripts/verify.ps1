@@ -18,12 +18,8 @@ try {
     } else {
         $mix = 'mix'
     }
-    $env:MIX_ENV = 'test'
-    Push-Location examples/desktop
-    try {
-        & $mix test
-        if ($LASTEXITCODE) { throw 'Desktop Lab tests failed.' }
-    } finally { Pop-Location }
+    & ./scripts/build-desktop.ps1 -Test
+    & ./scripts/build-desktop.ps1 -Generic -Test
 
     $programFiles = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
     $vswhere = Join-Path $programFiles 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -49,6 +45,13 @@ try {
     if ($LASTEXITCODE) { throw 'Jarvis review wire fixture did not compile.' }
     & ./out/jarvis-review-wire-check.exe
     if ($LASTEXITCODE) { throw 'Jarvis review wire fixture failed.' }
+
+
+    $deliveryCompile = 'cl /nologo /TC /std:c17 /W4 /WX /Foout\\ /Feout\jarvis-delivery-wire-check.exe tests\jarvis_delivery_check.c src\jarvis_delivery.c'
+    & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $deliveryCompile)
+    if ($LASTEXITCODE) { throw 'Jarvis delivery wire fixture did not compile.' }
+    & ./out/jarvis-delivery-wire-check.exe
+    if ($LASTEXITCODE) { throw 'Jarvis delivery wire fixture failed.' }
 
 
     . ./scripts/nook-lifecycle.ps1

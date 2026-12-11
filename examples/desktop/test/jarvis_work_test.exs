@@ -1,6 +1,6 @@
 defmodule NookDesktop.JarvisWorkTest do
   use ExUnit.Case, async: true
-  alias NookDesktop.JarvisHost.{Wire, Work, Scanner}
+  alias NookDesktop.JarvisHost.{Work, Scanner}
 
   @grant %{"project_id" => "work", "application" => "code", "resource" => "lib/work.ex",
     "retain" => true, "local_inference" => true}
@@ -62,23 +62,12 @@ defmodule NookDesktop.JarvisWorkTest do
     assert {:error, :resource_withheld} = Work.project_sample("work", "src/large.rs", "file_excerpt", "password = abc", @facts)
   end
 
-  test "J3 correlates alias, session and proof; legacy wire remains distinct" do
-    key = String.duplicate("c", 64)
-    session = String.duplicate("a", 32)
-    boot = String.duplicate("b", 32)
-    assert Wire.request(key, session, 7, boot, nil, "code") =~ "J3 H #{session} 7 #{boot} - code "
-    signed = fn body -> body <> " " <> Wire.mac(key, body) <> "\n" end
-    raw = signed.("J3 N #{session} 7 #{boot} 1 active 1 0 - 0 - code")
-    assert {:ok, %{application: "code", semantic: true}} = Wire.response(key, session, 7, raw, "code")
-    assert {:error, :invalid_frame} = Wire.response(key, session, 7, raw, "notepad")
-    assert {:error, :invalid_frame} = Wire.response(key, session, 8, raw, "code")
-    assert {:error, :invalid_frame} = Wire.response(key, session, 7, raw)
-    paused = signed.("J3 N #{session} 7 #{boot} 1 unknown 0 1 - 0 - code")
-    assert {:error, :invalid_frame} = Wire.response(key, session, 7, paused, "code")
-    hidden = signed.("J3 N #{session} 7 #{boot} 1 unknown 0 1 - 0 - -")
-    assert {:ok, %{application: nil, paused: true}} = Wire.response(key, session, 7, hidden, "code")
-    legacy = signed.("J1 N #{session} 7 #{boot} 1 active 1 0 - 0 -")
-    assert {:ok, %{application: nil, semantic: false}} = Wire.response(key, session, 7, legacy)
+  test "control replies never admit an application alias" do
+    alias NookDesktop.JarvisHost.Wire
+    host = String.duplicate("a", 32)
+    body = "J4 N #{host} 7 #{host} #{host} 1 armed - code"
+    raw = body <> " " <> Wire.mac(host, body) <> "\n"
+    assert {:error, :invalid_frame} = Wire.response(host, host, 7, host, host, raw)
   end
 end
 

@@ -14,5 +14,4 @@ void jarvis_native_status(WCHAR *out, size_t cap);
 void jarvis_native_refresh(void);
 void jarvis_native_card(HWND owner);
 BOOL jarvis_native_dialog_message(MSG *message);
-BOOL jarvis_native_take_reminder(void);
 int jarvis_native_helper(int argc, WCHAR **argv);

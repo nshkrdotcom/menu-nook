@@ -37,48 +37,84 @@ static bool decode_hex(const char *s, char *out, size_t cap, bool multiline)
     return true;
 }
 
-bool jarvis_review_decode(char *body, size_t length, JarvisReviewFrame *out)
+
+static bool number(const char *s, uint64_t *out)
 {
-    char *t[11];
-    if (!out) return false;
-    memset(out, 0, sizeof(*out));
-    if (!body || length == 0 || length >= JARVIS_REVIEW_FRAME || body[length] != 0 ||
-        memchr(body, 0, length) || body[0] == ' ' || body[length - 1] == ' ') return false;
+    if (!*s || *s == '0') return false;
+    uint64_t n = 0;
+    for (; *s; ++s) {
+        if (*s < '0' || *s > '9') return false;
+        unsigned d = (unsigned)(*s - '0');
+        if (n > ((uint64_t)INT64_MAX - d) / 10u) return false;
+        n = n * 10u + d;
+    }
+    *out = n;
+    return true;
+}
+
+static bool split(char *body, size_t length, char **t, size_t fields)
+{
+    if (!body || !length || body[length] || memchr(body, 0, length) ||
+        body[0] == ' ' || body[length - 1] == ' ') return false;
     size_t count = 1;
     t[0] = body;
     for (size_t i = 0; i < length; ++i) {
         if (body[i] == ' ') {
-            if (count >= 11 || body[i + 1] == ' ') return false;
+            if (count >= fields || body[i + 1] == ' ') return false;
             body[i] = 0;
             t[count++] = body + i + 1;
         }
     }
-    if (count != 11 || strcmp(t[0], "J2") || strcmp(t[1], "H") ||
-        !hex_id(t[2], 32) || !hex_id(t[4], 32) || !hex_id(t[6], 64) ||
-        (strcmp(t[7], "-") && !id(t[7])) || (strcmp(t[8], "-") && !hex_id(t[8], 64))) return false;
-    if (strcmp(t[5], "recording") && strcmp(t[5], "pending") && strcmp(t[5], "ready") &&
-        strcmp(t[5], "paused") && strcmp(t[5], "rearm")) return false;
-    size_t digits = strlen(t[3]);
-    if (!digits || digits > 18 || t[3][0] == '0' || strspn(t[3], "0123456789") != digits) return false;
-    uint64_t seq = 0;
-    for (size_t i = 0; i < digits; ++i) seq = seq * 10u + (unsigned)(t[3][i] - '0');
-    bool unchanged = !strcmp(t[10], "=");
-    bool clear = !strcmp(t[5], "paused") || !strcmp(t[5], "rearm");
-    if ((clear && (strcmp(t[8], "-") || (!unchanged && strcmp(t[10], "-")))) ||
-        (!strcmp(t[5], "rearm") && (strcmp(t[7], "-") || strcmp(t[9], "-") || unchanged)) ||
-        (!strcmp(t[7], "-") && strcmp(t[8], "-"))) return false;
-    if (!decode_hex(t[9], out->label, sizeof(out->label), false) ||
-        (!unchanged && !decode_hex(t[10], out->text, sizeof(out->text), true))) {
-        memset(out, 0, sizeof(*out));
-        return false;
+    return count == fields && !strcmp(t[0], "J4") && !strcmp(t[1], "H") &&
+        hex_id(t[2], 32) && hex_id(t[4], 32) && hex_id(t[5], 32);
+}
+
+#define ZERO_BOOT "00000000000000000000000000000000"
+bool jarvis_control_decode(char *body, size_t length, JarvisControl *out)
+{
+    char *t[8];
+    JarvisControl f = {0};
+    if (!out || length > 512u - 66u || !split(body, length, t, 8) ||
+        !number(t[3], &f.sequence)) return false;
+    if (!strcmp(t[6], "hello")) f.verb = J4_HELLO;
+    else if (!strcmp(t[6], "poll")) f.verb = J4_POLL;
+    else if (!strcmp(t[6], "confirm_arm")) f.verb = J4_CONFIRM;
+    else if (!strcmp(t[6], "disarm")) f.verb = J4_DISARM;
+    else return false;
+    if ((f.verb == J4_HELLO) != (!strcmp(t[4], ZERO_BOOT))) return false;
+    if (f.verb == J4_CONFIRM || f.verb == J4_DISARM) {
+        if (!number(t[7], &f.epoch)) return false;
+    } else if (strcmp(t[7], "0")) return false;
+    memcpy(f.session, t[2], 33);
+    memcpy(f.boot, t[4], 33);
+    memcpy(f.challenge, t[5], 33);
+    *out = f;
+    return true;
+}
+
+bool jarvis_review_decode(char *body, size_t length, JarvisReviewFrame *out)
+{
+    char *t[14];
+    JarvisReviewFrame f = {0};
+    if (!out || length > JARVIS_REVIEW_FRAME - 66u || !split(body, length, t, 14) ||
+        !number(t[3], &f.sequence) || !strcmp(t[4], ZERO_BOOT) ||
+        strcmp(t[6], "card") || !number(t[7], &f.epoch) || !hex_id(t[9], 64) ||
+        (strcmp(t[10], "-") && !id(t[10])) ||
+        (strcmp(t[11], "-") && (!hex_id(t[11], 64) || !strcmp(t[10], "-")))) return false;
+    if (strcmp(t[8], "ready")) {
+        if (strcmp(t[8], "recording") && strcmp(t[8], "pending") &&
+            strcmp(t[8], "paused") && strcmp(t[8], "rearm")) return false;
+        for (int i = 10; i < 14; ++i) if (strcmp(t[i], "-")) return false;
     }
-    memcpy(out->session, t[2], 33);
-    memcpy(out->boot, t[4], 33);
-    memcpy(out->revision, t[6], 65);
-    memcpy(out->state, t[5], strlen(t[5]) + 1);
-    if (strcmp(t[7], "-")) memcpy(out->project, t[7], strlen(t[7]) + 1);
-    if (strcmp(t[8], "-")) memcpy(out->review_revision, t[8], 65);
-    out->sequence = seq;
-    out->unchanged = unchanged;
+    if (!decode_hex(t[12], f.label, sizeof(f.label), false) ||
+        !decode_hex(t[13], f.text, sizeof(f.text), true)) return false;
+    memcpy(f.session, t[2], 33);
+    memcpy(f.boot, t[4], 33);
+    memcpy(f.challenge, t[5], 33);
+    memcpy(f.revision, t[9], 65);
+    memcpy(f.state, t[8], strlen(t[8]) + 1);
+    if (strcmp(t[10], "-")) memcpy(f.project, t[10], strlen(t[10]) + 1);
+    if (strcmp(t[11], "-")) memcpy(f.review_revision, t[11], 65);
+    *out = f;
     return true;
 }
