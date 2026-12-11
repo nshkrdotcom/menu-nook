@@ -52,7 +52,9 @@ defmodule NookDesktop.JarvisSettingsSnapshotTest do
 
   defp store(folder, bytes) do
     digest = :crypto.hash(:sha256, bytes)
-    File.write!(Path.join(folder, Base.encode16(digest, case: :lower) <> ".json"), bytes)
+    file = Path.join(folder, Base.encode16(digest, case: :lower) <> ".json")
+    File.write!(file, bytes)
+    on_exit(fn -> File.rm(file) end)
     digest
   end
 end
