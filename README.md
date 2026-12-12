@@ -227,6 +227,22 @@ These samples carry no title, typed text or image and stay out of the journal.
 Sampling can miss short transitions. Only controls that raise an invocation\nevent provide this evidence. The reader reports a gap if its bounded queue\noverflows. Repeated invocations alone do not establish a retry. A gap means the foreground could not
 be verified. A window change gives no evidence of intent or completion.
 
+To allow automatic local interpretation on a fresh profile, pass
+`-SourcePurposes` to `scripts/enable-jarvis.ps1` with a UTF-8 JSON file.
+The following selection permits the live activity stream only.
+
+```json
+[{"stream":["desktop","native","live"],"purposes":["interpret"]}]
+```
+
+Use the tested local `-Model`, `-StructuredReviewQualified` and its
+`-ContextModelDigest` together. A configured model alone grants no access.
+Live events cannot request `project` or `saved_read`. Retained streams need
+their own purpose selections. The profile encoder runs before provisioning.
+Test serialization without touching the installation from the repository root
+with `./scripts/build-desktop.ps1 -Test`. The Windows settings case invokes
+the encoder and checks the resulting grants through the paired host.
+
 For a paired release, check out the exact sibling Jarvis revision specified
 in `jarvis-pair.json`. Both trees must have committed tracked changes.
 Run `./scripts/build-desktop.ps1` with the configured development signer,

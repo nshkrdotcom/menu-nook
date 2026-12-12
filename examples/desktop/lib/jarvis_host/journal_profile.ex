@@ -46,23 +46,23 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
     grants =
       Map.put(grants, key, %{capture: spec, retain: true, owner_display: true, extract: true})
 
-    {descriptors, grants} =
-      source_purposes(
-        [descriptor | descriptors],
-        grants,
-        Map.get(settings, "source_purposes", [])
-      )
-
-    {grants, route} = context_route(config, grants, settings["context_model_digest"])
-    memory = memory_route(config, settings["hindsight"])
     live = {"desktop", "native", "live"}
-    focus = %{
+    activity = %{
       capture: %{scope: "desktop", locator: :foreground, representation: "activity.events",
                  wire: 1024, decoded: 4096, items: 1},
       live_apply: true,
       owner_display: true
     }
 
+    {descriptors, grants} =
+      source_purposes(
+        [descriptor | descriptors],
+        Map.put(grants, live, activity),
+        Map.get(settings, "source_purposes", [])
+      )
+
+    {grants, route} = context_route(config, grants, settings["context_model_digest"])
+    memory = memory_route(config, settings["hindsight"])
     sources = sources |> Map.put(key, %{adapter: H.NativeSource})
                       |> Map.put(live, %{adapter: H.NativeSource})
 
@@ -72,7 +72,7 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
       journal_format: @format,
       guard_dir: config.dir <> ".guard",
       descriptors: descriptors,
-      live_grants: Map.put(grants, live, focus),
+      live_grants: grants,
       sources: sources
     })
   end
@@ -80,16 +80,18 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
   # The protected settings select purpose grants independently of service routes.
   # An enrolled service never adds permission to any source descriptor.
   def source_purposes(descriptors, grants, selections)
-      when is_list(selections) and length(selections) <= 21 do
+      when is_list(selections) and length(selections) <= 22 do
     selected =
       Enum.reduce(selections, %{}, fn
         %{"stream" => [scope, source, stream], "purposes" => purposes} = entry, acc ->
           key = {scope, source, stream}
           true = map_size(entry) == 2 and Map.has_key?(grants, key) and not Map.has_key?(acc, key)
 
+          allowed = if grants[key][:live_apply], do: ["interpret"], else: ~w(interpret project saved_read)
+
           true =
             is_list(purposes) and Enum.uniq(purposes) == purposes and
-              Enum.all?(purposes, &(&1 in ~w(interpret project saved_read)))
+              Enum.all?(purposes, &(&1 in allowed))
 
           Map.put(acc, key, purposes)
       end)
@@ -561,6 +563,7 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
             Map.take(c.memory, [:image, :openapi, :fingerprint])
             |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
         ),
+      "live_interpret" => c.live_grants[{"desktop", "native", "live"}].interpret_granted,
       "context_route" => if(c.context_route, do: Jarvis.Cognition.Route.public(c.context_route)),
       "streams" =>
         Enum.map(c.descriptors, fn d ->

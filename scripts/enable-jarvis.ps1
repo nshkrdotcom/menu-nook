@@ -38,6 +38,18 @@ if ($HindsightImageDigest -or $HindsightOpenApiDigest -or $HindsightKeyFile) {
     if ($HindsightImageDigest -cnotmatch '^[0-9a-f]{64}$' -or $HindsightOpenApiDigest -cnotmatch '^[0-9a-f]{64}$' -or !$HindsightKeyFile) { throw 'Select the qualified Hindsight image, OpenAPI digest and key file together.' }
     $memory = @{ image = $HindsightImageDigest; openapi = $HindsightOpenApiDigest }
 }
+$options = @{
+    Git = $gitExe
+    Model = $Model
+    Editors = $Editors
+    Exports = $Exports
+    SourcePurposes = $SourcePurposes
+    ContextModelDigest = $ContextModelDigest
+    Hindsight = $memory
+    AutoReview = [bool]$AutoReview
+    StructuredReview = [bool]$StructuredReviewQualified
+}
+$config = & (Join-Path $PSScriptRoot '..\examples\desktop\scripts\jarvis-profile.ps1') @options
 $dir = Join-Path $env:LOCALAPPDATA 'Menu Nook\Jarvis'
 # Refuse reparse points on every existing ancestor before writing.
 for ($cursor = $dir; $cursor; $cursor = Split-Path $cursor -Parent) {
@@ -85,26 +97,13 @@ foreach ($name in @('settings','delivery','imports','jobs','backups')) {
     if (Test-Path -LiteralPath $child) { throw 'Unexpected existing private directory.' }
     [void][IO.Directory]::CreateDirectory($child)
 }
-$exportSelections = @()
-if ($Exports) {
-    $exportSelections = @(Get-Content -LiteralPath $Exports -Raw | ConvertFrom-Json)
-}
 $configPath = Join-Path $dir 'profile.json'
-if (Test-Path -LiteralPath $configPath) {
-    $old = Get-Item -LiteralPath $configPath -Force
-    if ($old.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Refusing a reparse-point configuration.' }
-}
-$editorSelections = @()
-if ($Editors) { $editorSelections = @(Get-Content -LiteralPath $Editors -Raw | ConvertFrom-Json) }
 if ($memory) {
     $key = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $HindsightKeyFile).Path)
     if ($key -cnotmatch '^[A-Za-z0-9_.-]{32,256}$') { throw 'Invalid dedicated Hindsight credential.' }
     [IO.File]::WriteAllText((Join-Path $dir 'hindsight.key'), $key, [Text.UTF8Encoding]::new($false))
     $key = $null
 }
-$sourcePurposes = @()
-if ($SourcePurposes) { $sourcePurposes = @(Get-Content -LiteralPath $SourcePurposes -Raw | ConvertFrom-Json) }
-$config = @{ source_purposes = $sourcePurposes; hindsight = $memory; journal_format = 1; context_model_digest = $(if ($ContextModelDigest) { $ContextModelDigest } else { $null }); editors = $editorSelections; exports = $exportSelections; git = $gitExe; model = $(if ($Model) { $Model } else { $null }); auto_review = [bool]$AutoReview; structured_review = [bool]$StructuredReviewQualified } | ConvertTo-Json -Compress
 [IO.File]::WriteAllText($configPath, $config, [Text.UTF8Encoding]::new($false))
 $check = Start-Process -FilePath $nook.Tray -ArgumentList @('--jarvis-profile-check', ('"{0}"' -f $dir)) -Wait -PassThru -WindowStyle Hidden
 if ($check.ExitCode -ne 0) { throw 'Configuration created but native validation failed. Keep the profile stopped.' }

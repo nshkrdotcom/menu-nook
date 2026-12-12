@@ -39,6 +39,57 @@ defmodule NookDesktop.JarvisProfileSettingsTest do
     assert {:error, :clock_uncertain} = ExpiryClock.effective(anchor, 10, 1_000_102, 1_000_104, 8)
   end
 
+  if match?({:win32, _}, :os.type()) do
+    @tag :tmp_dir
+    test "provisioned purpose arrays survive PowerShell and select only the granted live route",
+         %{tmp_dir: dir} do
+      path = Path.join(dir, "purposes.json")
+      stream = {"desktop", "native", "live"}
+      grants = [%{"stream" => Tuple.to_list(stream), "purposes" => ["interpret"]}]
+      File.write!(path, JSON.encode!(grants))
+      digest = String.duplicate("a", 64)
+      shell = System.find_executable("pwsh") || System.find_executable("powershell")
+
+      {raw, 0} =
+        System.cmd(shell, [
+          "-NoProfile",
+          "-NonInteractive",
+          "-File",
+          Path.expand("../scripts/jarvis-profile.ps1", __DIR__),
+          "-Git",
+          "git.exe",
+          "-SourcePurposes",
+          path,
+          "-Model",
+          "qwen3:14b",
+          "-StructuredReview",
+          "-ContextModelDigest",
+          digest
+        ])
+
+      settings = JSON.decode!(raw)
+      assert settings["structured_review"]
+      assert settings["source_purposes"] == grants
+      assert settings["editors"] == [] and settings["exports"] == []
+      config = %{dir: dir, helper: nil, models: ["qwen3:14b"], qualified_models: ["qwen3:14b"]}
+      profile = JournalProfile.configured(config, settings)
+      assert %{interpret: %{route: %{model_digest: ^digest}}} = profile.live_grants[stream]
+      refute profile.live_grants[{"desktop", "native", "measured"}][:interpret]
+      refute profile.live_grants[stream].project
+      refute profile.live_grants[stream].saved_read
+
+      for purpose <- ["project", "saved_read"] do
+        assert_raise MatchError, fn ->
+          JournalProfile.configured(config, %{
+            "source_purposes" => [
+              %{"stream" => Tuple.to_list(stream), "purposes" => [purpose]}
+            ]
+          })
+        end
+      end
+    end
+  end
+
   test "service selection and purpose enrollment are independent" do
     stream = {"desktop", "native", "measured"}
 
