@@ -210,7 +210,7 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
       measured_through: 5,
       interpreted_through: 3,
       interpreted: %{"changes" => [%{"value" => "superseded"}]},
-      units: [["pending", 1, 2], ["accepted", 1, 3]],
+      units: [["pending", 1, 2], ["processed", 1, 3], ["unavailable", 1, 4]],
       collecting: 1
     }
 
@@ -224,6 +224,7 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     assert html =~ "Control reported queued"
     assert html =~ "1970-01-01T00:00:00.000123Z"
     assert html =~ "2 observations pending"
+    assert html =~ "4 observations unavailable"
     assert html =~ "&lt;corrected&gt;"
     refute html =~ "superseded"
     restricted = IO.iodata_to_binary(TaskReview.measurement(%{view | collecting: nil}))

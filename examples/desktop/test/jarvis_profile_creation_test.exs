@@ -451,20 +451,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     @tag :slow
     @tag timeout: 120_000
     test "local Qwen interprets the retained native episode without an owner request" do
-      {model, digest} = NookDesktop.ControlFixture.local_model()
-      base = %{fixture() | model: model, models: [model], qualified_models: [model]}
-
-      config =
-        JournalProfile.configured(base, %{
-          "context_model_digest" => digest,
-          "retain_desktop_activity" => true,
-          "source_purposes" => [
-            %{
-              "stream" => Tuple.to_list(@measured),
-              "purposes" => ["interpret", "answer", "saved_read"]
-            }
-          ]
-        })
+      config = retained_config()
 
       {_host, session} = start_paired_host(config)
       view = fn -> H.Session.working(session.token, "desktop") end
@@ -527,6 +514,65 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       withdraw_and_check(reopened, config, hd(queued).id, task, before.cut)
     end
 
+    defp retained_config do
+      {model, digest} = NookDesktop.ControlFixture.local_model()
+      base = %{fixture() | model: model, models: [model], qualified_models: [model]}
+
+      JournalProfile.configured(base, %{
+        "context_model_digest" => digest,
+        "retain_desktop_activity" => true,
+        "source_purposes" => [
+          %{
+            "stream" => Tuple.to_list(@measured),
+            "purposes" => ["interpret", "answer", "saved_read"]
+          }
+        ]
+      })
+    end
+
+    @tag :slow
+    @tag timeout: 120_000
+    test "a delayed queue acknowledgement continues the already interpreted retry" do
+      {host, session} = start_paired_host(retained_config(), :split)
+      view = fn -> H.Session.working(session.token, "desktop") end
+
+      await_host(
+        fn ->
+          match?(
+            {:ok, %{tasks: [%{claims: [%{field: "stage", value: %{"value" => "retry"}}]}]}},
+            view.()
+          )
+        end,
+        800
+      )
+
+      assert {:ok, %{tasks: [%{id: task, claims: [stage]}]}} = view.()
+      assert "+" = native_command(host, "acknowledge")
+
+      await_host(
+        fn ->
+          match?(
+            {:ok,
+             %{
+               measured: %{"fields" => %{"role" => "queue_ack"}},
+               measured_through: cut,
+               interpreted_through: cut
+             }},
+            view.()
+          )
+        end,
+        800
+      )
+
+      assert {:ok, %{tasks: [%{id: ^task, claims: [%{field: "activity"}, ^stage]}]}} = view.()
+
+      assert %{guidance: :check_queue, claims: [%{excerpts: queued}, %{excerpts: retry}]} =
+               resume_task(session, task)
+
+      assert List.last(retry).id == hd(queued).id
+      assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
+    end
+
     defp withdraw_and_check(session, config, original, task, cut) do
       assert {:ok, preview} = H.Session.forget_preview(session.token, original)
       assert :ok = H.Session.forget_confirm(session.token, preview.id)
@@ -587,9 +633,11 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       assert_receive {:pair_code, code}
       start_supervised!({H.Supervisor, config})
       await_host(fn -> match?(%{live: true, transport_paused: true}, H.Activity.status()) end)
-      assert "+" = native_command(host, if(mode == :armed, do: "resume", else: "pair"))
 
-      if mode == :armed,
+      assert "+" =
+               native_command(host, %{armed: "resume", disarmed: "pair", split: "split"}[mode])
+
+      if mode != :disarmed,
         do:
           await_host(fn ->
             match?(%{live: true, transport_paused: false}, H.Activity.status())

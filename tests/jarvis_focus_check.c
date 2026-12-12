@@ -2,13 +2,17 @@
 #include "../src/jarvis_native.c"
 
 BOOL fixture_attach(HWND window);
-void fixture_clicked(HWND window, BOOL retry);
+void fixture_invoke(HWND window);
+void fixture_status(HWND window, BOOL retry);
+static BOOL defer_queue;
 static volatile LONG received_count;
 
 static LRESULT CALLBACK fixture_proc(HWND window, UINT message, WPARAM w, LPARAM l)
 {
     if (message == WM_COMMAND && l && HIWORD(w) == BN_CLICKED) {
-        fixture_clicked((HWND)l, received_count >= 2);
+        BOOL retry = received_count >= 2;
+        fixture_invoke((HWND)l);
+        if (!retry || !defer_queue) fixture_status((HWND)l, retry);
         return 0;
     }
     return DefWindowProcW(window, message, w, l);
@@ -53,8 +57,9 @@ static BOOL reply(void)
     if (!length || length >= sizeof(request) || fread(request, 1, length, stdin) != length) return FALSE;
     request[length] = 0;
     if (host_mode) {
-        if (!strcmp(request, "resume") || !strcmp(request, "pair")) {
-            if (!strcmp(request, "resume")) jarvis_native_toggle_pause();
+        if (!strcmp(request, "resume") || !strcmp(request, "split") || !strcmp(request, "pair")) {
+            defer_queue = !strcmp(request, "split");
+            if (strcmp(request, "pair")) jarvis_native_toggle_pause();
             char digest[65];
             if (!mac(NULL, fixture.boot, digest)) return FALSE;
             EnterCriticalSection(&guard);
@@ -62,6 +67,8 @@ static BOOL reply(void)
             memcpy(pair_id, digest, 32);
             pair_until = GetTickCount64() + 60000;
             LeaveCriticalSection(&guard);
+        } else if (!strcmp(request, "acknowledge") && defer_queue && received_count == 3) {
+            defer_queue = FALSE;
         } else if (!strcmp(request, "switch")) {
             alternate = test_window();
             if (!alternate || GetActiveWindow() != alternate) return FALSE;
@@ -186,6 +193,12 @@ static int check_automation(HWND window)
         }
         ULONGLONG now = GetTickCount64();
         if (WaitForSingleObject(received, 0) == WAIT_OBJECT_0) SetEvent(input.stop);
+        if (defer_queue && received_count == 3) {
+            if (!reply() || defer_queue) ExitProcess(37);
+            fixture_status(button, TRUE);
+            now = GetTickCount64();
+            deadline = now + 8000;
+        }
         if (now >= deadline) {
             if (received_count != 4) result = 27;
             SetEvent(input.stop);

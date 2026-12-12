@@ -113,18 +113,20 @@ defmodule NookDesktop.JarvisHost.TaskReview do
   defp backlog(nil, _), do: "<p>Interpretation counts are restricted.</p>"
 
   defp backlog(collecting, units) do
-    pending = Enum.sum(for ["pending", _, count] <- units, do: count)
+    counts =
+      Map.new(units, fn [state, _, members] -> {state, members} end)
+      |> Map.put("collecting", collecting)
 
-    if collecting + pending > 0 do
-      [
-        "<p>Awaiting interpretation &middot; ",
-        Integer.to_string(collecting),
-        " groups collecting, ",
-        Integer.to_string(pending),
-        " observations pending.</p>"
-      ]
-    else
-      []
+    for {state, label} <- [
+          {"collecting", "observations collecting"},
+          {"pending", "observations pending interpretation"},
+          {"partial", "observations in partially interpreted groups"},
+          {"unavailable", "observations unavailable for interpretation"},
+          {"excluded", "observations excluded from interpretation"}
+        ],
+        count = Map.get(counts, state, 0),
+        count > 0 do
+      ["<p>", Integer.to_string(count), " ", label, ".</p>"]
     end
   end
 

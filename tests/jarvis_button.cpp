@@ -63,19 +63,26 @@ extern "C" BOOL fixture_attach(HWND window)
     return TRUE;
 }
 
-extern "C" void fixture_clicked(HWND window, BOOL retry)
+extern "C" void fixture_invoke(HWND window)
 {
     DWORD_PTR data = 0;
     if (!GetWindowSubclass(window, button_proc, 1, &data)) return;
     auto provider = reinterpret_cast<Button *>(data);
     HRESULT hr = UiaRaiseAutomationEvent(provider, UIA_Invoke_InvokedEventId);
     if (FAILED(hr)) puts("Fixture invocation failed");
+}
+
+extern "C" void fixture_status(HWND window, BOOL retry)
+{
+    DWORD_PTR data = 0;
+    if (!GetWindowSubclass(window, button_proc, 1, &data)) return;
+    auto provider = reinterpret_cast<Button *>(data);
     VARIANT before, after;
     VariantInit(&before);
     VariantInit(&after);
     after.vt = VT_BSTR;
     after.bstrVal = SysAllocString(retry ? L"Queued" : L"Blocked");
-    hr = UiaRaiseAutomationPropertyChangedEvent(provider, UIA_ItemStatusPropertyId, before, after);
+    HRESULT hr = UiaRaiseAutomationPropertyChangedEvent(provider, UIA_ItemStatusPropertyId, before, after);
     VariantClear(&after);
     if (FAILED(hr)) puts("Fixture status failed");
 }

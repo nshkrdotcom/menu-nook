@@ -274,7 +274,7 @@ Here `answer` enables local indexing and retrieval. `saved_read` permits
 review while disarmed. Neither permits model interpretation or memory
 publication. Search `invoke blocker queue` for the recorded event roles.
 A window has its own resource ID within each arm.
- The profile encoder runs before provisioning.
+The profile encoder runs before provisioning.
 Test serialization without touching the installation from the repository root
 with `./scripts/build-desktop.ps1 -Test`. The Windows settings case invokes
 the encoder and checks the resulting grants through the paired host.
@@ -300,7 +300,9 @@ handlers through the signed helper and named pipes scoped to the profile
 directory. A private window selector confines this test to synthetic windows.
 The test checks retry and queue citations through a paired session, corrects
 a claim, restarts disarmed, compares both revisions and withdraws the
-shared invocation. Interactive foreground selection and the installed tray
+shared invocation. A second case holds the UI Automation status until the
+first retry has been interpreted. It checks that the later acknowledgement
+updates that task and preserves the original retry claim. Interactive foreground selection and the installed tray
 still need a separate check. ExUnit removes the disposable profile.
 Ollama may keep the already installed model in memory until its normal idle
 timeout. The test leaves the installed profile and the interactive desktop untouched.
