@@ -309,6 +309,10 @@ defmodule NookDesktop.JarvisControlTest do
 
     assert {:ok, ticket} = Jarvis.reserve_page(gate, source.lease, spec)
     assert :ok = Jarvis.begin_read(gate, ticket)
+
+    assert H.Console.intake_summary(Jarvis.gate_health(gate)) ==
+             "Pages held 1 · Wire bytes 4096 · Decoded bytes 8192 · Waiting 0 · storage idle"
+
     improper = [%{context: {"personal", "window", nil}} | :invalid]
     assert {:error, :denied} = Jarvis.observe_live(gate, ticket, 1, %{events: improper})
     Jarvis.release_page(gate, ticket)

@@ -988,6 +988,14 @@ defmodule NookDesktop.JarvisHost.Console do
     end)
   end
 
+  def intake_summary(%{usage: nil}), do: "Intake unavailable"
+
+  def intake_summary(%{usage: usage, waiting: waiting, storage_busy: busy}) do
+    storage = if busy, do: "storage active", else: "storage idle"
+
+    "Pages held #{usage.pages} · Wire bytes #{usage.wire} · Decoded bytes #{usage.decoded} · Waiting #{waiting} · #{storage}"
+  end
+
   defp render_retained(conn, session, notice) do
     status = H.Activity.status()
 
@@ -999,6 +1007,8 @@ defmodule NookDesktop.JarvisHost.Console do
       e(status.phase),
       " · ",
       if(status.persistence_pending, do: "disarm persistence pending", else: "no pending disarm"),
+      "</p><p>",
+      e(intake_summary(status)),
       "</p>",
       if(status.phase == :armed,
         do: live_summary(session),

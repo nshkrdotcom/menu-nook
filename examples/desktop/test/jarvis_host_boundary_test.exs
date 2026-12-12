@@ -2,6 +2,56 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
   use ExUnit.Case, async: true
   alias NookDesktop.JarvisHost.{Activity, Console, Scanner, Session, Wire}
 
+  alias NookDesktop.JarvisHost.SourceWorker
+
+  def next(test, :cursor, :spec) do
+    send(test, :body_read)
+    :exhausted
+  end
+
+  defp start_read do
+    state = %{
+      gate: self(),
+      lease: :lease,
+      spec: :spec,
+      key: :stream,
+      manager: self(),
+      source: %{adapter: __MODULE__},
+      adapter_state: self(),
+      cursor: :cursor
+    }
+
+    reader = Task.async(fn -> SourceWorker.handle_info(:read, state) end)
+    pid = reader.pid
+    assert_receive {:source_status, ^pid, :stream, :waiting}, 1000
+    assert_receive {:"$gen_call", request, {:reserve, :lease, :spec}}, 1000
+    {reader, request}
+  end
+
+  test "a fenced credit wait never enters the adapter" do
+    {reader, request} = start_read()
+    GenServer.reply(request, {:error, :stale_epoch})
+    assert {:stop, :normal, _} = Task.await(reader)
+    refute_received :body_read
+    refute_received {:source_status, _, _, :reading}
+  end
+
+  test "a source reports reading only after it owns and redeems credit" do
+    {reader, request} = start_read()
+    GenServer.reply(request, {:ok, :ticket})
+    assert_receive {:"$gen_call", begin_read, {:begin_read, :ticket}}, 1000
+    refute_received {:source_status, _, _, :reading}
+    refute_received :body_read
+    GenServer.reply(begin_read, :ok)
+    assert_receive {:source_status, _, :stream, :reading}, 1000
+    assert_receive :body_read, 1000
+    assert_receive {:"$gen_call", release, {:release, :ticket}}, 1000
+    GenServer.reply(release, :ok)
+    assert {:noreply, _} = Task.await(reader)
+    assert_received {:source_status, _, :stream, :exhausted}
+    refute_received :body_read
+  end
+
   @key String.duplicate("a", 64)
   @host String.duplicate("b", 32)
   @boot String.duplicate("c", 32)

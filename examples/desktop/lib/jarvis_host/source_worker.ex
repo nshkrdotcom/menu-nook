@@ -8,6 +8,7 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
 
   @statuses [
     :opening,
+    :waiting,
     :reading,
     :idle,
     :busy,
@@ -48,7 +49,7 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
   end
 
   def handle_info(:read, s) do
-    status(s, :reading)
+    status(s, :waiting)
 
     case Jarvis.reserve_page(s.gate, s.lease, s.spec) do
       {:ok, ticket} ->
@@ -71,6 +72,8 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
   defp read(s, ticket) do
     case Jarvis.begin_read(s.gate, ticket) do
       :ok ->
+        status(s, :reading)
+
         case s.source.adapter.next(s.adapter_state, s.cursor, s.spec) do
           {:ok, bytes, next} -> admit_page(%{s | adapter_state: next}, ticket, bytes)
           {:idle, next} -> {:idle, %{s | adapter_state: next}}

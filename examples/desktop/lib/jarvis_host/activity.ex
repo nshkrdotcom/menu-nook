@@ -75,12 +75,24 @@ defmodule NookDesktop.JarvisHost.Activity do
 
   @impl true
   def handle_call(:status, _, %{config: %{journal_format: 1}} = s) do
-    health = if s.gate, do: Jarvis.gate_health(s.gate), else: %{phase: :closed}
+    health =
+      if s.gate,
+        do: Jarvis.gate_health(s.gate),
+        else: %{
+          phase: :closed,
+          persistence_pending: false,
+          storage_busy: false,
+          usage: nil,
+          waiting: 0
+        }
 
     {:reply,
      %{
        phase: health.phase,
-       persistence_pending: persistence_pending?(s),
+       persistence_pending: health.persistence_pending,
+       storage_busy: health.storage_busy,
+       usage: health.usage,
+       waiting: health.waiting,
        transport_paused: s.transport_paused,
        host_paused: s.host_paused,
        live: s.live,
