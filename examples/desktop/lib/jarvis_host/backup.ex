@@ -51,8 +51,9 @@ defmodule NookDesktop.JarvisHost.Backup do
                    p.digest,
                    p.revision
                  ),
-               {:ok, %{cut: cut, counts: counts}} <- Database.inspect_summary(db),
-               true <- cut == state.cut and counts == state.counts,
+               {:ok, summary} <- Database.inspect_summary(db),
+               true <- summary == Map.take(state, [:cut, :counts, :streams]),
+               %{cut: cut, counts: counts} = summary,
                {:ok, database} <- file_hash(db),
                :ok <- F.write(c, stage, "identity", inputs.identity),
                :ok <- F.write(c, stage, "backup-settings", inputs.settings),
@@ -216,12 +217,14 @@ defmodule NookDesktop.JarvisHost.Backup do
     with true <- id?(id),
          {:ok, state} <- Recovery.state(p),
          {:ok, backup} <- verify(c, p, Path.join([c.dir, "backups", id]), id),
-         true <- backup.manifest["cut"] <= state.cut do
+         true <- backup.manifest["cut"] <= state.cut,
+         {:ok, losses} <- Recovery.losses(backup.streams, state.streams) do
       {:ok,
        %{
          backup: id,
          cut: backup.manifest["cut"],
          current_cut: state.cut,
+         losses: losses,
          counts: backup.manifest["counts"],
          current_counts: state.counts,
          proof: proof(backup, state)
@@ -447,9 +450,9 @@ defmodule NookDesktop.JarvisHost.Backup do
          true <- database == m["database"],
          :ok <-
            Database.inspect_existing(path, p.profile, m["store"], [p.guard], p.digest, p.revision),
-         {:ok, %{cut: cut, counts: counts}} <- Database.inspect_summary(path),
+         {:ok, %{cut: cut, counts: counts, streams: streams}} <- Database.inspect_summary(path),
          true <- cut == m["cut"] and counts == m["counts"] do
-      {:ok, %{manifest: m, path: path, digest: digest}}
+      {:ok, %{manifest: m, path: path, digest: digest, streams: streams}}
     else
       _ -> {:error, :invalid_backup}
     end

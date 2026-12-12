@@ -324,11 +324,12 @@ defmodule NookDesktop.JarvisHost.Console do
     respond(conn, 200, [
       "<h1>Confirm managed restore</h1><p>Backup ",
       e(preview.backup),
-      " · saved cut ",
+      " &middot; saved cut ",
       e(preview.cut),
-      " · current cut ",
+      " &middot; current cut ",
       e(preview.current_cut),
-      "</p><p>Post-backup history will be lost; forward source frontiers and protected restrictions are preserved. The profile will reopen disarmed. Confirm the expiry clock first.</p>",
+      "</p><p>Restoring removes post-backup history. Source checkpoints and protected restrictions stay in effect. The profile will reopen with recording stopped. Confirm the expiry clock first.</p>",
+      restore_losses(preview.losses),
       ordinary_form(
         session,
         nil,
@@ -1399,6 +1400,30 @@ defmodule NookDesktop.JarvisHost.Console do
           "</pre></details>"
         ]
       end)
+    ]
+  end
+
+  defp restore_losses([]), do: "<p>No new source positions since this backup.</p>"
+
+  defp restore_losses(losses) do
+    [
+      "<h2>Source positions that will become gaps</h2><ul>",
+      Enum.map(losses, fn loss ->
+        [
+          "<li>",
+          e(loss.scope),
+          " / ",
+          e(loss.source),
+          " / ",
+          e(loss.stream),
+          " from ",
+          e(loss.first),
+          " through ",
+          e(loss.last),
+          "</li>"
+        ]
+      end),
+      "</ul><p>These positions will not be imported again automatically.</p>"
     ]
   end
 

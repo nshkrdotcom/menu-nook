@@ -232,8 +232,15 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     guard = config.guard_dir
     assert {:ok, p} = JournalProfile.open(config)
     assert {:ok, snapshot} = H.Backup.create(config, p)
-    assert {:ok, preview} = H.Backup.preview(config, p, snapshot.id)
+    assert {:ok, %{losses: []} = stale} = H.Backup.preview(config, p, snapshot.id)
     assert {:ok, bytes} = H.PrivateFiles.read(config, guard, "guard")
+    add_gap(config, p)
+    assert {:error, :stale_preview} = H.Backup.stage(config, p, JSON.decode!(bytes), stale, 0)
+
+    assert {:ok, %{losses: [%{first: 1, last: 6}]} = preview} =
+             H.Backup.preview(config, p, snapshot.id)
+
+    assert preview.cut == preview.current_cut
     assert {:ok, :restart_required} = H.Backup.stage(config, p, JSON.decode!(bytes), preview, 0)
     assert :ok = Database.close(p.db)
     assert {:ok, reopened} = JournalProfile.open(config)
@@ -246,6 +253,31 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     assert {:ok, again} = JournalProfile.open(config)
     assert again.store == reopened.store
     assert :ok = Database.close(again.db)
+  end
+
+  defp add_gap(config, p) do
+    alias Jarvis.Journal
+    assert {:ok, lock} = H.ProfileLock.open(config)
+
+    try do
+      profile = Map.put(p, :available_bytes, fn -> H.ProfileLock.available(lock, config) end)
+      assert {:ok, profile} = Journal.boot(profile)
+      assert {:ok, _} = Journal.arm(profile)
+      assert {:ok, %{generation: gen}} = Journal.handoff(profile)
+
+      gap = %Jarvis.Contracts.EvidenceIdentity.Gap{
+        reason: "overflow",
+        count: 6,
+        start_us: nil,
+        end_us: 50
+      }
+
+      deadline = System.monotonic_time(:millisecond) + 5_000
+      assert {:ok, _} = Journal.admit(profile, gen, 1, nil, "next", [gap], 51, deadline)
+      assert {:ok, :ok} = Journal.disarm(profile, %{profile.stream => gen})
+    after
+      H.ProfileLock.close(lock)
+    end
   end
 
   test "protected creation intent recovers before manifest publication" do
