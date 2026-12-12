@@ -77,11 +77,12 @@ function New-NookReleaseStage([string]$Root, [string]$JarvisRoot) {
     }
 }
 
-function Assert-NookRelease([string]$Output) {
+function Assert-NookRelease([string]$Output, $ExpectedPair) {
     $manifest = Join-Path $Output 'pair.psd1'
     $tray = Join-Path $Output 'menu-nook.exe'
     & "$PSScriptRoot\sign.ps1" -Path $manifest,$tray -VerifyOnly
     $data = Import-PowerShellDataFile -LiteralPath $manifest
+    if ($ExpectedPair) { Assert-NookJarvisRevision $ExpectedPair $data.Jarvis }
     if ($data.Target -cne 'host' -or $data.Nook -cnotmatch '^[a-f0-9]{40}$' -or
         $data.Jarvis -cnotmatch '^[a-f0-9]{40}$') { throw 'Invalid release identity.' }
     foreach ($field in 'Contract','DesktopLock','JarvisLock','Package','Native','Provider') {
@@ -117,7 +118,9 @@ function Get-NookPairedRelease([string]$Root) {
     $id = Get-Content -Raw -LiteralPath "$Root\out\paired-release.txt" -ErrorAction Stop
     if ($id -cnotmatch '\A[0-9a-f]{12}\z') { throw 'Invalid paired release selection.' }
     $output = Join-Path $Root "out\pair-$id"
-    Assert-NookRelease $output
+    $pair = Get-Content -LiteralPath "$Root\jarvis-pair.json" -Raw -ErrorAction Stop | ConvertFrom-Json
+    if (!$pair.commit) { throw 'Missing pair revision.' }
+    Assert-NookRelease $output $pair
     $output
 }
 

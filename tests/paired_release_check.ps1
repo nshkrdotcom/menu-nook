@@ -19,6 +19,10 @@ Assert-ReleaseRejected { Get-NookReleaseRoot $root "$root\out\unrelated\desktop-
 $selected = Get-NookPairedRelease $root
 $metadata = Import-PowerShellDataFile -LiteralPath "$selected\pair.psd1"
 Assert-NookJarvisRevision $pair $metadata.Jarvis
+Assert-ReleaseRejected { Assert-NookRelease $selected @{commit = '0' * 40} } 'Jarvis HEAD differs*'
+$versions = & "$selected\desktop-provider\bin\nook_desktop.bat" eval 'IO.puts Application.spec(:jarvis, :vsn)'
+if ($LASTEXITCODE -or $versions -cne $pair.contract.package) { throw 'Packaged Jarvis version differs.' }
+Assert-NookRelease $selected
 if ((Get-NookReleaseRoot $root "$selected\desktop-provider") -ne "$selected\desktop-provider") {
     throw 'Selected release did not round-trip.'
 }
