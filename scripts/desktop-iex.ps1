@@ -44,7 +44,8 @@ if ($listener) {
     if (!$ReplaceDemo) {
         throw 'A process is already listening on the configured port. Use -ReplaceDemo to stop the packaged demo and open the live provider in IEx. Its in-memory state will reset.'
     }
-    $demoRoot = (Join-Path $root 'out\desktop-provider') + '\'
+    . "$PSScriptRoot\paired-release.ps1"
+    $demoRoot = (Get-NookReleaseRoot $root (Read-Setting $section 'release_root')) + '\'
     $owners = @($listener.OwningProcess | Sort-Object -Unique)
     if ($owners.Count -ne 1) {
         throw 'The configured port has multiple listeners.'

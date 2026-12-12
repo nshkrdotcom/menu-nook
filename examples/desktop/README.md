@@ -26,7 +26,7 @@ From the repository root using the portable toolchain in `out/dev-runtime` (or E
 Install and start alongside Menu Nook:
 
 ```powershell
-.\scripts\install.ps1 -Demo -Start
+.\scripts\install.ps1 -Demo -Generic -Start
 ```
 
 For an interactive `iex -S mix` session on the enrolled port:
@@ -50,13 +50,15 @@ Use the full sibling Windows checkout, including `core/`:
 ```powershell
 .\scripts\build-desktop.ps1 -Test
 .\scripts\build-desktop.ps1
-.\build.ps1
+.\tests\paired_release_check.ps1
 ```
 
-Use sibling Jarvis and Menu Nook working trees. Each invocation stages a
-fresh Desktop project, provider SDK and self-contained Jarvis dependency
-under out. The default host target uses vendor/jarvis. Pass -Generic to
-build a dashboard without private dependencies.
+Feature tests use sibling working trees. A release uses the full revision in
+`jarvis-pair.json` and committed Nook source, stages the provider SDK and
+Jarvis package, then builds the signed pair under `out/pair-<id>`. Install
+checks the signed manifest before using either artifact. Runtime files live
+beside the provider tree. Pass `-Generic` to both build and install for the
+standalone dashboard.
 
 With permission to update the installed application, install the matching tray
 and packaged release first, then stop both and explicitly provision Jarvis:

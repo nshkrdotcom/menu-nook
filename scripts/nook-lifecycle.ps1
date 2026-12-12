@@ -31,16 +31,22 @@ public static class NookLifecycle {
 '@
 }
 
+. "$PSScriptRoot\paired-release.ps1"
+
 function New-NookContext([string]$RepositoryRoot) {
     $root = [IO.Path]::GetFullPath($RepositoryRoot)
     $install = Join-Path $env:LOCALAPPDATA 'Programs\Menu Nook'
-    [pscustomobject]@{
+    $context = [pscustomobject]@{
         Root = $root
         Install = $install
         Tray = Join-Path $install 'menu-nook.exe'
         Ini = Join-Path $install 'tray.ini'
-        Release = Join-Path $root 'out\desktop-provider'
+        Release = $null
     }
+    $section = Get-NookDemoSection $context
+    $enrolled = if ($section) { Get-NookSetting $context $section 'release_root' }
+    $context.Release = Get-NookReleaseRoot $root $enrolled
+    $context
 }
 
 function Get-NookSetting($Nook, [string]$Section, [string]$Key) {
@@ -161,6 +167,13 @@ function Start-NookDemo($Nook, $Enrollment) {
             throw "Provider port $($Enrollment.Port) is occupied. Close the application using that port first."
         }
 
+        $output = Split-Path $Nook.Release
+        if ($output -ne (Join-Path $Nook.Root 'out')) {
+            Assert-NookRelease $output
+            if ((Get-FileHash -LiteralPath $Nook.Tray).Hash -ne (Get-FileHash -LiteralPath "$output\menu-nook.exe").Hash) {
+                throw 'Installed tray differs from the selected pair.'
+            }
+        }
         $release = Join-Path $Nook.Release 'bin\nook_desktop.bat'
         if (!(Test-Path -LiteralPath $release -PathType Leaf)) { throw 'Build the Desktop Lab release in out\desktop-provider first.' }
         $output = Join-Path $Nook.Root 'out\desktop-provider.log'

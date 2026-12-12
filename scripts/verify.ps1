@@ -60,8 +60,6 @@ try {
     & ./out/jarvis-observe-wire-check.exe
     if ($LASTEXITCODE) { throw 'Jarvis observation wire fixture failed.' }
 
-    if ($captureResult) { throw 'Native capture fixture failed.' }
-
     . ./scripts/nook-lifecycle.ps1
     $nook = New-NookContext $root
     $enrollment = Get-NookDemoEnrollment $nook
@@ -110,4 +108,5 @@ try {
         [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], 'Process')
     }
     Pop-Location
+    if ($captureResult) { throw 'Native capture fixture failed.' }
 }

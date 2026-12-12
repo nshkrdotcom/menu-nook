@@ -34,6 +34,12 @@ function Export-NookSource([string]$Root, [string]$Revision, [string]$Target) {
     [IO.Compression.ZipFile]::ExtractToDirectory($archive, $Target)
 }
 
+function Assert-NookJarvisRevision($Pair, [string]$Revision) {
+    if ($Revision -cnotmatch '\A[0-9a-f]{40}\z' -or $Pair.commit -cne $Revision) {
+        throw 'Jarvis HEAD differs from the pinned revision.'
+    }
+}
+
 function New-NookReleaseStage([string]$Root, [string]$JarvisRoot) {
     $nook = Get-NookSourceRevision $Root
     $jarvis = Get-NookSourceRevision $JarvisRoot
@@ -44,7 +50,7 @@ function New-NookReleaseStage([string]$Root, [string]$JarvisRoot) {
     $sibling = Join-Path $work 'j'
     Export-NookSource $Root $nook $source
     $pair = Get-Content -LiteralPath "$source\jarvis-pair.json" -Raw | ConvertFrom-Json
-    if ($pair.commit -cne $jarvis) { throw 'Jarvis HEAD differs from the pinned revision.' }
+    Assert-NookJarvisRevision $pair $jarvis
     Export-NookSource $JarvisRoot $jarvis $sibling
     $contract = Get-Content -LiteralPath "$sibling\apps\jarvis\priv\contract.json" -Raw | ConvertFrom-Json
     foreach ($field in 'package','evidence','journal','receipt') {
@@ -102,7 +108,27 @@ function Publish-NookRelease($Stage) {
     $pointer = Join-Path (Split-Path $output) 'paired-release.txt'
     $pending = "$pointer.$($Stage.Id)"
     [IO.File]::WriteAllText($pending, $Stage.Id)
-    if (Test-Path -LiteralPath $pointer) { [IO.File]::Replace($pending, $pointer, $null) }
+    if (Test-Path -LiteralPath $pointer) { [IO.File]::Replace($pending, $pointer, "$output\previous.txt") }
     else { [IO.File]::Move($pending, $pointer) }
     Write-Host "Verified signed release $output for Nook $($Stage.Fields.Nook) and Jarvis $($Stage.Fields.Jarvis)"
+}
+
+function Get-NookPairedRelease([string]$Root) {
+    $id = Get-Content -Raw -LiteralPath "$Root\out\paired-release.txt" -ErrorAction Stop
+    if ($id -cnotmatch '\A[0-9a-f]{12}\z') { throw 'Invalid paired release selection.' }
+    $output = Join-Path $Root "out\pair-$id"
+    Assert-NookRelease $output
+    $output
+}
+
+function Get-NookReleaseRoot([string]$Root, [string]$Enrolled) {
+    $generic = Join-Path $Root 'out\desktop-provider'
+    if (!$Enrolled -or $Enrolled -eq $generic) { return $generic }
+    $directory = Split-Path $Enrolled
+    if ((Split-Path $directory -Leaf) -cnotmatch '\Apair-[0-9a-f]{12}\z' -or
+        (Split-Path $directory) -ne (Join-Path $Root 'out') -or
+        (Split-Path $Enrolled -Leaf) -ne 'desktop-provider') {
+        throw 'Desktop release must belong to this checkout.'
+    }
+    $Enrolled
 }

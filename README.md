@@ -152,7 +152,7 @@ Build the standalone Elixir release and install it alongside Menu Nook:
 .\scripts\build-desktop.ps1 -Generic
 
 .\build.ps1
-.\scripts\install.ps1 -Demo -Start
+.\scripts\install.ps1 -Demo -Generic -Start
 ```
 
 `-Demo` enrolls and starts the independent `desktop-example` release (detached, loopback-only, Erlang distribution disabled, no Windows Firewall rules). Right-click **Menu Nook** → **Desktop Lab (Elixir)** to:
@@ -174,7 +174,7 @@ Click an app in the dashboard's **Top apps** panel to filter the event stream. *
 
 The **All** feed hides pointer movement by default. Toggle **Hide MOVE** to include it, or select **MOVE** to inspect movement alone. The event mix and totals always include movement. Key events show active modifiers in chords such as `Ctrl+Shift+P`.
 
-Closing the control window leaves both processes in their current state. After signing in again, use **Start both**. The installer recreates both Start Menu shortcuts from the repo. Keep the packaged release in `out/desktop-provider` and rerun the installer if you move the checkout.
+Closing the control window leaves both processes in their current state. After signing in again, use **Start both**. The installer recreates both Start Menu shortcuts from the repo. Keep the generic release in `out/desktop-provider` or the selected pair in `out/pair-<id>` and rerun the installer if you move the checkout.
 
 ### Verify from the repo
 
@@ -188,7 +188,7 @@ To develop interactively in the same BEAM that Nook talks to (without rebuilding
 .\scripts\desktop-iex.ps1 -ReplaceDemo
 ```
 
-This stops the packaged demo, starts `examples/desktop` in foreground `iex -S mix` on the enrolled port, and lets you call `NookDesktop.snapshot()` or `recompile()` live. Click **Refresh integrations** in Nook after IEx boots. To return to the packaged background release, run `.\scripts\install.ps1 -Demo`.
+This stops the packaged demo, starts `examples/desktop` in foreground `iex -S mix` on the enrolled port, and lets you call `NookDesktop.snapshot()` or `recompile()` live. Click **Refresh integrations** in Nook after IEx boots. To return to the enrolled background release, use **Start dashboard** in Menu Nook Control.
 
 ### Status Example (Multi-Provider)
 
@@ -218,6 +218,17 @@ worker. The console at `/jarvis` shows retained evidence, processing coverage
 and inferred tasks according to the selected purposes. A task review can
 be bounded by admission cut and effective time. See the
 [Desktop guide](examples/desktop/README.md#reviewing-retained-tasks).
+
+For a paired release, check out the exact sibling Jarvis revision specified
+in `jarvis-pair.json`. Both trees must have committed tracked changes.
+Run `./scripts/build-desktop.ps1` with the configured development signer,
+then `./tests/paired_release_check.ps1`. The build stages Git archives,
+signs the tray and a manifest binding both source revisions, the contract,
+lockfiles, staged Jarvis package and provider tree. Each build has a new
+directory under `out`. The release pointer changes only after verification.
+Keep the selected directory in place. To install it and start the application
+use `./scripts/install.ps1 -Demo -Start`. The generic build and installer
+both take `-Generic`. The standalone tray build still uses `./build.ps1`.
 
 Run `./scripts/verify.ps1 -Dialyzer` from this repository with a sibling
 Jarvis checkout to check the paired host, generic dashboard and native

@@ -1,10 +1,20 @@
-param([switch]$Start, [switch]$Demo, [switch]$JarvisAtLogin, [switch]$DisableJarvisAtLogin)
+param([switch]$Start, [switch]$Demo, [switch]$Generic, [switch]$JarvisAtLogin, [switch]$DisableJarvisAtLogin)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 . (Join-Path $PSScriptRoot 'nook-lifecycle.ps1')
 $nook = New-NookContext $root
 $artifact = Join-Path $root 'out\menu-nook.exe'
+if ($Generic -and !$Demo) { throw 'Use -Generic with -Demo.' }
+if ($JarvisAtLogin -and $DisableJarvisAtLogin) { throw 'Conflicting login startup options.' }
+if ($Demo) {
+    $output = if ($Generic) { Join-Path $root 'out' } else { Get-NookPairedRelease $root }
+    $artifact = Join-Path $output 'menu-nook.exe'
+    $selected = Join-Path $output 'desktop-provider'
+    if (!(Test-Path -LiteralPath "$selected\bin\nook_desktop.bat" -PathType Leaf)) {
+        throw 'Build the Desktop provider first.'
+    }
+}
 if (!(Test-Path -LiteralPath $artifact)) { throw 'Run build.ps1 first.' }
 
 New-Item -ItemType Directory -Force $nook.Install | Out-Null
@@ -13,9 +23,6 @@ if (!(Test-Path -LiteralPath $nook.Ini)) {
 }
 
 if ($Demo) {
-    $release = Join-Path $nook.Release 'bin\nook_desktop.bat'
-    if (!(Test-Path -LiteralPath $release)) { throw 'Build the desktop example release first.' }
-
     $section = Get-NookDemoSection $nook
     if (!$section) {
         $section = 1..8 | ForEach-Object { "provider$_" } | Where-Object {
@@ -35,8 +42,24 @@ if ($Demo) {
     $port = Get-NookSetting $nook $section 'port'
     if (!$port) { $port = '43127' }
     if ($port -notmatch '^\d{1,5}$' -or [int]$port -notin 1..65535) { throw 'Invalid enrolled demo port.' }
-    [void](Start-NookDemo $nook @{ Port = [int]$port; Token = $token })
+    if ($nook.Release -ne $selected) { Stop-NookDemo $nook (Get-NookDemoEnrollment $nook) }
+    $nook.Release = $selected
+}
 
+$controlWindow = [NookLifecycle]::FindWindow('MenuNookControlWindow', 'Menu Nook Control')
+$controlProcess = Get-NookTrayProcess $controlWindow
+if ($controlProcess -and $controlProcess.Path -eq $nook.Tray) {
+    if (![NookLifecycle]::PostMessage($controlWindow, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) -or
+        !$controlProcess.WaitForExit(10000)) { throw 'Could not close Menu Nook Control before updating.' }
+}
+Stop-NookTray $nook
+Copy-Item -LiteralPath $artifact -Destination $nook.Tray -Force
+if ((Get-FileHash $artifact).Hash -ne (Get-FileHash -LiteralPath $nook.Tray).Hash) {
+    throw 'Installed executable did not match the build.'
+}
+
+if ($Demo) {
+    [void](Start-NookDemo $nook @{ Port = [int]$port; Token = $token })
     $iexScript = Join-Path $root 'scripts\desktop-iex.ps1'
     @{
         instance='desktop-example'; name='Desktop Lab (Elixir)'; port=$port
@@ -50,18 +73,6 @@ if ($Demo) {
             throw 'Could not write the demo enrollment.'
         }
     }
-}
-
-$controlWindow = [NookLifecycle]::FindWindow('MenuNookControlWindow', 'Menu Nook Control')
-$controlProcess = Get-NookTrayProcess $controlWindow
-if ($controlProcess -and $controlProcess.Path -eq $nook.Tray) {
-    if (![NookLifecycle]::PostMessage($controlWindow, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) -or
-        !$controlProcess.WaitForExit(10000)) { throw 'Could not close Menu Nook Control before updating.' }
-}
-Stop-NookTray $nook
-Copy-Item -LiteralPath $artifact -Destination $nook.Tray -Force
-if ((Get-FileHash $artifact).Hash -ne (Get-FileHash -LiteralPath $nook.Tray).Hash) {
-    throw 'Installed executable did not match the build.'
 }
 
 $programs = [Environment]::GetFolderPath('Programs')
@@ -80,7 +91,6 @@ $shortcut.IconLocation = "$($nook.Tray),0"
 $shortcut.Save()
 
 $startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Menu Nook Jarvis.lnk'
-if ($JarvisAtLogin -and $DisableJarvisAtLogin) { throw 'Conflicting login startup options.' }
 if ($DisableJarvisAtLogin) { Remove-Item -LiteralPath $startup -Force -ErrorAction SilentlyContinue }
 if ($JarvisAtLogin) {
     if (!(Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Menu Nook\Jarvis\profile.json')) -or
