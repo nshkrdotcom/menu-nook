@@ -1332,7 +1332,7 @@ defmodule NookDesktop.JarvisHost.Console do
               Enum.map(
                 Enum.filter(
                   task.claims,
-                  &(&1.field in ~w(objective blocker activity significance disposition))
+                  &Jarvis.Journal.Memory.selectable?(&1.value)
                 ),
                 fn claim ->
                   ordinary_form(
@@ -1341,7 +1341,7 @@ defmodule NookDesktop.JarvisHost.Console do
                     "select_memory",
                     hidden("task", task.id) <>
                       hidden("revision", task.revision) <> hidden("claim", claim.artifact),
-                    "Select " <> claim.field <> " for authorized memory"
+                    if(claim.field == "resource", do: "Select linked passage and label for authorized memory", else: "Select " <> claim.field <> " for authorized memory")
                   )
                 end
               ),
