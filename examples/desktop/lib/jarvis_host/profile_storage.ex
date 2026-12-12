@@ -4,6 +4,19 @@ defmodule NookDesktop.JarvisHost.ProfileStorage do
 
   alias Jarvis.Contracts.ProfileLimits
 
+  def forecast(:unknown), do: "Growth and time to capacity are unknown."
+
+  def forecast(%{bytes_per_hour: rate, seconds_to_cap: seconds, limiting: limit}) do
+    horizon = if limit == :time, do: " The retention period is shorter.", else: ""
+
+    "#{rate} net bytes per recording hour. At this rate, capacity is about #{duration(seconds)} away." <>
+      horizon
+  end
+
+  defp duration(s) when s < 60, do: "less than a minute"
+  defp duration(s) when s < 3600, do: "#{div(s, 60)} min"
+  defp duration(s), do: "#{div(s, 3600)} h"
+
   def parse(fields) when is_map(fields) do
     limits = Map.new(ProfileLimits.bounds(), fn {key, _} -> {key, decimal(fields[key])} end)
     if ProfileLimits.valid?(limits), do: {:ok, limits}, else: {:error, :invalid_settings}

@@ -2,6 +2,19 @@ defmodule NookDesktop.JarvisProfileSettingsTest do
   use ExUnit.Case, async: true
   alias NookDesktop.JarvisHost.JournalProfile
 
+  test "estimated growth distinguishes holding period from byte pressure" do
+    alias NookDesktop.JarvisHost.ProfileStorage
+    assert ProfileStorage.forecast(:unknown) =~ "unknown"
+    estimate = %{bytes_per_hour: 2048, seconds_to_cap: 7200, limiting: :time}
+    report = ProfileStorage.forecast(estimate)
+    assert report =~ "2048 net bytes per recording hour"
+    assert report =~ "2 h"
+    assert report =~ "retention period is shorter"
+    soon = ProfileStorage.forecast(%{estimate | seconds_to_cap: 59, limiting: :capacity})
+    assert soon =~ "less than a minute"
+    refute soon =~ "shorter"
+  end
+
   test "invalid form values cannot silently select defaults or grant permissions" do
     alias NookDesktop.JarvisHost.ProfileStorage
     limits = Jarvis.Contracts.ProfileLimits.defaults()

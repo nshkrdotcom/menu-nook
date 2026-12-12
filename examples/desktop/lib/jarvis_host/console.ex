@@ -884,13 +884,22 @@ defmodule NookDesktop.JarvisHost.Console do
       e(usage.metadata_bytes),
       " of ",
       e(usage.limit_bytes),
-      " bytes (",
-      e(usage.pressure),
-      "). Retained source parts ",
+      " bytes. Retained source parts ",
       e(usage.payload_bytes),
       " bytes. Reusable space ",
       e(usage.reusable_bytes),
-      " bytes.</p>"
+      " bytes. ",
+      storage_outlook(usage),
+      "</p>"
+    ]
+  end
+
+  defp storage_outlook(%{pressure: :full}), do: "<strong>Capacity reached.</strong>"
+
+  defp storage_outlook(measurement) do
+    [
+      if(measurement.pressure == :warning, do: "<strong>At least 80% used.</strong> ", else: []),
+      e(H.ProfileStorage.forecast(measurement.forecast))
     ]
   end
 
@@ -1260,19 +1269,24 @@ defmodule NookDesktop.JarvisHost.Console do
             ["<p>", e(state), ": ", e(count), " units / ", e(members), " observations</p>"]
           end),
           "<h3>Retention capacity</h3>",
-          Enum.map(view.retention, fn [class, ttl, cap, mode, bytes, count] ->
+          Enum.map(view.retention, fn lane ->
             [
               "<p>",
-              e(class),
-              ": ",
-              e(bytes),
-              " / ",
-              e(cap),
-              " bytes; ",
-              e(count),
-              " originals; ",
-              e(mode),
-              if(ttl, do: " · finite retention", else: " · until deleted"),
+              e(lane.class),
+              " holds ",
+              e(lane.bytes),
+              " of ",
+              e(lane.cap),
+              " bytes across ",
+              e(lane.count),
+              " originals. At capacity, ",
+              e(lane.mode),
+              ". ",
+              if(lane.ttl_us,
+                do: ["Keep for up to ", e(div(lane.ttl_us, 86_400_000_000)), " days. "],
+                else: "Keep until deleted. "
+              ),
+              storage_outlook(lane),
               "</p>"
             ]
           end),
