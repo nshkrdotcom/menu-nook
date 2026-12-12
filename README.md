@@ -290,10 +290,10 @@ toolchain run the following in a fresh PowerShell process.
 $env:MIX_TARGET = 'host'
 $env:MIX_ENV = 'test'
 $env:NOOK_TEST_HELPER = (Resolve-Path '../../../menu-nook.exe').Path
-mix test test/jarvis_control_test.exs test/jarvis_profile_creation_test.exs --include live --include slow --warnings-as-errors
+mix test --include live --include slow --warnings-as-errors
 ```
 
-The tests include synthetic roles and real Windows UI Automation
+The Git tests use Git for Windows on PATH, create their own temporary repositories with empty hooks and remove them on exit. The tests include synthetic roles and real Windows UI Automation
 notifications on a private desktop. The retained case uses the current host
 supervisor and both automatic readers. It drives the native J4 and J5
 handlers through the signed helper and named pipes scoped to the profile

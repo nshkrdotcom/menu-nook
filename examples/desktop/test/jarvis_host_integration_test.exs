@@ -210,21 +210,18 @@ defmodule NookDesktop.JarvisHostIntegrationTest do
   @tag reason:
          "Only the Windows helper and a real Git checkout exercise native path validation and process delivery."
   test "real scan, session approval, SQLite checkpoint and due reminder recover" do
-    checkout = System.fetch_env!("NOOK_JARVIS_SMOKE_CHECKOUT")
-    git = System.fetch_env!("NOOK_JARVIS_GIT")
-    parent = System.fetch_env!("NOOK_JARVIS_SMOKE_PRIVATE_PARENT")
-    dir = Path.join(parent, "nook-smoke-" <> H.id())
-    File.mkdir!(dir)
-    unless match?({:win32, _}, :os.type()), do: File.chmod!(dir, 0o700)
-    on_exit(fn -> File.rm_rf!(dir) end)
-    # Use the actual Windows scan helper with explicitly started components.
-    config = %{
-      dir: dir,
-      path: Path.join(dir, "jarvis.sqlite3"),
-      git: git,
-      model: nil,
-      helper: System.fetch_env!("NOOK_TEST_HELPER")
-    }
+    {checkout, config, run} = ControlFixture.checkout()
+
+    run.([
+      "-c",
+      "user.name=Jarvis Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Initial scan"
+    ])
 
     start_supervised!({H.Registry, config})
     start_supervised!(%{id: :runtime, start: {H.Supervisor, :start_runtime, [config]}})

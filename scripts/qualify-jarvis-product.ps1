@@ -16,7 +16,7 @@ $vars = @('Path','MIX_HOME','MIX_ENV','MIX_TARGET',
     'NOOK_JARVIS_DB','NOOK_JARVIS_NATIVE','NOOK_JARVIS_GIT','NOOK_JARVIS_PROJECT',
     'NOOK_JARVIS_OLLAMA_MODEL','NOOK_JARVIS_OLLAMA_MODELS',
     'NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED','NOOK_JARVIS_AUTO_BRIEF',
-    'NOOK_JARVIS_SMOKE_CHECKOUT','NOOK_JARVIS_SMOKE_PRIVATE_PARENT',
+    'NOOK_JARVIS_SMOKE_CHECKOUT',
     'NOOK_JARVIS_PREVIOUS_FIXTURE',
     'NOOK_TEST_HELPER',
     'NOOK_JARVIS_PRODUCT_SCOPES','NOOK_JARVIS_PRODUCT_AUTHORITY','NOOK_JARVIS_QUALIFICATION_RECEIPTS')
@@ -168,6 +168,7 @@ try {
     $signConfig = Join-Path $HOME '.config\menu-nook\development-signing.json'
     if (!$env:MENU_NOOK_SIGN_THUMBPRINT -and !(Test-Path -LiteralPath $signConfig)) { throw 'Existing development signing configuration is required.' }
     & (Join-Path $root 'build.ps1')
+    & (Join-Path $root 'tests\jarvis_focus_check.ps1')
     $native = Join-Path $root 'out\menu-nook.exe'
     if (!(Test-Path -LiteralPath $native -PathType Leaf)) { throw 'Native build missing.' }
     Gate $stage
@@ -206,7 +207,6 @@ try {
     $env:NOOK_JARVIS_GIT = $git
     $env:NOOK_TEST_HELPER = $native
     $env:NOOK_JARVIS_SMOKE_CHECKOUT = $fixture
-    $env:NOOK_JARVIS_SMOKE_PRIVATE_PARENT = $private
     $env:NOOK_JARVIS_OLLAMA_MODEL = $model
     $env:NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED = '1'
     Push-Location $desktop

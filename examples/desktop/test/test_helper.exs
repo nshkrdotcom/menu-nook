@@ -7,6 +7,51 @@ if Mix.target() == :host do
 
     import ExUnit.Assertions, only: [assert: 1]
 
+    def checkout do
+      assert match?({:win32, _}, :os.type())
+      git = System.find_executable("git.exe") || raise "Git for Windows must be on PATH"
+      helper = System.fetch_env!("NOOK_TEST_HELPER")
+      dir = Path.join(System.tmp_dir!(), "nook-history-" <> H.id())
+      repo = Path.join(dir, "repo")
+      profile = Path.join(dir, "profile")
+      hooks = Path.join(dir, "hooks")
+      Enum.each([repo, profile, hooks], &File.mkdir_p!/1)
+      ExUnit.Callbacks.on_exit(fn -> File.rm_rf!(dir) end)
+
+      run = fn args ->
+        {output, 0} =
+          System.cmd(
+            git,
+            [
+              "-C",
+              repo,
+              "-c",
+              "core.hooksPath=" <> hooks,
+              "-c",
+              "commit.gpgsign=false",
+              "-c",
+              "core.autocrlf=false" | args
+            ],
+            stderr_to_stdout: true,
+            env: [{"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_CONFIG_GLOBAL", "NUL"}]
+          )
+
+        String.trim(output)
+      end
+
+      run.(["init", "-b", "main"])
+
+      config = %{
+        dir: profile,
+        path: Path.join(profile, "jarvis.sqlite3"),
+        git: git,
+        model: nil,
+        helper: helper
+      }
+
+      {repo, config, run}
+    end
+
     def local_model do
       {:ok, _} = Application.ensure_all_started(:ollixir)
       model = "qwen3:14b"

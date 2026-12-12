@@ -18,9 +18,7 @@ try {
     if ($Test -and !$Generic) {
         & (Join-Path $root 'tests\jarvis_focus_check.ps1')
         $env:NOOK_TEST_HELPER = Join-Path $root 'out\menu-nook.exe'
-        if (!(Test-Path -LiteralPath $env:NOOK_TEST_HELPER -PathType Leaf)) {
-            & (Join-Path $root 'build.ps1')
-        }
+        & (Join-Path $root 'build.ps1')
     }
     if ($Test -or $Generic) {
         $path = & "$PSScriptRoot\stage-desktop.ps1" -Generic:$Generic

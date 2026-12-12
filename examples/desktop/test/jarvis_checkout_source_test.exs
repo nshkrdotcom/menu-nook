@@ -38,7 +38,7 @@ defmodule NookDesktop.JarvisCheckoutSourceTest do
          "Only the Windows helper and a real Git checkout exercise native path validation and process delivery."
   @tag timeout: 180_000
   test "automatic history pages reach all ten paths across coordinator restart" do
-    {repo, config, run} = checkout_fixture()
+    {repo, config, run} = NookDesktop.ControlFixture.checkout()
 
     for i <- 1..9 do
       name = "path_#{i}.ex"
@@ -183,7 +183,7 @@ defmodule NookDesktop.JarvisCheckoutSourceTest do
          "Only the Windows helper and a real Git checkout exercise native path validation and process delivery."
   @tag timeout: 180_000
   test "retained legacy commit is backfilled across restart without rewinding HEAD" do
-    {repo, config, run} = checkout_fixture()
+    {repo, config, run} = NookDesktop.ControlFixture.checkout()
 
     for i <- 1..5 do
       File.write!(
@@ -350,7 +350,7 @@ defmodule NookDesktop.JarvisCheckoutSourceTest do
          "Only the Windows helper and a real Git checkout exercise native path validation and process delivery."
   @tag timeout: 180_000
   test "older first-parent history beyond bootstrap and split working changes" do
-    {repo, config, run} = checkout_fixture()
+    {repo, config, run} = NookDesktop.ControlFixture.checkout()
 
     for n <- 1..14 do
       File.write!(
@@ -408,51 +408,6 @@ defmodule NookDesktop.JarvisCheckoutSourceTest do
 
     assert %{"older" => %{"state" => "complete"}} =
              wait_position(project, &(&1["frontier"] == head), 15_000)
-  end
-
-  defp checkout_fixture do
-    assert match?({:win32, _}, :os.type())
-    git = System.fetch_env!("NOOK_JARVIS_GIT")
-    helper = System.fetch_env!("NOOK_TEST_HELPER")
-    dir = Path.join(System.tmp_dir!(), "nook-history-" <> H.id())
-    repo = Path.join(dir, "repo")
-    profile = Path.join(dir, "profile")
-    hooks = Path.join(dir, "hooks")
-    Enum.each([repo, profile, hooks], &File.mkdir_p!/1)
-    on_exit(fn -> File.rm_rf!(dir) end)
-
-    run = fn args ->
-      {output, 0} =
-        System.cmd(
-          git,
-          [
-            "-C",
-            repo,
-            "-c",
-            "core.hooksPath=" <> hooks,
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.autocrlf=false" | args
-          ],
-          stderr_to_stdout: true,
-          env: [{"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_CONFIG_GLOBAL", "NUL"}]
-        )
-
-      String.trim(output)
-    end
-
-    run.(["init", "-b", "main"])
-
-    config = %{
-      dir: profile,
-      path: Path.join(profile, "jarvis.sqlite3"),
-      git: git,
-      model: nil,
-      helper: helper
-    }
-
-    {repo, config, run}
   end
 
   defp enroll_checkout(repo, config) do

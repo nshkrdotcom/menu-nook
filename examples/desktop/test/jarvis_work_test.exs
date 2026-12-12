@@ -207,27 +207,7 @@ defmodule NookDesktop.JarvisCheckoutWorkTest do
   @tag reason:
          "Only the Windows helper and a real Git checkout exercise native path validation and process delivery."
   test "actual Windows helper discovers a changed large tracked file and new file" do
-    assert match?({:win32, _}, :os.type())
-    git = System.fetch_env!("NOOK_JARVIS_GIT")
-    helper = System.fetch_env!("NOOK_TEST_HELPER")
-    dir = Path.join(System.tmp_dir!(), "nook-work-native-" <> H.id())
-    repo = Path.join(dir, "repo")
-    profile = Path.join(dir, "profile")
-    hooks = Path.join(dir, "hooks")
-    Enum.each([repo, profile, hooks], &File.mkdir_p!/1)
-    on_exit(fn -> File.rm_rf!(dir) end)
-
-    run = fn args ->
-      {_, 0} =
-        System.cmd(
-          git,
-          ["-C", repo, "-c", "core.hooksPath=" <> hooks, "-c", "commit.gpgsign=false" | args],
-          stderr_to_stdout: true,
-          env: [{"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_CONFIG_GLOBAL", "NUL"}]
-        )
-    end
-
-    run.(["init"])
+    {repo, config, run} = NookDesktop.ControlFixture.checkout()
     source = String.duplicate("// existing source line\n", 300)
     File.write!(Path.join(repo, "large.rs"), source <> "fn value() -> i32 { 1 }\n")
     run.(["add", "large.rs"])
@@ -244,7 +224,6 @@ defmodule NookDesktop.JarvisCheckoutWorkTest do
 
     File.write!(Path.join(repo, "large.rs"), source <> "fn value() -> i32 { 2 }\n")
     File.write!(Path.join(repo, "new file.md"), String.duplicate("new document line\n", 300))
-    config = %{dir: profile, git: git, model: nil, helper: helper}
     config = Map.merge(config, %{registry_name: nil, checkout_owner: self()})
     registry = start_supervised!({H.Registry, config})
     # The registry traps exits to close SQLite on supervisor shutdown. Its
@@ -283,8 +262,8 @@ defmodule NookDesktop.JarvisCheckoutWorkTest do
 
     assert {:error, {:exit_status, 10}} =
              H.Process.run(
-               helper,
-               ["--jarvis-work-status", Path.join(dir, "missing-git.exe"), root],
+               config.helper,
+               ["--jarvis-work-status", Path.join(config.dir, "missing-git.exe"), root],
                report_exit: true
              )
 
@@ -305,7 +284,5 @@ defmodule NookDesktop.JarvisCheckoutWorkTest do
     assert :ok = H.Registry.checkout_grant(registry, project, false)
     assert {:error, :work_permission_denied} = H.Work.acquire_project(grant, registry, nil)
     stop_supervised!(H.Registry)
-    assert {:ok, _} = File.rm_rf(dir)
-    refute File.exists?(dir)
   end
 end

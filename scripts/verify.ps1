@@ -8,8 +8,6 @@ foreach ($name in 'Path', 'MIX_HOME', 'MIX_ENV') {
 }
 Push-Location $root
 try {
-    & ./build.ps1
-
     $runtime = Join-Path $root 'out\dev-runtime'
     $mix = Join-Path $runtime 'elixir\bin\mix.bat'
     if (Test-Path -LiteralPath $mix) {
