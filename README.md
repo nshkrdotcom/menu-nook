@@ -210,100 +210,24 @@ Desktop Lab provider. See [Desktop Lab configuration](examples/desktop/README.md
 and [Jarvis activity v1](protocol/jarvis-activity-v1.md). The feature is off by
 default and does not forward the existing raw diagnostics pipe to Jarvis.
 
-### Jarvis continuous world model (opt-in candidate)
+### Paired Jarvis journal
 
-The installed private profile supports persisted project/model/automatic review
-preferences, deterministic session cards, and a native review popout. Native
-activity always requires explicit consent. See the [desktop build and private
-profile walkthrough](examples/desktop/README.md#automatic-desktop-handoff) and
-[review presentation protocol](protocol/jarvis-j4.md). Use the existing
-signed native build and installation procedure; the Windows/Elixir/model
-qualification gate is not satisfied by the portable decoder tests alone.
-Use [the WM-16 Windows walkthrough](examples/desktop/README.md#wm-16-integration-windows-qualification-and-daily-use)
-for the local inference, SQLite and native activity integration.
+The installed provider uses a protected journal profile. The profile owner
+starts the source manager, editor relay, owner session and native activity
+worker. The console at `/jarvis` shows retained evidence, processing coverage
+and inferred tasks according to the selected purposes. A task review can
+be bounded by admission cut and effective time. See the
+[Desktop guide](examples/desktop/README.md#reviewing-retained-tasks).
 
----
+Run `./scripts/verify.ps1 -Dialyzer` from this repository with a sibling
+Jarvis checkout to check the paired host, generic dashboard and native
+fixtures. This check uses disposable profiles. It does not install the app
+or qualify a real model, interactive recording or sign-in startup.
 
-### Jarvis automatic checkout understanding
-
-Installation and release construction are noninteractive. In the existing
-private Jarvis console, select an enrolled project and use **Allow automatic
-changed-file evidence for this checkout** once if you authorize local reading,
-interpretation and retention of its non-sensitive changed text. No project ID,
-application name or individual resource path needs to be entered in a shell.
-Keep the project pinned, the existing qualified local model and automatic
-reviews enabled, and native activity armed. Jarvis discovers changed files
-from Git and updates its retained understanding during ordinary activity.
-Use **Revoke changed-file access** or native pause to stop new acquisition;
-existing retained knowledge remains until explicitly forgotten. No raw input,
-window titles, unrestricted filesystem indexing, or cloud inference is added.
-
-### Independent Jarvis checkout learning (product qualification)
-
-The private provider now has a checkout coordinator that runs independently
-of the native desktop observation stream. An enrolled checkout is not an
-authorization to retain its content. Explicit standing checkout authorization
-covers bounded committed and working-tree text, local retention, and local
-inference. No pin, application or filename selection is needed. Existing
-model preferences are preserved. The ordinary `/jarvis` page presents recent
-accepted checkout interpretations; settings and diagnostics are separate.
-Global pause is persistent; the native desktop observation control continues
-to control that separate observation source.
-
-After committing both source trees, `scripts/qualify-jarvis-product.ps1`
-qualifies the real native/local-model/SQLite path using a disposable private
-fixture. `-Install` deploys after qualification. The optional explicit
-`-AuthorizeCheckoutHistoryAndLocalRetention` parameter authorizes only the
-checkout roots supplied by the operator; it does not grant arbitrary commands
-or other resources. Omit it to preserve current grants without changes.
-The script reports actual installed work interpretations without opening a
-browser. The initial history pass covers the newest twelve first-parent commits.
-Independent backward traversal then discovers earlier authorized revisions;
-intervening forward commits retain priority. Unavailable or withheld evidence
-is explicitly reported.
-
-## Jarvis: private work understanding
-
-With the existing standing checkout grants and local model, Jarvis learns
-continuously from authorized repositories, including when no browser is open
-or desktop capture is active. Forward acquisition stays responsive while a
-separate durable cursor walks older first-parent history. Retained history
-gaps, exact staged/unstaged changes, clipped-source follow-up and verification
-receipts are handled independently. Archive storage preserves earlier settled
-work instead of replacing it with new observations.
-
-Open the private Jarvis console from Menu Nook to see recent work, ask a
-natural-language question across authorized projects, follow up on an answer,
-open its original evidence, browse indexed work and resource timelines, or
-retain a correction. Investigation notices identify the actual missing
-resource or evidence and its receipt. No daily scan, pin, arm, idle, model
-selection or approval is necessary for standing-authorized checkout learning.
-Settings/diagnostics remain separate from the ordinary experience. Jarvis
-cannot run arbitrary model-generated commands, extend its own grants or
-send work to an external provider.
-
-The existing integrated qualification installs the signed tray and local
-provider, records actual passed qualification gates for the exact authorized
-committed revisions, and registers a current-user login startup shortcut for
-that enrolled private profile. No elevated service or execution-policy change
-is introduced. Existing persistent pause and revocation settings are honored.
-The shortcut is not proof of an actual subsequent sign-in; the console reports
-runtime readiness separately.
-
-For an existing qualified profile, apply the consolidated repo changes,
-format and commit Jarvis, commit Menu Nook, then run:
-
-```powershell
-Set-Location "$HOME\projects\menu-nook"
-.\scripts\qualify-jarvis-product.ps1 -Install
-```
-
-This keeps the existing scopes and makes a local private backup before
-migration. Do not open the new archive-v3 database with an older executable.
-The expanded fixture covers real older Git history, native staged/unstaged
-reads, the configured local model, cross-session recall and original links,
-clipped-patch investigation, and pause/revocation/restart. Qualification of
-these new paths is pending the actual Windows run.
+The separate checkout coordinator is exercised in integration fixtures.
+Its registry grant and manifest have no effect on journal source enrollment.
+The historical checkout qualifier and administration scripts reject current
+profiles. Do not run them as installation or upgrade procedures.
 
 ---
 

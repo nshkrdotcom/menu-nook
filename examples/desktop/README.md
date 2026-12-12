@@ -159,7 +159,9 @@ J4 contract. The signed build, SQLite migration, local inference, and native
 walkthrough remain required before claiming platform qualification.
 
 
-## WM-16 integration: Windows qualification and daily use
+## Historical WM-16 checkout fixture
+
+The following walkthrough applies only to the standalone checkout fixture.
 
 Use the installed private profile, not the older `NOOK_JARVIS_PROJECT`
 WebSocket mode. J4 reports only control state. Qualification of real desktop
@@ -213,26 +215,20 @@ not erased. This actual native walkthrough is separate from the synthetic
 Windows smoke; no long soak or multimodal work is required.
 
 
-### Automatic changed-file evidence
+## Reviewing retained tasks
 
-The existing private console exposes **Allow automatic changed-file evidence
-for this checkout** for enrolled projects. This explicit permission enables
-local bounded changed-resource evidence and retention during ordinary work
-with a pinned checkout, armed activity and the qualified automatic model.
-No per-file or application setup, manual scan, manual cognition or forced
-idle is required. Deployment preserves the existing profile and model.
-Revocation stops new acquisition; forgetting retained records is separate.
+In the paired console open **Tasks** and select **Review resumption evidence**.
+Leave both fields empty for current knowledge through now. To review a
+previous result, enter its admission cut and an ISO 8601 time with an
+explicit offset, for example `2026-12-11T10:00:00-10:00`. The cut excludes
+later discoveries even when their effective dates are earlier. The review
+distinguishes owner declarations from inference and lists dated original
+support and open questions. Current permissions and retention still apply.
+Undated claims have a separate unresolved section in the working view.
 
-## Integrated private Jarvis work memory
+## Checkout fixture scope
 
-The enrolled private profile and existing checkout grants drive independent
-forward and backward history, split staged/unstaged observations, bounded
-follow-up reads, durable archive and local structured-model understanding.
-Ordinary `/jarvis` provides questions, original-evidence links, corrections,
-resource threads and paged retained memory; settings and diagnostics remain
-separate. No desktop capture, editor selection or manual idle gate is required.
-All reads and answers remain within existing scope, persistent pause and
-session checks. The root integrated qualifier preserves a private backup,
-qualifies the model and native operations, records executed gate receipts for
-exact revisions, and installs login startup registration. Actual D027 Windows
-qualification remains pending.
+The standalone checkout fixture runs a coordinator with an explicit checkout
+grant and a revalidated manifest. Its registry and legacy project panels are
+outside the installed journal supervision tree. The checkout smoke, admin
+and qualification scripts reject journal profiles.

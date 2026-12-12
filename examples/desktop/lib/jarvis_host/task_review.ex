@@ -1,0 +1,68 @@
+defmodule NookDesktop.JarvisHost.TaskReview do
+  @moduledoc "Owner-selected knowledge cut and effective time for a task review."
+
+  @latest 9_223_372_036_854_775_807
+
+  def bounds(%{"cut" => cut, "through" => through}, now) do
+    with {:ok, ordinal} <- ordinal(cut),
+         {:ok, until_us} <- instant(through, now) do
+      {:ok, ordinal, until_us}
+    else
+      _ -> {:error, :invalid_query}
+    end
+  end
+
+  def bounds(_, _), do: {:error, :invalid_query}
+
+  defp ordinal(""), do: {:ok, @latest}
+
+  defp ordinal(text) when is_binary(text) and byte_size(text) <= 19 do
+    case Integer.parse(text) do
+      {n, ""} when n in 0..@latest -> {:ok, n}
+      _ -> :invalid
+    end
+  end
+
+  defp ordinal(_), do: :invalid
+
+  defp instant("", now), do: {:ok, now}
+
+  defp instant(text, _) when is_binary(text) and byte_size(text) <= 40 do
+    with {:ok, utc, _offset} <- DateTime.from_iso8601(text),
+         do: {:ok, DateTime.to_unix(utc, :microsecond)}
+  end
+
+  defp instant(_, _), do: :invalid
+
+  def time(nil), do: "undated"
+
+  def time(us) do
+    case DateTime.from_unix(us, :microsecond) do
+      {:ok, instant} -> DateTime.to_iso8601(instant)
+      _ -> "outside calendar range"
+    end
+  end
+
+  def claims(items) do
+    Enum.map(items, fn %{field: field, value: value} ->
+      basis = if value["basis"] == "owner_declared", do: "owner declaration", else: "inferred"
+      ["<p><strong>", escape(field), "</strong> (", basis, ") ", escape(value["value"]), "</p>"]
+    end)
+  end
+
+  def questions(items) do
+    Enum.map(items, fn q ->
+      [
+        "<p>",
+        escape(q.value["text"]),
+        " &mdash; missing ",
+        escape(q.value["missing_fact"]),
+        " (",
+        time(q.effective_us),
+        ")</p>"
+      ]
+    end)
+  end
+
+  defp escape(text), do: text |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
+end

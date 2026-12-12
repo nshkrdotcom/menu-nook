@@ -2,6 +2,7 @@ defmodule NookDesktop.JarvisHost.Console do
   @moduledoc "Private ordinary HTTP forms. No private LiveView socket or legacy provider action."
   import Plug.Conn
   alias NookDesktop.JarvisHost, as: H
+  alias NookDesktop.JarvisHost.TaskReview
   @server NookDesktop.Jarvis
   @cookie "_nook_jarvis"
   @max_body 16_384
@@ -357,15 +358,28 @@ defmodule NookDesktop.JarvisHost.Console do
     respond(conn, 200, [
       "<h1>Resumption evidence</h1><p>",
       e(view.basis),
-      " · cut ",
+      " through ",
+      TaskReview.time(view.until_us),
+      " at admission cut ",
       e(view.cut),
-      "</p>",
-      Enum.map(view.claims, fn c ->
-        ["<p>", e(c.field), ": ", e(JSON.encode!(c.value)), "</p>"]
-      end),
+      ". Last revision effective ",
+      TaskReview.time(view.effective_us),
+      ".</p>",
+      TaskReview.claims(view.claims),
+      "<h2>Open questions</h2>",
+      TaskReview.questions(view.questions),
       "<h2>Original support</h2>",
+      if(view.more_originals, do: "<p>Showing the latest 32 originals.</p>", else: ""),
       Enum.map(view.originals, fn o ->
-        ["<p>", e(o.id), " · ", e(o.kind), " · ", e(o.occurred_us), "</p>"]
+        [
+          "<p>",
+          e(o.kind),
+          " &middot; ",
+          TaskReview.time(o.occurred_us),
+          " &middot; ",
+          e(o.id),
+          "</p>"
+        ]
       end),
       "<p><a href='/jarvis'>Back to current work</a></p>"
     ])
@@ -587,17 +601,10 @@ defmodule NookDesktop.JarvisHost.Console do
     end
   end
 
-  defp action("resume_task", _, %{"task" => task}, token) do
-    case H.Session.resume_task(
-           token,
-           "desktop",
-           task,
-           9_223_372_036_854_775_807,
-           System.system_time(:microsecond)
-         ) do
-      {:ok, result} -> {:task_resume, result}
-      error -> error
-    end
+  defp action("resume_task", _, %{"task" => task} = params, token) do
+    with {:ok, cut, until_us} <- TaskReview.bounds(params, System.system_time(:microsecond)),
+         {:ok, result} <- H.Session.resume_task(token, "desktop", task, cut, until_us),
+         do: {:task_resume, result}
   end
 
   defp action("synthesize_answer", _, %{"question" => question}, token) do
@@ -1091,28 +1098,23 @@ defmodule NookDesktop.JarvisHost.Console do
             else:
               "<p>No accepted interpretation. Recording and measured work do not depend on the model.</p>"
           ),
-          "<h3>Unresolved inferred tasks</h3>",
+          "<h3>Tasks</h3>",
           Enum.map(view.tasks, fn task ->
             [
               "<details><summary>",
               e(task.id),
               " · ",
               e(task.status),
-              "</summary><pre>",
+              "</summary>",
+              TaskReview.claims(task.claims),
+              if(task.undated == [],
+                do: "",
+                else: ["<h4>Undated, unresolved</h4>", TaskReview.claims(task.undated)]
+              ),
+              TaskReview.questions(task.questions),
+              "<details><summary>Revision details</summary><pre>",
               e(JSON.encode!(task.body)),
-              "</pre>",
-              Enum.map(task.claims, fn claim ->
-                ["<p>", e(claim.field), ": ", e(JSON.encode!(claim.value)), "</p>"]
-              end),
-              Enum.map(task.questions, fn question ->
-                [
-                  "<p>Question (",
-                  e(question.status),
-                  "): ",
-                  e(JSON.encode!(question.value)),
-                  "</p>"
-                ]
-              end),
+              "</pre></details>",
               ordinary_form(
                 session,
                 nil,
@@ -1143,7 +1145,9 @@ defmodule NookDesktop.JarvisHost.Console do
                 session,
                 nil,
                 "resume_task",
-                hidden("task", task.id),
+                hidden("task", task.id) <>
+                  "<label>Known by admission cut <input name='cut' inputmode='numeric' maxlength='19' placeholder='Latest'></label>" <>
+                  "<label>Effective through <input name='through' maxlength='40' placeholder='Now or ISO 8601 with offset'></label>",
                 "Review resumption evidence"
               ),
               "</details>"

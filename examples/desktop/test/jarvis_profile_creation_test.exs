@@ -102,26 +102,6 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     assert :ok = Database.close(again.db)
   end
 
-  test "service selection and purpose enrollment are independent" do
-    stream = {"desktop", "native", "measured"}
-
-    config =
-      JournalProfile.configured(
-        %{dir: "/fixture", helper: nil, model: nil, models: [], qualified_models: []},
-        %{}
-      )
-
-    assert %{saved_read: false, interpret_granted: false, project: false} =
-             config.live_grants[stream]
-
-    {_, grants} =
-      JournalProfile.source_purposes(config.descriptors, config.live_grants, [
-        %{"stream" => Tuple.to_list(stream), "purposes" => ["saved_read"]}
-      ])
-
-    assert %{saved_read: true, interpret_granted: false, project: false} = grants[stream]
-  end
-
   test "protected creation intent recovers before manifest publication" do
     config = fixture()
     root = config.dir

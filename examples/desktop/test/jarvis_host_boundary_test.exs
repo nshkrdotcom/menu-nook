@@ -99,6 +99,46 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     assert {:error, :invalid_checkout} = Scanner.validate("relative/path", %{})
   end
 
+  test "task review bounds distinguish effective time from what was known" do
+    alias NookDesktop.JarvisHost.TaskReview
+
+    assert {:ok, 9_223_372_036_854_775_807, 50} =
+             TaskReview.bounds(%{"cut" => "", "through" => ""}, 50)
+
+    assert {:ok, 12, 123} =
+             TaskReview.bounds(
+               %{"cut" => "12", "through" => "1970-01-01T01:00:00.000123+01:00"},
+               50
+             )
+
+    assert TaskReview.time(123) == "1970-01-01T00:00:00.000123Z"
+
+    for {cut, through} <- [
+          {"-1", ""},
+          {"3a", ""},
+          {"9223372036854775808", ""},
+          {"", "2026-01-01T01:02:03"}
+        ] do
+      assert {:error, :invalid_query} =
+               TaskReview.bounds(%{"cut" => cut, "through" => through}, 50)
+    end
+  end
+
+  test "task review distinguishes owner declarations and escapes interpreted content" do
+    alias NookDesktop.JarvisHost.TaskReview
+
+    claims = [
+      %{field: "objective", value: %{"basis" => "owner_declared", "value" => "A&B"}},
+      %{field: "blocker", value: %{"value" => "<hidden>"}}
+    ]
+
+    questions = [%{effective_us: nil, value: %{"text" => "Why?", "missing_fact" => "<cause>"}}]
+    html = IO.iodata_to_binary([TaskReview.claims(claims), TaskReview.questions(questions)])
+    assert html =~ "(owner declaration) A&amp;B"
+    assert html =~ "(inferred) &lt;hidden&gt;"
+    assert html =~ "&lt;cause&gt; (undated)"
+  end
+
   test "civil time requires an explicit offset and resolves exact UTC" do
     assert {:error, _} =
              Console.reminder("project", %{"due" => "2030-11-03T01:30:00", "label" => "review"})
