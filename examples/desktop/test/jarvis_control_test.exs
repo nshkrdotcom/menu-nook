@@ -242,46 +242,7 @@ defmodule NookDesktop.JarvisControlTest do
     live = {"desktop", "native", "live"}
     profile = H.JournalProfile.configured(base, %{})
 
-    exchange = fn key, request ->
-      case String.split(request, " ") do
-        ["J4", "H", host, seq, _, challenge, verb | _] ->
-          tail =
-            case verb do
-              "hello" -> "7 arming -"
-              "disarm" -> "8 disarmed -"
-              "card" -> "7 card #{Enum.at(String.split(request, " "), 9)} accepted"
-              _ -> "7 armed " <> ControlFixture.digest(code)
-            end
-
-          body = "J4 N #{host} #{seq} #{boot} #{challenge} #{tail}"
-          {:ok, body <> " " <> H.Wire.mac(key, body) <> "\n"}
-
-        ["J5", "H", host, ^boot, "7", seq, "live", pos, "0", "0", "0", _] ->
-          send(parent, {:focus_request, pos, self()})
-
-          receive do
-            {:observation, window, role, target} ->
-              ref = "f" <> pos
-              event = %{ref: ref, occurrence: ref, role: role, target: target, observed_us: 123}
-
-              payload =
-                JSON.encode!(%{
-                  boot: boot,
-                  epoch: 7,
-                  window: window,
-                  first_seq: String.to_integer(pos),
-                  events: [event]
-                })
-
-              signed =
-                "J5 N #{host} #{boot} 7 #{seq} live #{pos} 1 #{byte_size(payload)} 0\n" <> payload
-
-              {:ok, signed <> H.Wire.mac(key, signed)}
-          after
-            1500 -> {:error, :timeout}
-          end
-      end
-    end
+    exchange = native_exchange(boot, code, parent)
 
     config =
       Map.merge(base, %{
@@ -453,4 +414,156 @@ defmodule NookDesktop.JarvisControlTest do
     assert {:error, _} = H.LiveSource.read(source, spec, read)
     refute_received :opened
   end
+
+  defp native_exchange(boot, code, parent) do
+    fn key, request ->
+      case String.split(request, " ") do
+        ["J4", "H", host, seq, _, challenge, verb | _] ->
+          tail = control_reply(verb, request, code)
+
+          body = "J4 N #{host} #{seq} #{boot} #{challenge} #{tail}"
+          {:ok, body <> " " <> H.Wire.mac(key, body) <> "\n"}
+
+        ["J5", "H", host, ^boot, "7", seq, "live", pos, "0", "0", "0", _] ->
+          observation_reply(parent, key, host, boot, seq, pos)
+      end
+    end
+  end
+
+  defp control_reply("hello", _, _), do: "7 arming -"
+  defp control_reply("disarm", _, _), do: "8 disarmed -"
+
+  defp control_reply("card", request, _),
+    do: "7 card #{Enum.at(String.split(request, " "), 9)} accepted"
+
+  defp control_reply(verb, _, code) when verb in ["poll", "confirm_arm"],
+    do: "7 armed " <> ControlFixture.digest(code)
+
+  defp observation_reply(parent, key, host, boot, seq, pos) do
+    send(parent, {:focus_request, pos, self()})
+
+    receive do
+      {:observation, window, role, target} ->
+        ref = "f" <> pos
+        event = %{ref: ref, occurrence: ref, role: role, target: target, observed_us: 123}
+
+        payload =
+          JSON.encode!(%{
+            boot: boot,
+            epoch: 7,
+            window: window,
+            first_seq: String.to_integer(pos),
+            events: [event]
+          })
+
+        signed =
+          "J5 N #{host} #{boot} 7 #{seq} live #{pos} 1 #{byte_size(payload)} 0\n" <> payload
+
+        {:ok, signed <> H.Wire.mac(key, signed)}
+    after
+      1500 -> {:error, :timeout}
+    end
+  end
+
+  @tag :live
+  @tag :slow
+  @tag :tmp_dir
+  @tag timeout: 120_000
+  @tag reason:
+         "A real local completion must settle through the live gate without supplying a conclusion."
+  test "local activity interpretation settles retry, queued and ambiguous input before an owner question",
+       %{tmp_dir: dir} do
+    {:ok, _} = Application.ensure_all_started(:ollixir)
+    model = "qwen3:14b"
+    digest = "6e23a45274aa3419b5d322185219cd5220a182bb78ff1aa6bd97040229fbaf97"
+
+    {:ok, %{status: 200, body: %{"models" => models}}} =
+      Req.get("http://127.0.0.1:11434/api/tags", redirect: false, retry: false)
+
+    assert Enum.any?(models, &(&1["name"] == model and &1["digest"] == digest))
+
+    stream = {"desktop", "native", "live"}
+
+    base = %{
+      dir: dir,
+      path: Path.join(dir, "jarvis.sqlite3"),
+      helper: nil,
+      model: model,
+      models: [model],
+      qualified_models: [model],
+      git: nil
+    }
+
+    settings = %{
+      "context_model_digest" => digest,
+      "source_purposes" => [%{"stream" => Tuple.to_list(stream), "purposes" => ["interpret"]}]
+    }
+
+    profile = H.JournalProfile.configured(base, settings)
+    grant = Map.put(profile.live_grants[stream], :reader, self())
+    code = H.id()
+    boot = H.id()
+    host = self()
+    exchange = native_exchange(boot, code, host)
+
+    run = fn key, input ->
+      reply = exchange.(key, input)
+      if String.contains?(input, " poll "), do: send(host, :ready)
+      reply
+    end
+
+    start_supervised!(
+      {H.Supervisor, Map.merge(base, %{exchange: run, live_grants: %{stream => grant}})}
+    )
+
+    assert_receive :ready, 3000
+    {:ok, session} = H.Session.pair(code)
+    gate = H.ProfileOwner.instance()
+    handler = make_ref()
+
+    :ok =
+      :telemetry.attach(handler, [:jarvis, :live, :settled], &__MODULE__.settled/4, {host, gate})
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    for {roles, expected} <- [
+          {~w(invoke blocker invoke), :retry},
+          {~w(invoke queue_ack), :queued},
+          {~w(interaction interaction interaction), :unresolved}
+        ] do
+      {:ok, source} = H.LiveSource.open(gate, stream)
+      window = H.id()
+      target = H.id()
+
+      Enum.reduce(roles, 1, fn role, first ->
+        ref = "f#{first}"
+
+        event = %{
+          role: role,
+          ref: ref,
+          occurrence: ref,
+          target: if(role == "interaction", do: nil, else: target),
+          observed_us: first
+        }
+
+        input =
+          JSON.encode!(%{boot: boot, epoch: 7, first_seq: first, window: window, events: [event]})
+
+        assert {:ok, %{next_seq: next}} =
+                 H.LiveSource.read(source, grant.capture, fn _ -> {:ok, input} end)
+
+        next
+      end)
+
+      assert_receive :settled, 22_000
+
+      assert {:ok, [%{model: :accepted, relation: ^expected, completion: :unknown}]} =
+               H.Session.activity(session.token)
+    end
+
+    assert :ok = H.Activity.pause()
+  end
+
+  def settled(_, _, %{instance: instance}, {parent, instance}), do: send(parent, :settled)
+  def settled(_, _, _, _), do: :ok
 end

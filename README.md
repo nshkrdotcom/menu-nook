@@ -243,6 +243,24 @@ Test serialization without touching the installation from the repository root
 with `./scripts/build-desktop.ps1 -Test`. The Windows settings case invokes
 the encoder and checks the resulting grants through the paired host.
 
+The live activity check requires a running local Ollama on loopback port
+11434 with `qwen3:14b` already present at the digest in
+`examples/desktop/test/jarvis_control_test.exs`. It makes no downloads.
+After `./scripts/build-desktop.ps1 -Test`, use the paired stage printed
+by the script. From its `examples/desktop` directory in the same build
+toolchain run the following in a fresh PowerShell process.
+
+```powershell
+$env:MIX_TARGET = 'host'
+$env:MIX_ENV = 'test'
+mix test test/jarvis_control_test.exs --include live --include slow --warnings-as-errors
+```
+
+The test uses synthetic event roles and a temporary host, with the actual
+local model and paired session. The test directory is managed by ExUnit.
+Ollama may keep the already installed model in memory until its normal idle
+timeout. No installed profile or real desktop is used.
+
 For a paired release, check out the exact sibling Jarvis revision specified
 in `jarvis-pair.json`. Both trees must have committed tracked changes.
 Run `./scripts/build-desktop.ps1` with the configured development signer,
