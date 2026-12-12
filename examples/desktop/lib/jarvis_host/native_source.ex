@@ -1,5 +1,5 @@
 defmodule NookDesktop.JarvisHost.NativeSource do
-  @moduledoc "Authenticated J5 reader for volatile focus and independent retained pages."
+  @moduledoc "Authenticated J5 reader for volatile activity and independent retained pages."
   alias NookDesktop.JarvisHost, as: H
   @max 65_536
   @max_seq 9_223_372_036_854_775_807
@@ -24,16 +24,16 @@ defmodule NookDesktop.JarvisHost.NativeSource do
   def init(_, _, _), do: {:error, :unavailable}
 
   def next(state, %{next_seq: seq} = cursor, %{locator: :foreground} = spec) do
-    with {:ok, %{status: "focus", first: ^seq, body: bytes}} <-
-           request(state, "focus", [seq, 0, 0, 0]),
+    with {:ok, %{status: "live", first: ^seq, body: bytes}} <-
+           request(state, "live", [seq, 0, 0, 0]),
          true <- byte_size(bytes) <= spec.wire,
          {:ok, ^seq, %{events: [event]} = packet} <- H.LiveSource.packet(bytes, cursor, spec),
-         true <- event.role in [:focus, :gap] do
-      key = {event.role, event.context}
+         true <- valid_observation?(event) do
+      key = {if(event.role == :invoke, do: :focus, else: event.role), event.context}
       now = System.monotonic_time(:millisecond)
 
       case state.last do
-        {^key, seen} when now - seen < 30_000 -> :empty
+        {^key, seen} when event.role == :focus and now - seen < 30_000 -> :empty
         _ -> {:live, packet, %{state | last: {key, now}}}
       end
     else
@@ -61,6 +61,19 @@ defmodule NookDesktop.JarvisHost.NativeSource do
         {:error, :unavailable}
     end
   end
+
+  defp valid_observation?(%{role: :gap, context: {_, "unknown", _}, target: nil}), do: true
+
+  defp valid_observation?(%{role: role, context: {_, window, _}, target: target})
+       when role in [:focus, :invoke] do
+    opaque?(window) and
+      ((role == :focus and is_nil(target)) or (role == :invoke and opaque?(target)))
+  end
+
+  defp valid_observation?(_), do: false
+
+  defp opaque?(id),
+    do: is_binary(id) and byte_size(id) == 32 and Regex.match?(~r/\A[0-9a-f]+\z/, id)
 
   def ack(state, page) do
     case request(state, "ack", [
@@ -100,7 +113,7 @@ defmodule NookDesktop.JarvisHost.NativeSource do
          true <-
            session == state.session and boot == state.boot and
              epoch == Integer.to_string(state.epoch) and seq == Integer.to_string(sequence),
-         true <- status in ~w(page focus empty committed unavailable),
+         true <- status in ~w(page live empty committed unavailable),
          {:ok, first} <- number(first, @max_seq),
          {:ok, count} <- number(count, 4_294_967_295),
          {:ok, length} <- number(length, @max),
@@ -123,7 +136,7 @@ defmodule NookDesktop.JarvisHost.NativeSource do
     end
   end
 
-  defp valid_body?("focus", first, count, length, _, checksum),
+  defp valid_body?("live", first, count, length, _, checksum),
     do: first in 1..(@max_seq - 1) and count == 1 and length in 1..1024 and checksum == 0
 
   defp valid_body?("page", first, count, length, body, checksum) do

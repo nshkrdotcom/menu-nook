@@ -1176,10 +1176,47 @@ defmodule NookDesktop.JarvisHost.Console do
     do: ["<p>Foreground unavailable at ", TaskReview.time(time), ".</p>"]
 
   defp measurement(%{role: :focus, window: window, observed_us: time}),
-    do: ["<p>Foreground window ", e(String.slice(window, 0, 12)), " at ", TaskReview.time(time), ".</p>"]
+    do: [
+      "<p>Foreground window ",
+      e(String.slice(window, 0, 12)),
+      " at ",
+      TaskReview.time(time),
+      ".</p>"
+    ]
+
+  defp measurement(%{role: :invoke, window: window, observed_us: time}),
+    do: [
+      "<p>Control invoked in window ",
+      e(String.slice(window, 0, 12)),
+      " at ",
+      TaskReview.time(time),
+      ". Outcome unknown.</p>"
+    ]
 
   defp measurement(%{count: count, observed_us: time}),
     do: ["<p>Observed ", e(count), " events through ", TaskReview.time(time), ".</p>"]
+
+  defp recent_observations([_]), do: []
+
+  defp recent_observations(rows) do
+    [
+      "<details><summary>Recent observations</summary><ol>",
+      Enum.map(rows, fn row ->
+        [
+          "<li>",
+          TaskReview.time(row.observed_us),
+          " ",
+          e(row.role),
+          " ",
+          e(String.slice(row.window, 0, 12)),
+          " (",
+          e(row.ref),
+          ")</li>"
+        ]
+      end),
+      "</ol></details>"
+    ]
+  end
 
   defp live_summary(session) do
     activity =
@@ -1197,6 +1234,7 @@ defmodule NookDesktop.JarvisHost.Console do
 
               [
                 measurement(row.measured),
+                recent_observations(row.measured.recent),
                 "<p>",
                 label,
                 "</p><small>Local model ",

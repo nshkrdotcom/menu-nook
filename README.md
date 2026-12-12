@@ -220,11 +220,11 @@ be bounded by admission cut and effective time. See the
 [Desktop guide](examples/desktop/README.md#reviewing-retained-tasks).
 
 The tray starts disarmed. Choose **Resume desktop observation** to enable
-foreground sampling. Pair the console and open **Current activity** to see the
-most recent opaque window ID and observation time. A new arm assigns new IDs.
+foreground sampling and Windows accessibility invocation notifications. Pair the console and open **Current activity** to see the
+most recent opaque window ID, control invocations and observation times. A new arm assigns new IDs.
 **Pause desktop observation** revokes the reader and clears live results.
 These samples carry no title, typed text or image and stay out of the journal.
-Sampling can miss short transitions. A gap means the foreground could not
+Sampling can miss short transitions. Only controls that raise an invocation\nevent provide this evidence. The reader reports a gap if its bounded queue\noverflows. Repeated invocations alone do not establish a retry. A gap means the foreground could not
 be verified. A window change gives no evidence of intent or completion.
 
 For a paired release, check out the exact sibling Jarvis revision specified

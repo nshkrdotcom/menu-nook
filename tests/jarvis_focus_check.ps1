@@ -4,7 +4,8 @@ try {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
     $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
-    $compile = 'cl /nologo /TC /std:c17 /W4 /WX /DUNICODE /D_UNICODE /Foout\\ /Feout\jarvis-focus-check.exe tests\jarvis_focus_check.c src\jarvis_wire.c src\jarvis_review_wire.c src\jarvis_observe_wire.c src\jarvis_delivery.c vendor\yyjson\yyjson.c /link user32.lib gdi32.lib shell32.lib advapi32.lib bcrypt.lib winhttp.lib wtsapi32.lib iphlpapi.lib ws2_32.lib comctl32.lib'
+    [void](New-Item -ItemType Directory -Force -Path 'out\focus-objects')
+    $compile = 'cl /nologo /TC /std:c17 /W4 /WX /DUNICODE /D_UNICODE /Foout\focus-objects\\ /Feout\jarvis-focus-check.exe tests\jarvis_focus_check.c src\jarvis_wire.c src\jarvis_review_wire.c src\jarvis_observe_wire.c src\jarvis_delivery.c vendor\yyjson\yyjson.c /link user32.lib gdi32.lib shell32.lib advapi32.lib bcrypt.lib winhttp.lib wtsapi32.lib iphlpapi.lib ws2_32.lib comctl32.lib'
     & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $compile)
     if ($LASTEXITCODE) { throw 'Native focus fixture did not compile.' }
     & ./out/jarvis-focus-check.exe

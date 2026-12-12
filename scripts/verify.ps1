@@ -25,7 +25,9 @@ try {
     $vswhere = Join-Path $programFiles 'Microsoft Visual Studio\Installer\vswhere.exe'
     $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
     $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
-    $compile = 'cl /nologo /TC /std:c17 /W4 /WX /DUNICODE /D_UNICODE /Foout\\ /Feout\capture-wake-check.exe tests\capture_wake_check.c vendor\yyjson\yyjson.c /link user32.lib gdi32.lib advapi32.lib wtsapi32.lib shell32.lib'
+    $objects = Join-Path $root 'out\verify-objects'
+    [void](New-Item -ItemType Directory -Force -Path $objects)
+    $compile = 'cl /nologo /TC /std:c17 /W4 /WX /DUNICODE /D_UNICODE /Foout\\verify-objects\\ /Feout\capture-wake-check.exe tests\capture_wake_check.c vendor\yyjson\yyjson.c /link user32.lib gdi32.lib advapi32.lib wtsapi32.lib shell32.lib'
     & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $compile)
     if ($LASTEXITCODE) { throw 'Native capture fixture did not compile.' }
     $signConfig = Join-Path $env:USERPROFILE '.config\menu-nook\development-signing.json'
@@ -39,30 +41,32 @@ try {
     & ./tests/control_check.ps1 -VcVars $vcvars
     if ($LASTEXITCODE) { throw 'Native control fixture failed.' }
 
-    $wireCompile = 'cl /nologo /TC /std:c17 /W4 /WX /DYYJSON_READER_DEPTH_LIMIT=32 /DYYJSON_DISABLE_WRITER /DYYJSON_DISABLE_UTILS /Foout\\ /Feout\jarvis-wire-check.exe tests\jarvis_wire_check.c src\jarvis_wire.c vendor\yyjson\yyjson.c'
+    $wireCompile = 'cl /nologo /TC /std:c17 /W4 /WX /DYYJSON_READER_DEPTH_LIMIT=32 /DYYJSON_DISABLE_WRITER /DYYJSON_DISABLE_UTILS /Foout\\verify-objects\\ /Feout\jarvis-wire-check.exe tests\jarvis_wire_check.c src\jarvis_wire.c vendor\yyjson\yyjson.c'
     & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $wireCompile)
     if ($LASTEXITCODE) { throw 'Jarvis wire fixture did not compile.' }
     & ./out/jarvis-wire-check.exe
     if ($LASTEXITCODE) { throw 'Jarvis wire fixture failed.' }
-    $reviewCompile = 'cl /nologo /TC /std:c17 /W4 /WX /Foout\\ /Feout\jarvis-review-wire-check.exe tests\jarvis_review_wire_check.c src\jarvis_review_wire.c'
+    $reviewCompile = 'cl /nologo /TC /std:c17 /W4 /WX /Foout\\verify-objects\\ /Feout\jarvis-review-wire-check.exe tests\jarvis_review_wire_check.c src\jarvis_review_wire.c'
     & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $reviewCompile)
     if ($LASTEXITCODE) { throw 'Jarvis review wire fixture did not compile.' }
     & ./out/jarvis-review-wire-check.exe
     if ($LASTEXITCODE) { throw 'Jarvis review wire fixture failed.' }
 
 
-    $deliveryCompile = 'cl /nologo /TC /std:c17 /W4 /WX /Foout\\ /Feout\jarvis-delivery-wire-check.exe tests\jarvis_delivery_check.c src\jarvis_delivery.c'
+    $deliveryCompile = 'cl /nologo /TC /std:c17 /W4 /WX /Foout\\verify-objects\\ /Feout\jarvis-delivery-wire-check.exe tests\jarvis_delivery_check.c src\jarvis_delivery.c'
     & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $deliveryCompile)
     if ($LASTEXITCODE) { throw 'Jarvis delivery wire fixture did not compile.' }
     & ./out/jarvis-delivery-wire-check.exe
     if ($LASTEXITCODE) { throw 'Jarvis delivery wire fixture failed.' }
 
 
-    $observeCompile = 'cl /nologo /TC /std:c17 /W4 /WX /Foout\ /Feout\jarvis-observe-wire-check.exe tests\jarvis_observe_wire_check.c src\jarvis_observe_wire.c'
+    $observeCompile = 'cl /nologo /TC /std:c17 /W4 /WX /Foout\\verify-objects\\ /Feout\jarvis-observe-wire-check.exe tests\jarvis_observe_wire_check.c src\jarvis_observe_wire.c'
     & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $observeCompile)
     if ($LASTEXITCODE) { throw 'Jarvis observation wire fixture did not compile.' }
     & ./out/jarvis-observe-wire-check.exe
     if ($LASTEXITCODE) { throw 'Jarvis observation wire fixture failed.' }
+
+    if ($captureResult) { throw 'Native capture fixture failed.' }
 
     . ./scripts/nook-lifecycle.ps1
     $nook = New-NookContext $root
@@ -113,4 +117,3 @@ try {
     }
     Pop-Location
 }
-if ($captureResult) { throw 'Native capture fixture failed.' }

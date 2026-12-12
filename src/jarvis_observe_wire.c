@@ -46,9 +46,9 @@ bool observe_decode(const char *body, size_t size, JarvisObserve *out)
     if (!strcmp(fields[6], "read")) {
         if (f.first || n || len || crc) return false;
         f.verb = OBS_READ;
-    } else if (!strcmp(fields[6], "focus")) {
+    } else if (!strcmp(fields[6], "live")) {
         if (!f.first || f.first >= INT64_MAX || n || len || crc) return false;
-        f.verb = OBS_FOCUS;
+        f.verb = OBS_LIVE;
     } else if (!strcmp(fields[6], "ack")) {
         if (!f.first || !n || !len || f.first > (uint64_t)INT64_MAX - n) return false;
         f.verb = OBS_ACK;
@@ -79,19 +79,21 @@ static bool checkpoint(char out[40], uint64_t sequence)
     return true;
 }
 
-size_t observe_focus(char *body, size_t capacity, const JarvisObserve *f,
-                     const char *window, uint64_t utc_us)
+size_t observe_live(char *body, size_t capacity, const JarvisObserve *f,
+                     const char *window, const char *target, uint64_t utc_us)
 {
-    if (!body || !capacity || !f || f->verb != OBS_FOCUS || !hex32(f->boot) ||
+    if (!body || !capacity || !f || f->verb != OBS_LIVE || !hex32(f->boot) ||
         !f->epoch || !f->first || f->first >= INT64_MAX || !utc_us || utc_us >= INT64_MAX ||
-        (window && !hex32(window))) return 0;
+        (window && !hex32(window)) || (target && (!window || !hex32(target)))) return 0;
+    const char *quote = target ? "\"" : "";
     int n = snprintf(body, capacity,
         "{\"boot\":\"%s\",\"epoch\":%" PRIu64 ",\"first_seq\":%" PRIu64 ","
         "\"window\":\"%s\",\"events\":[{\"ref\":\"f%" PRIu64 "\","
-        "\"occurrence\":\"f%" PRIu64 "\",\"role\":\"%s\",\"target\":null,"
+        "\"occurrence\":\"f%" PRIu64 "\",\"role\":\"%s\",\"target\":%s%s%s,"
         "\"observed_us\":%" PRIu64 "}]}",
         f->boot, f->epoch, f->first, window ? window : "unknown",
-        f->first, f->first, window ? "focus" : "gap", utc_us);
+        f->first, f->first, target ? "invoke" : window ? "focus" : "gap",
+        quote, target ? target : "null", quote, utc_us);
     return n > 0 && (size_t)n < capacity ? (size_t)n : 0;
 }
 
