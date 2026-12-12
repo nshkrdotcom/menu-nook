@@ -41,6 +41,21 @@ int main(void)
     HDESK old = GetThreadDesktop(GetCurrentThreadId());
     HDESK test = CreateDesktopW(name, NULL, NULL, 0, GENERIC_ALL, NULL);
     if (!test || !SetThreadDesktop(test)) return 1;
+    /* Polling an unlocked session alone must never request consent. */
+    InitializeCriticalSection(&guard);
+    enabled = TRUE;
+    paused = TRUE;
+    revision = 1;
+    jarvis_native_sample(0);
+    if (!jarvis_native_paused() || arm_until) return 11;
+    jarvis_native_toggle_pause();
+    if (unlocked && (!arm_until || !paused)) return 12;
+    jarvis_native_revoke();
+    if (unlocked || !jarvis_native_paused() || arm_until) return 13;
+    jarvis_native_sample(0);
+    if (!jarvis_native_paused() || arm_until) return 14;
+    enabled = FALSE;
+    DeleteCriticalSection(&guard);
     int result = check_windows();
     SetThreadDesktop(old);
     CloseDesktop(test);

@@ -32,7 +32,7 @@
 static CRITICAL_SECTION guard;
 static HANDLE stop_event, server_thread, observation_thread;
 static ULONGLONG last_observation_request, last_focus_request;
-static BOOL enabled, paused, unlocked, launch_pending;
+static BOOL enabled, paused, unlocked;
 static WCHAR profile[MAX_PATH];
 static char boot[33], last_key[65], host_session[33];
 static ULONGLONG revision, last_request, arm_until, pair_until;
@@ -72,7 +72,6 @@ static BOOL random_hex(char *output, ULONG bytes)
 static void revoke_locked(void)
 {
     paused = TRUE;
-    launch_pending = FALSE;
     arm_until = pair_until = 0;
     SecureZeroMemory(pair_id, sizeof(pair_id));
     clear_card_locked();
@@ -652,7 +651,8 @@ BOOL jarvis_native_start(HWND window)
     stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
     revision = 1;
     paused = TRUE;
-    launch_pending = TRUE;
+    unlocked = FALSE;
+    arm_until = 0;
     enabled = TRUE;
     if (!stop_event || !(server_thread = CreateThread(NULL, 0, server, NULL, 0, NULL))) {
         if (stop_event) CloseHandle(stop_event);
@@ -743,13 +743,6 @@ void jarvis_native_sample(UINT event)
     if (before == revision) {
         unlocked = !strcmp(state, "active") || !strcmp(state, "idle");
         if (!unlocked && (!paused || arm_until || pair_until)) revoke_locked();
-        if (launch_pending) {
-            launch_pending = FALSE;
-            if (unlocked) {
-                ++revision;
-                arm_until = GetTickCount64() + 30000ULL;
-            }
-        }
     }
     LeaveCriticalSection(&guard);
     refresh_dialog();
@@ -761,10 +754,16 @@ void jarvis_native_toggle_pause(void)
     EnterCriticalSection(&guard);
     BOOL resume = paused && !arm_until;
     revoke_locked();
-    launch_pending = resume;
+    ULONGLONG requested = revision;
     LeaveCriticalSection(&guard);
-    if (resume) jarvis_native_sample(0);
-    else if (card_window) DestroyWindow(card_window);
+    if (!resume) {
+        if (card_window) DestroyWindow(card_window);
+        return;
+    }
+    jarvis_native_sample(0);
+    EnterCriticalSection(&guard);
+    if (unlocked && revision == requested) arm_until = GetTickCount64() + 30000ULL;
+    LeaveCriticalSection(&guard);
 }
 
 void jarvis_native_open(HWND window)

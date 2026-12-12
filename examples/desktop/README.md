@@ -138,8 +138,9 @@ No file scanner, screenshot/audio adapter or browser pairing is added here.
 
 In the installed private console, enroll and pin one checkout, select a
 configured local model (or deterministic only), and enable automatic reviews.
-These preferences are retained separately from native recording consent. The unlocked tray launch requests a bounded arm.
-After lock, pause or transport loss use Resume desktop observation.
+These preferences are retained separately from native recording consent. Launching the tray leaves recording disarmed.
+Choose **Resume desktop observation** to request a bounded arm on an unlocked
+desktop. Repeat after lock, pause or transport loss.
 Control messages cannot establish active time or close an activity session.
 The tray uses an amber pending dot and a
 green ready dot; left click or the keyboard selection opens the card. Copy,
