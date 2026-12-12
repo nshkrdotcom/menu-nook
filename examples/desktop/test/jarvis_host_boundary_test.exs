@@ -155,12 +155,13 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     answer = %{
       lexical_coverage: :limited,
       memory: :partial,
-      memory_coverage: %{eligible: 6, queried: 4, omitted: 2}
+      memory_coverage: %{eligible: 6, queried: 4, matched: 3, omitted: 2}
     }
 
     html = IO.iodata_to_binary(TaskReview.coverage(answer))
     assert html =~ "Local results are limited"
     assert html =~ "4 of 6 eligible segments"
+    assert html =~ "3 returned source references"
     assert html =~ "2 were unavailable or skipped"
     assert html =~ "complete source references"
 

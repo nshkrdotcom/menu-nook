@@ -68,13 +68,15 @@ defmodule NookDesktop.JarvisHost.TaskReview do
 
   defp memory_summary(nil), do: []
 
-  defp memory_summary(%{eligible: total, queried: queried, omitted: skipped}) do
+  defp memory_summary(%{eligible: total, queried: queried, matched: matched, omitted: skipped}) do
     [
-      "<p>Memory search reached ",
+      "<p>Memory search attempted ",
       escape(to_string(queried)),
       " of ",
       escape(to_string(total)),
       " eligible segments. ",
+      escape(to_string(matched)),
+      " returned source references. ",
       escape(to_string(skipped)),
       " were unavailable or skipped.</p>"
     ]
