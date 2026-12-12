@@ -48,6 +48,14 @@ defmodule NookDesktop.JarvisProfileSettingsTest do
         %{}
       )
 
+    live = {"desktop", "native", "live"}
+
+    assert %{live_apply: true, capture: %{locator: :foreground, items: 1}} =
+             config.live_grants[live]
+
+    refute Map.has_key?(config.live_grants[live], :retain)
+    refute Enum.any?(config.descriptors, &(&1.stream == live))
+
     assert %{saved_read: false, interpret_granted: false, project: false} =
              config.live_grants[stream]
 

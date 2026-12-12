@@ -1172,6 +1172,15 @@ defmodule NookDesktop.JarvisHost.Console do
     ]
   end
 
+  defp measurement(%{role: :gap, observed_us: time}),
+    do: ["<p>Foreground unavailable at ", TaskReview.time(time), ".</p>"]
+
+  defp measurement(%{role: :focus, window: window, observed_us: time}),
+    do: ["<p>Foreground window ", e(String.slice(window, 0, 12)), " at ", TaskReview.time(time), ".</p>"]
+
+  defp measurement(%{count: count, observed_us: time}),
+    do: ["<p>Observed ", e(count), " events through ", TaskReview.time(time), ".</p>"]
+
   defp live_summary(session) do
     activity =
       case H.Session.activity(session.token) do
@@ -1187,6 +1196,7 @@ defmodule NookDesktop.JarvisHost.Console do
                 end
 
               [
+                measurement(row.measured),
                 "<p>",
                 label,
                 "</p><small>Local model ",

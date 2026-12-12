@@ -231,6 +231,65 @@ defmodule NookDesktop.JarvisControlTest do
     assert_received {:DOWN, ^monitor, :process, ^gate, :normal}
   end
 
+  test "armed host publishes foreground changes without an owner question and clears them on stop" do
+    parent = self()
+    boot = H.id()
+    code = H.id()
+    dir = Path.join(System.tmp_dir!(), H.id())
+    File.mkdir!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    base = %{dir: dir, path: Path.join(dir, "jarvis.sqlite3"), helper: nil, model: nil, git: nil}
+    live = {"desktop", "native", "live"}
+    profile = H.JournalProfile.configured(base, %{})
+
+    exchange = fn key, request ->
+      case String.split(request, " ") do
+        ["J4", "H", host, seq, _, challenge, verb | _] ->
+          tail = case verb do
+            "hello" -> "7 arming -"
+            "disarm" -> "8 disarmed -"
+            "card" -> "7 card #{Enum.at(String.split(request, " "), 9)} accepted"
+            _ -> "7 armed " <> ControlFixture.digest(code)
+          end
+          body = "J4 N #{host} #{seq} #{boot} #{challenge} #{tail}"
+          {:ok, body <> " " <> H.Wire.mac(key, body) <> "\n"}
+
+        ["J5", "H", host, ^boot, "7", seq, "focus", pos, "0", "0", "0", _] ->
+          send(parent, {:focus_request, pos, self()})
+          receive do
+            {:window, window} ->
+              ref = "f" <> pos
+              event = %{ref: ref, occurrence: ref, role: "focus", target: nil, observed_us: 123}
+              payload = JSON.encode!(%{boot: boot, epoch: 7, window: window,
+                first_seq: String.to_integer(pos), events: [event]})
+              signed = "J5 N #{host} #{boot} 7 #{seq} focus #{pos} 1 #{byte_size(payload)} 0\n" <> payload
+              {:ok, signed <> H.Wire.mac(key, signed)}
+          after
+            1500 -> {:error, :timeout}
+          end
+      end
+    end
+
+    config = Map.merge(base, %{exchange: exchange, live_grants: Map.take(profile.live_grants, [live]),
+                  sources: Map.take(profile.sources, [live])})
+    start_supervised!({H.Supervisor, config})
+    assert_receive {:focus_request, "1", worker}, 3000
+    assert {:ok, session} = H.Session.pair(code)
+    a = H.id()
+    b = H.id()
+    send(worker, {:window, a})
+    assert_receive {:focus_request, "2", ^worker}, 1500
+    assert {:ok, [%{measured: %{window: ^a, role: :focus, observed_us: 123},
+                    relation: :unresolved}]} = H.Session.activity(session.token)
+    send(worker, {:window, a})
+    assert_receive {:focus_request, "2", ^worker}, 1500
+    send(worker, {:window, b})
+    assert_receive {:focus_request, "3", ^worker}, 1500
+    assert {:ok, [%{measured: %{window: ^b}}]} = H.Session.activity(session.token)
+    assert :ok = H.Activity.pause()
+    assert {:error, _} = H.Session.activity(session.token)
+  end
+
   test "registered source waits for the exact arm reply and a paused view cannot disclose" do
     parent = self()
     boot = H.id()
@@ -323,7 +382,7 @@ defmodule NookDesktop.JarvisControlTest do
 
       rows =
         for {id, role} <- [{"a", "invoke"}, {"b", "blocker"}, {"c", "invoke"}] do
-          %{ref: id, role: role, occurrence: id, target: "export", frame: nil}
+          %{ref: id, role: role, occurrence: id, target: "export", observed_us: 42}
         end
 
       {:ok,
@@ -332,8 +391,6 @@ defmodule NookDesktop.JarvisControlTest do
          epoch: 7,
          window: "window",
          events: rows,
-         relation: "retry",
-         refs: ~w(a b c),
          first_seq: 1
        })}
     end

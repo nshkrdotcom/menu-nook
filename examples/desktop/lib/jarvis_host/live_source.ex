@@ -27,6 +27,7 @@ defmodule NookDesktop.JarvisHost.LiveSource do
   end
 
   @roles %{
+    "focus" => :focus,
     "invoke" => :invoke,
     "blocker" => :blocker,
     "queue_ack" => :queue_ack,
@@ -34,25 +35,21 @@ defmodule NookDesktop.JarvisHost.LiveSource do
     "interaction" => :interaction,
     "gap" => :gap
   }
-  @relations %{"retry" => :retry, "queued" => :queued, "unknown" => :unresolved}
 
-  defp packet(bytes, %{boot: boot, epoch: epoch}, %{scope: scope, locator: window, items: limit}) do
+  def packet(bytes, %{boot: boot, epoch: epoch}, %{scope: scope, locator: locator, items: limit}) do
     with {:ok,
           %{
             "boot" => ^boot,
             "epoch" => ^epoch,
-            "window" => ^window,
+            "window" => window,
             "events" => rows,
-            "relation" => relation,
-            "refs" => refs,
             "first_seq" => first
           } = data}
-         when map_size(data) == 7 <-
+         when map_size(data) == 5 <-
            JSON.decode(bytes),
+         true <- locator == :foreground or locator == window,
          true <- is_integer(first) and first > 0,
-         true <- is_list(rows) and length(rows) in 1..128 and length(rows) <= limit,
-         true <- is_list(refs) and length(refs) <= 3,
-         {:ok, kind} <- Map.fetch(@relations, relation) do
+         true <- is_list(rows) and length(rows) in 1..128 and length(rows) <= limit do
       events =
         Enum.map(rows, fn
           %{
@@ -60,7 +57,7 @@ defmodule NookDesktop.JarvisHost.LiveSource do
             "occurrence" => occurrence,
             "role" => role,
             "target" => target,
-            "frame" => frame
+            "observed_us" => time
           } = row
           when map_size(row) == 5 ->
             struct!(Jarvis.Core.ActivitySupport.Event,
@@ -69,11 +66,12 @@ defmodule NookDesktop.JarvisHost.LiveSource do
               role: Map.fetch!(@roles, role),
               target: target,
               context: {scope, window, epoch},
-              basis: if(is_nil(frame), do: :observed, else: {:vision, frame})
+              basis: :observed,
+              observed_us: time
             )
         end)
 
-      {:ok, first, %{relation: kind, refs: refs, events: events}}
+      {:ok, first, %{events: events}}
     else
       _ -> {:error, :invalid_packet}
     end

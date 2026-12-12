@@ -1,5 +1,5 @@
 defmodule NookDesktop.JarvisHost.NativeSource do
-  @moduledoc "Authenticated independent J5 native retained-delivery adapter."
+  @moduledoc "Authenticated J5 reader for volatile focus and independent retained pages."
   alias NookDesktop.JarvisHost, as: H
   @max 65_536
   @max_seq 9_223_372_036_854_775_807
@@ -13,7 +13,33 @@ defmodule NookDesktop.JarvisHost.NativeSource do
     {:ok, %{key: key, session: session, helper: helper, boot: boot, epoch: epoch}}
   end
 
+  def init(
+        %{transport: transport, boot: boot, epoch: epoch},
+        {"desktop", "native", "live"},
+        %{boot: boot, epoch: epoch, next_seq: 1}
+      ) do
+    {:ok, Map.merge(transport, %{boot: boot, epoch: epoch, last: nil})}
+  end
+
   def init(_, _, _), do: {:error, :unavailable}
+
+  def next(state, %{next_seq: seq} = cursor, %{locator: :foreground} = spec) do
+    with {:ok, %{status: "focus", first: ^seq, body: bytes}} <-
+           request(state, "focus", [seq, 0, 0, 0]),
+         true <- byte_size(bytes) <= spec.wire,
+         {:ok, ^seq, %{events: [event]} = packet} <- H.LiveSource.packet(bytes, cursor, spec),
+         true <- event.role in [:focus, :gap] do
+      key = {event.role, event.context}
+      now = System.monotonic_time(:millisecond)
+
+      case state.last do
+        {^key, seen} when now - seen < 30_000 -> :empty
+        _ -> {:live, packet, %{state | last: {key, now}}}
+      end
+    else
+      _ -> {:error, :unavailable}
+    end
+  end
 
   def next(state, _cursor, spec) do
     case request(state, "read", [0, 0, 0, 0]) do
@@ -53,10 +79,13 @@ defmodule NookDesktop.JarvisHost.NativeSource do
     data = Enum.join(["J5", "H", state.session, state.boot, state.epoch, seq, verb] ++ tail, " ")
     input = data <> " " <> H.Wire.mac(state.key, data) <> "\n"
 
-    with {:ok, raw} <-
-           H.Process.run(state.helper, ["--jarvis-observe"], input: input, timeout: 1_500) do
-      response(state, seq, raw)
-    end
+    with {:ok, raw} <- exchange(state, input), do: response(state, seq, raw)
+  end
+
+  defp exchange(%{exchange: run, key: key}, input) when is_function(run, 2), do: run.(key, input)
+
+  defp exchange(state, input) do
+    H.Process.run(state.helper, ["--jarvis-observe"], input: input, timeout: 1_500)
   end
 
   def response(state, sequence, raw)
@@ -71,17 +100,14 @@ defmodule NookDesktop.JarvisHost.NativeSource do
          true <-
            session == state.session and boot == state.boot and
              epoch == Integer.to_string(state.epoch) and seq == Integer.to_string(sequence),
-         true <- status in ~w(page empty committed unavailable),
+         true <- status in ~w(page focus empty committed unavailable),
          {:ok, first} <- number(first, @max_seq),
          {:ok, count} <- number(count, 4_294_967_295),
          {:ok, length} <- number(length, @max),
          {:ok, checksum} <- number(checksum, 4_294_967_295),
          true <- byte_size(body) == length,
          true <-
-           if(status == "page",
-             do: valid_page?(first, count, length, body, checksum),
-             else: first == 0 and count == 0 and length == 0 and checksum == 0
-           ) do
+           valid_body?(status, first, count, length, body, checksum) do
       {:ok, %{status: status, first: first, count: count, body: body}}
     else
       _ -> {:error, :invalid_frame}
@@ -97,8 +123,14 @@ defmodule NookDesktop.JarvisHost.NativeSource do
     end
   end
 
-  defp valid_page?(first, count, length, body, checksum) do
+  defp valid_body?("focus", first, count, length, _, checksum),
+    do: first in 1..(@max_seq - 1) and count == 1 and length in 1..1024 and checksum == 0
+
+  defp valid_body?("page", first, count, length, body, checksum) do
     first > 0 and count > 0 and first + count <= @max_seq and length > 0 and
       :erlang.crc32(body) == checksum
   end
+
+  defp valid_body?(_, first, count, length, _, checksum),
+    do: first == 0 and count == 0 and length == 0 and checksum == 0
 end

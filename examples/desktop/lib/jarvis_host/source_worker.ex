@@ -15,6 +15,7 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     :capacity,
     :unavailable,
     :committed,
+    :volatile,
     :retired,
     :coverage_gap,
     :exhausted
@@ -75,6 +76,7 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
         status(s, :reading)
 
         case s.source.adapter.next(s.adapter_state, s.cursor, s.spec) do
+          {:live, packet, next} -> publish_live(s, ticket, packet, next)
           {:ok, bytes, next} -> admit_page(%{s | adapter_state: next}, ticket, bytes)
           {:idle, next} -> {:idle, %{s | adapter_state: next}}
           other -> {other, s}
@@ -87,6 +89,20 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     Jarvis.release_page(s.gate, ticket)
   end
 
+  defp publish_live(s, ticket, packet, next) do
+    first = s.cursor.next_seq
+
+    case Jarvis.observe_live(s.gate, ticket, first, packet) do
+      {:ok, %{status: :volatile, first_seq: ^first, next_seq: seq}} ->
+        {{:ok, :volatile}, %{s | cursor: %{s.cursor | next_seq: seq}, adapter_state: next}}
+
+      error ->
+        {error, s}
+    end
+  end
+
+  defp schedule({{:ok, :volatile}, next}), do: later(next, :read, 250, :volatile)
+  defp schedule({:empty, %{spec: %{locator: :foreground}} = next}), do: later(next, :read, 250, :idle)
   defp schedule({:idle, next}), do: later(next, :read, 10, :idle)
   defp schedule({:empty, next}), do: later(next, :read, 100, :idle)
 

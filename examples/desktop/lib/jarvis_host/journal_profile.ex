@@ -55,6 +55,16 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
 
     {grants, route} = context_route(config, grants, settings["context_model_digest"])
     memory = memory_route(config, settings["hindsight"])
+    live = {"desktop", "native", "live"}
+    focus = %{
+      capture: %{scope: "desktop", locator: :foreground, representation: "activity.events",
+                 wire: 1024, decoded: 4096, items: 1},
+      live_apply: true,
+      owner_display: true
+    }
+
+    sources = sources |> Map.put(key, %{adapter: H.NativeSource})
+                      |> Map.put(live, %{adapter: H.NativeSource})
 
     Map.merge(config, %{
       memory: memory,
@@ -62,8 +72,8 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
       journal_format: @format,
       guard_dir: config.dir <> ".guard",
       descriptors: descriptors,
-      live_grants: grants,
-      sources: Map.put(sources, key, %{adapter: H.NativeSource})
+      live_grants: Map.put(grants, live, focus),
+      sources: sources
     })
   end
 

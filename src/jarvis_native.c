@@ -31,7 +31,7 @@
 
 static CRITICAL_SECTION guard;
 static HANDLE stop_event, server_thread, observation_thread;
-static ULONGLONG last_observation_request;
+static ULONGLONG last_observation_request, last_focus_request;
 static BOOL enabled, paused, unlocked, launch_pending;
 static WCHAR profile[MAX_PATH];
 static char boot[33], last_key[65], host_session[33];
@@ -311,7 +311,7 @@ static BOOL answer(char *request, DWORD len, char response[FRAME])
         StringCchCopyA(last_key, ARRAYSIZE(last_key), key);
         StringCchCopyA(host_session, ARRAYSIZE(host_session), f.session);
         last_request = 0;
-        last_observation_request = 0;
+        last_observation_request = last_focus_request = 0;
     }
     if (strcmp(host_session, f.session) || f.sequence <= last_request ||
         (f.verb != J4_HELLO && strcmp(boot, f.boot))) goto unlock;
@@ -426,7 +426,7 @@ static DWORD WINAPI server(LPVOID unused)
 
 /* One private retained producer and one consumer. No generic capture input.
    The installed profile must supply an ordinary protected delivery directory.
-   The initial producer emits only lifecycle and explicit coverage boundaries. */
+   Live focus reads use a distinct request sequence and never enter JD4. */
 static const unsigned char desktop_stream[16] = {'d','e','s','k','t','o','p','-','m','e','a','s','u','r','e','d'};
 
 static FILE *open_delivery(const WCHAR *path, DWORD creation)
@@ -479,11 +479,44 @@ static BOOL observation_binding(const JarvisObserve *f, const char *key, BOOL co
         !strcmp(boot, f->boot) && !strcmp(host_session, f->host) &&
         *last_key && equals_secret(last_key, key, 64);
     if (ok && consume) {
-        ok = f->sequence > last_observation_request;
-        if (ok) last_observation_request = f->sequence;
+        ULONGLONG *last = f->verb == OBS_FOCUS ? &last_focus_request : &last_observation_request;
+        ok = f->sequence > *last;
+        if (ok) *last = f->sequence;
     }
     LeaveCriticalSection(&guard);
     return ok;
+}
+
+static uint64_t observation_time(void)
+{
+    FILETIME time; ULARGE_INTEGER ticks;
+    GetSystemTimeAsFileTime(&time); ticks.LowPart = time.dwLowDateTime; ticks.HighPart = time.dwHighDateTime;
+    if (ticks.QuadPart < 116444736000000000ULL) return 0;
+    return (ticks.QuadPart - 116444736000000000ULL) / 10ULL;
+}
+
+/* Only a per-arm pseudonym crosses the pipe. Never read a title or control value.
+   A disappearing, protected or unverifiable foreground becomes a coverage gap. */
+static BOOL window_identity(HWND window, const JarvisObserve *f, const char *key, char id[65])
+{
+    DWORD pid = 0, affinity = 0;
+    if (!window || !IsWindowVisible(window) || IsIconic(window) ||
+        !GetWindowThreadProcessId(window, &pid) || !pid ||
+        !GetWindowDisplayAffinity(window, &affinity) || affinity != WDA_NONE) return FALSE;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return FALSE;
+    FILETIME created, exit_time, kernel, user;
+    BOOL ok = GetProcessTimes(process, &created, &exit_time, &kernel, &user);
+    CloseHandle(process);
+    DWORD current = 0;
+    if (!ok || !GetWindowThreadProcessId(window, &current) ||
+        current != pid) return FALSE;
+    char identity[160];
+    int n = snprintf(identity, sizeof(identity), "focus %s %" PRIu64 " %p %lu %lu %lu",
+        f->boot, f->epoch, (void *)window, pid, created.dwHighDateTime, created.dwLowDateTime);
+    if (n <= 0 || (size_t)n >= sizeof(identity) || !mac(key, identity, id)) return FALSE;
+    id[32] = 0;
+    return TRUE;
 }
 
 static BOOL observation_answer(JarvisDelivery *delivery, char *request, DWORD len,
@@ -500,7 +533,17 @@ static BOOL observation_answer(JarvisDelivery *delivery, char *request, DWORD le
     JarvisPage page = {0};
     const char *status = "empty";
     char *payload = response + 256;
-    if (delivery->fault) status = "unavailable";
+    if (f->verb == OBS_FOCUS) {
+        char id[65];
+        HWND window = GetForegroundWindow();
+        BOOL visible = window_identity(window, f, key, id) && window == GetForegroundWindow();
+        page.length = (uint32_t)observe_focus(payload, JARVIS_OBSERVE_BODY, f,
+            visible ? id : NULL, observation_time());
+        if (!page.length) return FALSE;
+        page.first = f->first;
+        page.count = 1;
+        status = "focus";
+    } else if (delivery->fault) status = "unavailable";
     else if (f->verb == OBS_READ && delivery->pages) {
         if (delivery_read(delivery, &page, (unsigned char *)payload, JARVIS_OBSERVE_BODY)) status = "page";
         else status = "unavailable";
@@ -509,7 +552,7 @@ static BOOL observation_answer(JarvisDelivery *delivery, char *request, DWORD le
         if (delivery_ack(delivery, &committed)) status = "committed";
         else status = "unavailable";
     }
-    if (strcmp(status, "page")) memset(&page, 0, sizeof(page));
+    if (strcmp(status, "page") && strcmp(status, "focus")) memset(&page, 0, sizeof(page));
     int h = snprintf(header, sizeof(header), "J5 N %s %s %" PRIu64 " %" PRIu64 " %s %" PRIu64 " %u %u %u\n",
         f->host, f->boot, f->epoch, f->sequence, status, page.first, page.count, page.length, page.checksum);
     if (h <= 0 || (size_t)h >= sizeof(header) || !observation_binding(f, key, FALSE)) return FALSE;
@@ -531,10 +574,8 @@ static void observation_tick(JarvisDelivery *d, ULONGLONG *observed_epoch, BOOL 
     ULONGLONG epoch = unlocked && !paused && !arm_until ? revision : 0;
     LeaveCriticalSection(&guard);
     if (!epoch || epoch == *observed_epoch || d->fault) return;
-    FILETIME time; ULARGE_INTEGER ticks;
-    GetSystemTimeAsFileTime(&time); ticks.LowPart = time.dwLowDateTime; ticks.HighPart = time.dwHighDateTime;
-    if (ticks.QuadPart < 116444736000000000ULL) return;
-    uint64_t utc = (ticks.QuadPart - 116444736000000000ULL) / 10ULL;
+    uint64_t utc = observation_time();
+    if (!utc) return;
     char bytes[2048];
     if (!*gap_saved && d->next > 1) {
         size_t n = observe_lifecycle(bytes, sizeof(bytes), boot, epoch, d->next, utc, true);

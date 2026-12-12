@@ -296,7 +296,8 @@ defmodule NookDesktop.JarvisHost.Activity do
       H.SourceManager.observe(frame, s.gate, %{
         key: s.key,
         session: s.session,
-        helper: s.config.helper
+        helper: s.config.helper,
+        exchange: Map.get(s.config, :exchange)
       })
 
       :ok = H.Session.observe(frame, s.gate)

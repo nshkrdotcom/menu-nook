@@ -35,6 +35,7 @@ try {
     & ./out/capture-wake-check.exe
     $captureResult = $LASTEXITCODE
 
+    & ./tests/jarvis_focus_check.ps1
     & ./tests/control_check.ps1 -VcVars $vcvars
     if ($LASTEXITCODE) { throw 'Native control fixture failed.' }
 

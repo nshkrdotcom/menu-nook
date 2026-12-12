@@ -219,6 +219,14 @@ and inferred tasks according to the selected purposes. A task review can
 be bounded by admission cut and effective time. See the
 [Desktop guide](examples/desktop/README.md#reviewing-retained-tasks).
 
+The tray starts disarmed. Choose **Resume desktop observation** to enable
+foreground sampling. Pair the console and open **Current activity** to see the
+most recent opaque window ID and observation time. A new arm assigns new IDs.
+**Pause desktop observation** revokes the reader and clears live results.
+These samples carry no title, typed text or image and stay out of the journal.
+Sampling can miss short transitions. A gap means the foreground could not
+be verified. A window change gives no evidence of intent or completion.
+
 For a paired release, check out the exact sibling Jarvis revision specified
 in `jarvis-pair.json`. Both trees must have committed tracked changes.
 Run `./scripts/build-desktop.ps1` with the configured development signer,
@@ -234,6 +242,15 @@ Run `./scripts/verify.ps1 -Dialyzer` from this repository with a sibling
 Jarvis checkout to check the paired host, generic dashboard and native
 fixtures. This check uses disposable profiles. It does not install the app
 or qualify a real model, interactive recording or sign-in startup.
+
+For the Windows identity check alone, run `./build.ps1` and then
+`./tests/jarvis_focus_check.ps1` at the repository root with the same
+Visual Studio toolchain. This compiles under `out` and creates two synthetic
+windows on a private non-input desktop that closes with the test process.
+It checks repeat identity, distinct windows, and separation across arms.
+The host test uses authenticated synthetic replies to exercise automatic
+delivery, duplicate suppression, owner reads and pause. Neither check
+switches the user's desktop or enables an installed profile.
 
 The separate checkout coordinator is exercised in integration fixtures.
 Its registry grant and manifest have no effect on journal source enrollment.
