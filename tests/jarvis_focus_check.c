@@ -34,7 +34,9 @@ static SRWLOCK fixture_lock = SRWLOCK_INIT;
 static JarvisObserve fixture;
 static char fixture_key[65];
 static Invocation actions[4];
-static BOOL journal_mode;
+static BOOL journal_mode, host_mode;
+static HWND alternate;
+static BOOL fixture_window(ActivityWindow *window);
 static JarvisDelivery delivery;
 static ULONGLONG observed_epoch;
 static BOOL gap_saved;
@@ -48,8 +50,32 @@ static BOOL reply(void)
     DWORD length, size;
     if (fread(&length, sizeof(length), 1, stdin) != 1) return FALSE;
     length = _byteswap_ulong(length);
-    if (!length || length >= sizeof(request) || fread(request, 1, length, stdin) != length ||
-        !observation_answer(&delivery, request, length, response, &size, &frame, last_key)) return FALSE;
+    if (!length || length >= sizeof(request) || fread(request, 1, length, stdin) != length) return FALSE;
+    request[length] = 0;
+    if (host_mode && (!strcmp(request, "resume") || !strcmp(request, "pair"))) {
+        if (!strcmp(request, "resume")) {
+            jarvis_native_toggle_pause();
+            if (!arm_until) return FALSE;
+            watch.epoch = revision;
+        }
+        char digest[65];
+        if (!mac(NULL, fixture.boot, digest)) return FALSE;
+        memcpy(pair_id, digest, 32);
+        pair_until = GetTickCount64() + 60000;
+        response[0] = '+';
+        size = 1;
+    } else if (host_mode && !strcmp(request, "switch")) {
+        alternate = test_window();
+        if (!alternate || GetActiveWindow() != alternate) return FALSE;
+        watch.window = alternate;
+        response[0] = '+';
+        size = 1;
+    } else if (host_mode && !strncmp(request, "J4 ", 3)) {
+        if (!answer(request, length, response)) return FALSE;
+        size = (DWORD)strlen(response);
+        observation_tick(&delivery, &observed_epoch, &gap_saved);
+    } else if (!observation_answer(&delivery, request, length, response, &size, &frame, last_key))
+        return FALSE;
     length = _byteswap_ulong(size);
     return fwrite(&length, 1, sizeof(length), stdout) == sizeof(length) &&
         fwrite(response, 1, size, stdout) == size && !fflush(stdout);
@@ -68,6 +94,18 @@ static BOOL start_journal(void)
     FILE *stream = _fdopen(fd, "r+b");
     if (!stream || !delivery_open(&delivery, stream, desktop_stream, DELIVERY_LIMIT)) return FALSE;
     memcpy(boot, fixture.boot, sizeof(boot));
+    if (host_mode) {
+        enabled = unlocked = paused = TRUE;
+        automation.current = fixture_window;
+        DWORD size = _byteswap_ulong(32);
+        if (fwrite(&size, 1, 4, stdout) != 4 || fwrite(boot, 1, 32, stdout) != 32 || fflush(stdout)) return FALSE;
+        while (!retaining || !last_live_request) {
+            if (!reply()) return FALSE;
+        }
+        fixture.epoch = revision;
+        memcpy(fixture_key, last_key, sizeof(fixture_key));
+        return TRUE;
+    }
     memset(host_session, 'b', 32);
     memset(last_key, 'a', 64);
     revision = fixture.epoch;
@@ -91,7 +129,8 @@ static void fixture_observed(const ActivityWindow *window, ActivityRole role, co
     LONG index = received_count;
     if (index < 4 && identify_action(window, ids, count, &fixture, fixture_key, &actions[index])) {
         actions[index].role = role;
-        if (journal_mode) {
+        if (host_mode) observed_action(window, role, ids, count);
+        else if (journal_mode) {
             EnterCriticalSection(&guard);
             accept_action_locked(&actions[index], retaining);
             LeaveCriticalSection(&guard);
@@ -162,7 +201,7 @@ static int check_automation(HWND window)
         else puts(body);
     }
     if (journal_mode) {
-        if (delivery.pages != (retaining ? 5u : 1u)) return 37;
+        if (!host_mode && delivery.pages != (retaining ? 5u : 1u)) return 37;
         while (reply()) {}
         fclose(delivery.file);
     } else puts("Private Windows UI Automation invocation, blocker, retry and queue events passed");
@@ -231,14 +270,17 @@ static int check_windows(void)
     if (!window_identity(first, &f, key, again) || !strcmp(a, again)) return 10;
     int status = check_automation(first);
     if (status) return status;
+    if (alternate) DestroyWindow(alternate);
     DestroyWindow(second);
     DestroyWindow(first);
     return 0;
 }
 
-int main(int argc, char **argv)
+int wmain(int argc, WCHAR **argv)
 {
-    journal_mode = argc == 2 && !strcmp(argv[1], "--journal");
+    host_mode = argc == 3 && !wcscmp(argv[1], L"--host");
+    if (host_mode && FAILED(StringCchCopyW(profile, MAX_PATH, argv[2]))) return 38;
+    journal_mode = host_mode || (argc == 2 && !wcscmp(argv[1], L"--journal"));
     if (journal_mode) {
         _setmode(_fileno(stdin), _O_BINARY);
         _setmode(_fileno(stdout), _O_BINARY);

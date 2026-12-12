@@ -361,6 +361,198 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       end
     end
 
+    test "the current host observes private window changes and serves committed native actions" do
+      config =
+        JournalProfile.configured(fixture(), %{
+          "retain_desktop_activity" => true,
+          "source_purposes" => [%{"stream" => Tuple.to_list(@measured), "purposes" => ["answer"]}]
+        })
+
+      {host, session} = start_paired_host(config)
+      activity = fn -> H.Session.activity(session.token) end
+      await_host(fn -> match?({:ok, [%{measured: %{role: :queue_ack}}]}, activity.()) end)
+      assert {:ok, [%{measured: %{window: a, recent: rows}}]} = activity.()
+
+      assert Enum.all?(rows, &(&1.window == a and &1.observed_us > 0))
+
+      assert Enum.map(rows, & &1.role) == [
+               :focus,
+               :invoke,
+               :blocker,
+               :invoke,
+               :queue_ack
+             ]
+
+      assert "+" = native_command(host, "switch")
+
+      await_host(fn ->
+        case activity.() do
+          {:ok, [%{measured: %{window: b, role: :focus}}]} -> b != a
+          _ -> false
+        end
+      end)
+
+      search = fn -> H.Session.answer(session.token, "desktop", "invoke blocker queue") end
+      await_host(fn -> match?({:ok, %{entries: [_, _, _, _]}}, search.()) end)
+      assert {:ok, %{entries: hits}} = search.()
+      assert Enum.all?(hits, &(JSON.decode!(&1.bytes)["window"] == a))
+      assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
+      assert {:error, _} = activity.()
+
+      await_host(fn ->
+        match?(%{transport_paused: true, persistence_pending: false}, H.Activity.status())
+      end)
+
+      assert {:error, _} = search.()
+    end
+
+    @tag :slow
+    @tag timeout: 120_000
+    test "local Qwen interprets the retained native episode without an owner request" do
+      {model, digest} = NookDesktop.ControlFixture.local_model()
+      base = %{fixture() | model: model, models: [model], qualified_models: [model]}
+
+      config =
+        JournalProfile.configured(base, %{
+          "context_model_digest" => digest,
+          "retain_desktop_activity" => true,
+          "source_purposes" => [
+            %{
+              "stream" => Tuple.to_list(@measured),
+              "purposes" => ["interpret", "answer", "saved_read"]
+            }
+          ]
+        })
+
+      {_host, session} = start_paired_host(config)
+      view = fn -> H.Session.working(session.token, "desktop") end
+
+      await_host(fn ->
+        match?({:ok, %{measured: %{"fields" => %{"role" => "queue_ack"}}}}, view.())
+      end)
+
+      assert {:ok, %{measured_through: measured}} = view.()
+
+      await_host(
+        fn ->
+          match?(
+            {:ok, %{interpreted_through: ^measured, interpreted: %{"basis" => "inferred"}}},
+            view.()
+          )
+        end,
+        1400
+      )
+
+      assert {:ok, %{tasks: [%{id: task}]}} = view.()
+      before = resume_task(session, task)
+
+      assert [
+               %{field: "activity", excerpts: queued},
+               %{field: "stage", value: %{"value" => "retry"}, excerpts: retry}
+             ] = before.claims
+
+      assert Enum.map(queued, &JSON.decode!(&1.bytes)["role"]) == ~w(invoke queue_ack)
+      assert Enum.map(retry, &JSON.decode!(&1.bytes)["role"]) == ~w(invoke blocker invoke)
+      assert List.last(retry).id == hd(queued).id
+      assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
+      await_host(fn -> not H.Activity.status().persistence_pending end)
+      stop_supervised!(H.Supervisor)
+      stop_supervised!(Agent)
+      {_host, reopened} = start_paired_host(config, :disarmed)
+      assert H.Activity.status().transport_paused
+      assert {:error, _} = H.Session.activity(reopened.token)
+      assert %{claims: claims, originals: originals} = resume_task(reopened, task)
+      assert claims == before.claims
+      assert originals == before.originals
+    end
+
+    defp resume_task(session, task) do
+      assert {:ok, view} =
+               H.Session.resume_task(
+                 session.token,
+                 "desktop",
+                 task,
+                 9_223_372_036_854_775_807,
+                 System.system_time(:microsecond)
+               )
+
+      view
+    end
+
+    defp start_paired_host(config, mode \\ :armed) do
+      parent = self()
+
+      host =
+        start_supervised!(
+          {Agent,
+           fn ->
+             exe = Path.join(Path.dirname(config.helper), "jarvis-focus-check.exe")
+
+             port =
+               Port.open({:spawn_executable, exe}, [
+                 :binary,
+                 {:packet, 4},
+                 {:args, ["--host", config.dir]},
+                 :exit_status
+               ])
+
+             assert_receive {^port, {:data, code}}, 5000
+             send(parent, {:pair_code, code})
+             port
+           end}
+        )
+
+      assert_receive {:pair_code, code}
+      exchange = fn _, input -> {:ok, native_command(host, input)} end
+      start_supervised!({H.Supervisor, Map.put(config, :exchange, exchange)})
+      await_host(fn -> match?(%{live: true, transport_paused: true}, H.Activity.status()) end)
+      assert "+" = native_command(host, if(mode == :armed, do: "resume", else: "pair"))
+
+      if mode == :armed,
+        do:
+          await_host(fn ->
+            match?(%{live: true, transport_paused: false}, H.Activity.status())
+          end)
+
+      {host, await_pair(code, 80)}
+    end
+
+    defp await_pair(_, 0), do: flunk("The paired host did not accept the fixture session")
+
+    defp await_pair(code, retries) do
+      case H.Session.pair(code) do
+        {:ok, session} ->
+          session
+
+        {:error, :unauthenticated} ->
+          Process.sleep(50)
+          await_pair(code, retries - 1)
+      end
+    end
+
+    defp native_command(host, input) do
+      Agent.get(
+        host,
+        fn port ->
+          Port.command(port, input)
+          assert_receive {^port, {:data, reply}}, 5000
+          reply
+        end,
+        6000
+      )
+    end
+
+    defp await_host(condition, attempts \\ 100) do
+      assert Enum.any?(1..attempts, fn _ ->
+               if condition.() do
+                 true
+               else
+                 Process.sleep(50)
+                 false
+               end
+             end)
+    end
+
     defp check_actions(config, receipts) do
       assert {:ok, p} = JournalProfile.open(config)
 

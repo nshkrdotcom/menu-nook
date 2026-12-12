@@ -5,6 +5,21 @@ if Mix.target() == :host do
   defmodule NookDesktop.ControlFixture do
     alias NookDesktop.JarvisHost, as: H
 
+    import ExUnit.Assertions, only: [assert: 1]
+
+    def local_model do
+      {:ok, _} = Application.ensure_all_started(:ollixir)
+      model = "qwen3:14b"
+      digest = "6e23a45274aa3419b5d322185219cd5220a182bb78ff1aa6bd97040229fbaf97"
+
+      {:ok, %{status: 200, body: %{"models" => models}}} =
+        Req.get("http://127.0.0.1:11434/api/tags", redirect: false, retry: false)
+
+      assert Enum.any?(models, &(&1["name"] == model and &1["digest"] == digest))
+
+      {model, digest}
+    end
+
     def digest(code),
       do: :crypto.hash(:sha256, code) |> binary_part(0, 16) |> Base.encode16(case: :lower)
 

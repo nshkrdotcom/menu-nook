@@ -280,8 +280,8 @@ the encoder and checks the resulting grants through the paired host.
 
 The live activity check requires a running local Ollama on loopback port
 11434 with `qwen3:14b` already present at the digest in
-`examples/desktop/test/jarvis_control_test.exs`. It makes no downloads.
-Run `./tests/jarvis_focus_check.ps1` and `./scripts/build-desktop.ps1 -Test`. Use the paired stage printed
+`examples/desktop/test/test_helper.exs`. It makes no model downloads.
+Run `./scripts/build-desktop.ps1 -Test`. Use the paired stage printed
 by the script. From its `examples/desktop` directory in the same build
 toolchain run the following in a fresh PowerShell process.
 
@@ -289,12 +289,17 @@ toolchain run the following in a fresh PowerShell process.
 $env:MIX_TARGET = 'host'
 $env:MIX_ENV = 'test'
 $env:NOOK_TEST_HELPER = (Resolve-Path '../../../menu-nook.exe').Path
-mix test test/jarvis_control_test.exs --include live --include slow --warnings-as-errors
+mix test test/jarvis_control_test.exs test/jarvis_profile_creation_test.exs --include live --include slow --warnings-as-errors
 ```
 
-The tests use synthetic roles and a second sequence from real Windows UI
-Automation notifications on a private desktop. Both use a temporary host,
-the actual local model and a paired session. The test directory is managed by ExUnit.
+The tests include synthetic roles and real Windows UI Automation
+notifications on a private desktop. The retained case uses the current host
+supervisor and both automatic readers. It drives the native J4 and J5
+handlers over a test port with a private window selector. It checks the
+retry and queue citations through a paired session, stops the host, restarts
+disarmed and inspects the same task. The fixture creates no personal
+records. The named pipe and interactive window selection need a separate
+check. ExUnit removes the disposable profile.
 Ollama may keep the already installed model in memory until its normal idle
 timeout. The test leaves the installed profile and the interactive desktop untouched.
 

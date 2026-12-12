@@ -618,6 +618,13 @@ static BOOL active_window(ActivityWindow *binding)
         GetWindowDisplayAffinity(binding->window, &affinity) && affinity == WDA_NONE;
 }
 
+static BOOL current_window(const ActivityWindow *expected)
+{
+    ActivityWindow current = {0};
+    return automation.current(&current) && current.window == expected->window &&
+        current.process == expected->process && current.epoch == expected->epoch;
+}
+
 static BOOL identify_action(const ActivityWindow *binding, const int *ids, unsigned count,
                             const JarvisObserve *f, const char *key, Invocation *event)
 {
@@ -658,10 +665,10 @@ static void observed_action(const ActivityWindow *binding, ActivityRole role, co
     if (!active) return;
     Invocation event = {0};
     event.role = role;
-    BOOL ok = binding->window == GetForegroundWindow() &&
+    BOOL ok = current_window(binding) &&
         identify_action(binding, ids, count, &f, key, &event);
     SecureZeroMemory(key, sizeof(key));
-    if (!ok || binding->window != GetForegroundWindow()) return;
+    if (!ok || !current_window(binding)) return;
     EnterCriticalSection(&guard);
     expire_locked(GetTickCount64());
     if (unlocked && !paused && !arm_until && f.epoch == revision) accept_action_locked(&event, eligible);
@@ -690,8 +697,9 @@ static BOOL observation_answer(JarvisDelivery *delivery, char *request, DWORD le
         LeaveCriticalSection(&guard);
         if (!pending) {
             char id[65];
-            HWND window = GetForegroundWindow();
-            if (window_identity(window, f, key, id) && window == GetForegroundWindow())
+            ActivityWindow current = {0};
+            if (automation.current(&current) && current.epoch == f->epoch &&
+                window_identity(current.window, f, key, id) && current_window(&current))
                 memcpy(event.window, id, 33);
             event.role = *event.window ? ACT_FOCUS : ACT_GAP;
             event.utc = observation_time();
@@ -848,8 +856,8 @@ BOOL jarvis_native_start(HWND window)
         DeleteCriticalSection(&guard);
         return FALSE;
     }
-    observation_thread = CreateThread(NULL, 0, observation_server, NULL, 0, NULL);
     automation = (ActivityMonitor){stop_event, active_window, observed_action};
+    observation_thread = CreateThread(NULL, 0, observation_server, NULL, 0, NULL);
     automation_thread = CreateThread(NULL, 0, jarvis_uia_monitor, &automation, 0, NULL);
     (void)window; /* tray owns WTS registration and watchdog */
     return TRUE;
