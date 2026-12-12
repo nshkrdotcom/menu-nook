@@ -81,10 +81,19 @@ defmodule NookDesktop.JarvisHost.TaskReview do
   end
 
   def claims(items) do
-    Enum.map(items, fn %{field: field, value: value} ->
+    Enum.map(items, fn %{field: field, value: value} = claim ->
       basis = if value["basis"] == "owner_declared", do: "owner declaration", else: "inferred"
-      ["<p><strong>", escape(field), "</strong> (", basis, ") ", escape(value["value"]), "</p>"]
+      ["<p><strong>", escape(field), "</strong> (", basis, ") ", escape(value["value"]), "</p>", Enum.map(Map.get(claim, :excerpts, []), &excerpt/1)]
     end)
+  end
+
+  defp excerpt(%{extent: [lo, hi]} = item) do
+    [
+      "<details><summary>", escape(item.kind), " &middot; ", time(item.occurred_us),
+      "</summary><p>", escape(item.id), " &middot; ", escape(item.fidelity),
+      " &middot; ", escape(item.part), " bytes [", Integer.to_string(lo), ", ", Integer.to_string(hi),
+      ")</p><pre>", escape(item.bytes), "</pre></details>"
+    ]
   end
 
   def questions(items) do

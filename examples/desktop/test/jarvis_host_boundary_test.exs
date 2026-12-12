@@ -213,6 +213,28 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     assert html =~ "&lt;cause&gt; (undated)"
   end
 
+  test "resumption exposes escaped byte ranges under the claim they support" do
+    alias NookDesktop.JarvisHost.TaskReview
+
+    excerpt = %{
+      id: "abc",
+      occurred_us: 100,
+      kind: "editor",
+      part: "text",
+      extent: [2, 5],
+      bytes: "<x>",
+      fidelity: "source_text"
+    }
+
+    claims = [%{field: "activity", value: %{"value" => "edit"}, excerpts: [excerpt]}]
+    html = IO.iodata_to_binary(TaskReview.claims(claims))
+    assert html =~ "<details>"
+    assert html =~ "1970-01-01T00:00:00.000100Z"
+    assert html =~ "abc"
+    assert html =~ "text bytes [2, 5)"
+    assert html =~ "<pre>&lt;x&gt;</pre>"
+  end
+
   test "civil time requires an explicit offset and resolves exact UTC" do
     assert {:error, _} =
              Console.reminder("project", %{"due" => "2030-11-03T01:30:00", "label" => "review"})
