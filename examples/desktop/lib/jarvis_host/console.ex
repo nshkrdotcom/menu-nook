@@ -296,8 +296,10 @@ defmodule NookDesktop.JarvisHost.Console do
     respond(conn, 200, [
       "<h1>Delete managed backup</h1><p>Backup ",
       e(review.backup),
-      " at recording cut ",
-      e(review.cut),
+      if(review.state == :pending,
+        do: " was never published and cannot be restored. It",
+        else: [" at recording cut ", e(review.cut)]
+      ),
       " has ",
       e(review.bytes),
       " bytes remaining.</p><p>This permanently removes this managed recovery copy. Your active journal and external copies stay unchanged.</p>",
@@ -571,6 +573,9 @@ defmodule NookDesktop.JarvisHost.Console do
       _ -> %{}
     end
   end
+
+  defp reason_label(:snapshot_failed),
+    do: "backup creation failed. Review managed backups for any incomplete copy"
 
   defp reason_label(:inventory_full),
     do: "the managed backup list is full. Review older copies before creating another"
@@ -1446,10 +1451,16 @@ defmodule NookDesktop.JarvisHost.Console do
       "</h2><p>",
       e(entry.bytes),
       " bytes</p>",
-      if(entry.state == :stored,
-        do: ordinary_form(session, nil, "restore_preview", selection, "Preview restore"),
-        else: "<p>Deletion is incomplete. Review the remaining files before continuing.</p>"
-      ),
+      case entry.state do
+        :stored ->
+          ordinary_form(session, nil, "restore_preview", selection, "Preview restore")
+
+        :retiring ->
+          "<p>Deletion is incomplete. Review the remaining files before continuing.</p>"
+
+        :pending ->
+          "<p>Creation was interrupted. This copy cannot be restored. Review the remaining files or create a new backup.</p>"
+      end,
       ordinary_form(session, nil, "retire_preview", selection, "Review deletion")
     ]
   end

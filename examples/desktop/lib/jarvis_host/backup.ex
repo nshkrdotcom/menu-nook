@@ -18,17 +18,25 @@ defmodule NookDesktop.JarvisHost.Backup do
   end
 
   def create(c, p) do
-    case inventory(c) do
-      {:ok, snapshots} when length(snapshots) < 256 -> create_snapshot(c, p)
-      {:ok, _} -> {:error, :inventory_full}
+    case scan_inventory(c) do
+      {:ok, _, count} when count < 256 -> create_snapshot(c, p)
+      {:ok, _, _} -> {:error, :inventory_full}
       error -> error
     end
+  end
+
+  # Bind the unpublished directory to this profile before the first write.
+  # The final authenticated manifest can be absent after an interrupted VACUUM.
+  def staging_path(c, p, id) do
+    true = id?(id)
+    tag = hmac(p.secret, ["backup-stage-v1", 0, p.profile, 0, id]) |> binary_part(0, 32)
+    Path.join([c.dir, "backups", id <> "." <> tag <> ".pending"])
   end
 
   defp create_snapshot(c, p) do
     id = H.id()
     root = Path.join(c.dir, "backups")
-    stage = Path.join(root, id <> ".pending")
+    stage = staging_path(c, p, id)
     destination = Path.join(root, id)
 
     with :ok <- protected(c, root), :ok <- File.mkdir(stage), :ok <- protect_dir(stage) do
@@ -86,9 +94,9 @@ defmodule NookDesktop.JarvisHost.Backup do
           _ -> {:error, :snapshot_failed}
         end
 
-      # A failed unpublished copy must not remain as a hidden backup. Only the
-      # directory created by this call is eligible for cleanup.
-      if match?({:error, _}, result), do: File.rm_rf(stage)
+      # Drop only an empty stage. Nonempty leftovers stay visible for
+      # explicit review, including after a process interruption.
+      if match?({:error, _}, result), do: File.rmdir(stage)
       result
     else
       _ -> {:error, :snapshot_failed}
@@ -103,9 +111,16 @@ defmodule NookDesktop.JarvisHost.Backup do
   ]
   @files ["backup.json" | Enum.map(@members, &elem(&1, 0))]
 
+  @staging_files @files ++ ~w(journal.sqlite3-journal journal.sqlite3-wal journal.sqlite3-shm
+    identity.key.pending settings.json.pending locators.json.pending backup.json.pending)
+
   # Inventory reads names and file sizes only. Restore and retirement must
   # authenticate their own selection, including after a previous interruption.
   def inventory(c) do
+    with {:ok, rows, _} <- scan_inventory(c), do: {:ok, rows}
+  end
+
+  defp scan_inventory(c) do
     root = Path.join(c.dir, "backups")
 
     with :ok <- protected(c, root),
@@ -117,15 +132,21 @@ defmodule NookDesktop.JarvisHost.Backup do
            |> Enum.reject(&(&1 == :removed)),
          true <- Enum.all?(rows, &is_map/1),
          true <- Enum.uniq_by(rows, & &1.backup) == rows do
-      {:ok, rows}
+      {:ok, rows, length(names)}
     else
       _ -> {:error, :inventory_unavailable}
     end
   end
 
+  defp entry_kind(<<id::binary-size(32), ".", tag::binary-size(32), ".pending">>) do
+    if id?(tag), do: {id, :pending}, else: {nil, nil}
+  end
+
+  defp entry_kind(<<id::binary-size(32), ".retiring">>), do: {id, :retiring}
+  defp entry_kind(id), do: {id, :stored}
+
   defp inventory_entry(parent, name) do
-    id = String.replace_suffix(name, ".retiring", "")
-    state = if id == name, do: :stored, else: :retiring
+    {id, state} = entry_kind(name)
     root = Path.join(parent, name)
 
     with true <- id?(id),
@@ -151,6 +172,7 @@ defmodule NookDesktop.JarvisHost.Backup do
     end
   end
 
+  defp valid_members?(:pending, names), do: names -- @staging_files == []
   defp valid_members?(:stored, names), do: Enum.sort(names) == Enum.sort(@files)
   defp valid_members?(:retiring, names), do: "backup.json" in names and names -- @files == []
 
@@ -158,54 +180,70 @@ defmodule NookDesktop.JarvisHost.Backup do
     with true <- id?(id),
          {:ok, rows} <- inventory(c),
          %{} = entry <- Enum.find(rows, &(&1.backup == id)),
-         root = snapshot_path(c, entry),
+         root = snapshot_path(c, p, entry),
          :ok <- protected(c, root),
-         {:ok, manifest, digest} <- authenticated_manifest(c, p, root, id),
-         {:ok, files} <- File.ls(root),
+         {:ok, members} <- File.ls(root),
+         files = Enum.sort(members),
          true <- valid_members?(entry.state, files),
-         true <- Enum.all?(@members, &unchanged?(&1, root, manifest, files)) do
-      {:ok, Map.merge(entry, %{cut: manifest["cut"], proof: {digest, Enum.sort(files)}})}
+         {:ok, cut, digest} <- retirement_basis(c, p, root, entry, files) do
+      {:ok, Map.merge(entry, %{cut: cut, proof: {digest, files}})}
     else
       _ -> {:error, :retirement_unavailable}
     end
+  end
+
+  # The derived path authenticates the staging identity. There is no
+  # committed cut. Bind review to every remaining byte, even partial writes.
+  defp retirement_basis(_, _, root, %{state: :pending}, files) do
+    hashes = Enum.map(files, &file_hash(Path.join(root, &1)))
+    if Enum.all?(hashes, &match?({:ok, _}, &1)), do: {:ok, nil, hashes}
+  end
+
+  defp retirement_basis(c, p, root, entry, files) do
+    with {:ok, manifest, digest} <- authenticated_manifest(c, p, root, entry.backup),
+         true <- Enum.all?(@members, &unchanged?(&1, root, manifest, files)),
+         do: {:ok, manifest["cut"], digest}
   end
 
   defp unchanged?({file, key}, root, manifest, files) do
     file not in files or file_hash(Path.join(root, file)) == {:ok, manifest[key]}
   end
 
-  defp snapshot_path(c, %{backup: id, state: state}) do
+  defp snapshot_path(c, p, %{backup: id, state: :pending}), do: staging_path(c, p, id)
+
+  defp snapshot_path(c, _, %{backup: id, state: state}) do
     name = if state == :retiring, do: id <> ".retiring", else: id
     Path.join([c.dir, "backups", name])
   end
 
-  def retire(c, p, review) do
+  def retire(c, p, %{state: :stored} = review) do
     with {:ok, ^review} <- retire_preview(c, p, review.backup),
-         :ok <- stage_retirement(c, review) do
-      finish_retirement(c, p, %{review | state: :retiring})
+         root = snapshot_path(c, p, review),
+         pending = root <> ".retiring",
+         true <- F.absent?(pending),
+         :ok <- File.rename(root, pending) do
+      retire(c, p, %{review | state: :retiring})
     else
       _ -> {:error, :retirement_unavailable}
     end
   end
 
-  defp stage_retirement(_, %{state: :retiring}), do: :ok
-
-  defp stage_retirement(c, review) do
-    root = snapshot_path(c, review)
-    pending = root <> ".retiring"
-    with true <- F.absent?(pending), do: File.rename(root, pending)
+  # Only withdrawn or never-published stages may be deleted. Preserve the
+  # authenticated manifest until every reviewed payload has been removed.
+  def retire(c, p, %{state: state} = review) when state in [:retiring, :pending] do
+    case retire_preview(c, p, review.backup) do
+      {:ok, ^review} -> remove_reviewed(snapshot_path(c, p, review), review.proof)
+      _ -> {:error, :retirement_unavailable}
+    end
   end
 
-  # Renaming commits withdrawal from the restore namespace. Keep the
-  # authenticated manifest until every reviewed member has been removed.
-  defp finish_retirement(c, p, review) do
-    root = snapshot_path(c, review)
-    {_, files} = review.proof
+  defp remove_reviewed(root, {_, files}) do
+    {manifest, payloads} = Enum.split_with(files, &(&1 == "backup.json"))
+    remove = &(File.rm(Path.join(root, &1)) == :ok)
 
-    with {:ok, ^review} <- retire_preview(c, p, review.backup),
-         true <- Enum.all?(files -- ["backup.json"], &(File.rm(Path.join(root, &1)) == :ok)),
-         {:ok, ["backup.json"]} <- File.ls(root),
-         :ok <- File.rm(Path.join(root, "backup.json")),
+    with true <- Enum.all?(payloads, remove),
+         {:ok, ^manifest} <- File.ls(root),
+         true <- Enum.all?(manifest, remove),
          :ok <- File.rmdir(root) do
       {:ok, :retired}
     else

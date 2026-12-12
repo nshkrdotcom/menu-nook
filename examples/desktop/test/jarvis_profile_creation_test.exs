@@ -205,6 +205,50 @@ defmodule NookDesktop.JarvisProfileCreationTest do
   end
 
   @tag timeout: 90_000
+  test "an interrupted snapshot stays visible but cannot be restored or silently deleted" do
+    config = fixture()
+    assert {:ok, p} = JournalProfile.open(config)
+
+    try do
+      check_interrupted_snapshot(config, p)
+    after
+      assert :ok = Database.close(p.db)
+    end
+  end
+
+  defp check_interrupted_snapshot(config, p) do
+    id = H.id()
+    stage = H.Backup.staging_path(config, p, id)
+    File.mkdir!(stage)
+    if is_nil(config.helper), do: File.chmod!(stage, 0o700)
+    partial = Path.join(stage, "journal.sqlite3")
+    File.write!(partial, "abc")
+    File.write!(Path.join(stage, "settings.json.pending"), "d")
+
+    assert {:ok, [%{backup: ^id, state: :pending, bytes: 4}]} = H.Backup.inventory(config)
+    assert {:error, :restore_unavailable} = H.Backup.preview(config, p, id)
+    assert {:ok, %{id: stored}} = H.Backup.create(config, p)
+    assert {:ok, %{cut: nil} = review} = H.Backup.retire_preview(config, p, id)
+    File.write!(partial, "xyz")
+    assert {:error, :retirement_unavailable} = H.Backup.retire(config, p, review)
+    assert File.read!(partial) == "xyz"
+
+    assert {:error, :retirement_unavailable} =
+             H.Backup.retire_preview(config, %{p | profile: H.id()}, id)
+
+    extra = Path.join(stage, "unrecognized")
+    File.write!(extra, "keep")
+    assert {:error, :inventory_unavailable} = H.Backup.inventory(config)
+    assert {:error, :retirement_unavailable} = H.Backup.retire_preview(config, p, id)
+    File.rm!(extra)
+    assert {:ok, updated} = H.Backup.retire_preview(config, p, id)
+    assert {:ok, :retired} = H.Backup.retire(config, p, updated)
+    refute File.exists?(stage)
+    assert {:ok, [%{backup: ^stored, state: :stored}]} = H.Backup.inventory(config)
+    assert {:ok, _} = H.Backup.preview(config, p, stored)
+  end
+
+  @tag timeout: 90_000
   test "an interrupted retirement can finish without restoring or deleting unrelated bytes" do
     config = fixture()
     assert {:ok, p} = JournalProfile.open(config)
@@ -223,6 +267,14 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     File.mkdir!(staged)
     assert {:ok, []} = H.Backup.inventory(config)
     assert File.dir?(staged)
+
+    # An empty retiring directory still occupies a slot in the bounded scan.
+    for _ <- 1..255 do
+      File.mkdir!(Path.join([config.dir, "backups", H.id() <> ".retiring"]))
+    end
+
+    assert {:error, :inventory_full} = H.Backup.create(config, p)
+    assert {:ok, []} = H.Backup.inventory(config)
     assert :ok = Database.close(p.db)
   end
 
