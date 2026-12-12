@@ -238,9 +238,10 @@ profile for this development build. The delivery checksum and protected
 settings format changed.
 
 Run `./scripts/build-desktop.ps1 -Test` to check both settings on Windows.
-The tests create a non-input desktop, exercise Windows UI Automation,
-and run the native J5 handler through a packet port. They use a temporary
-JD4 file deleted on close and a disposable profile removed after the test.
+The tests create a non-input desktop and exercise Windows UI Automation.
+Replay tests run the J5 handler through a packet port with a temporary
+delete-on-close JD4 file. Host tests use the signed bridge and native
+named pipes with disposable profiles removed after the tests.
 One case closes the journal before acknowledgement and checks replay.
 They leave the installed tray and personal profile alone.
 
@@ -295,11 +296,12 @@ mix test test/jarvis_control_test.exs test/jarvis_profile_creation_test.exs --in
 The tests include synthetic roles and real Windows UI Automation
 notifications on a private desktop. The retained case uses the current host
 supervisor and both automatic readers. It drives the native J4 and J5
-handlers over a test port with a private window selector. It checks the
-retry and queue citations through a paired session, stops the host, restarts
-disarmed and inspects the same task. The fixture creates no personal
-records. The named pipe and interactive window selection need a separate
-check. ExUnit removes the disposable profile.
+handlers through the signed helper and named pipes scoped to the profile
+directory. A private window selector confines this test to synthetic windows.
+The test checks retry and queue citations through a paired session, corrects
+a claim, restarts disarmed, compares both revisions and withdraws the
+shared invocation. Interactive foreground selection and the installed tray
+still need a separate check. ExUnit removes the disposable profile.
 Ollama may keep the already installed model in memory until its normal idle
 timeout. The test leaves the installed profile and the interactive desktop untouched.
 

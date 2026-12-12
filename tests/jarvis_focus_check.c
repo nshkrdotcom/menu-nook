@@ -52,28 +52,25 @@ static BOOL reply(void)
     length = _byteswap_ulong(length);
     if (!length || length >= sizeof(request) || fread(request, 1, length, stdin) != length) return FALSE;
     request[length] = 0;
-    if (host_mode && (!strcmp(request, "resume") || !strcmp(request, "pair"))) {
-        if (!strcmp(request, "resume")) {
-            jarvis_native_toggle_pause();
-            if (!arm_until) return FALSE;
+    if (host_mode) {
+        if (!strcmp(request, "resume") || !strcmp(request, "pair")) {
+            if (!strcmp(request, "resume")) jarvis_native_toggle_pause();
+            char digest[65];
+            if (!mac(NULL, fixture.boot, digest)) return FALSE;
+            EnterCriticalSection(&guard);
             watch.epoch = revision;
-        }
-        char digest[65];
-        if (!mac(NULL, fixture.boot, digest)) return FALSE;
-        memcpy(pair_id, digest, 32);
-        pair_until = GetTickCount64() + 60000;
+            memcpy(pair_id, digest, 32);
+            pair_until = GetTickCount64() + 60000;
+            LeaveCriticalSection(&guard);
+        } else if (!strcmp(request, "switch")) {
+            alternate = test_window();
+            if (!alternate || GetActiveWindow() != alternate) return FALSE;
+            EnterCriticalSection(&guard);
+            watch.window = alternate;
+            LeaveCriticalSection(&guard);
+        } else return FALSE;
         response[0] = '+';
         size = 1;
-    } else if (host_mode && !strcmp(request, "switch")) {
-        alternate = test_window();
-        if (!alternate || GetActiveWindow() != alternate) return FALSE;
-        watch.window = alternate;
-        response[0] = '+';
-        size = 1;
-    } else if (host_mode && !strncmp(request, "J4 ", 3)) {
-        if (!answer(request, length, response)) return FALSE;
-        size = (DWORD)strlen(response);
-        observation_tick(&delivery, &observed_epoch, &gap_saved);
     } else if (!observation_answer(&delivery, request, length, response, &size, &frame, last_key))
         return FALSE;
     length = _byteswap_ulong(size);
@@ -83,6 +80,35 @@ static BOOL reply(void)
 
 static BOOL start_journal(void)
 {
+    memcpy(boot, fixture.boot, sizeof(boot));
+    if (host_mode) {
+        enabled = unlocked = paused = TRUE;
+        automation.current = fixture_window;
+        stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+        server_thread = CreateThread(NULL, 0, server, NULL, 0, NULL);
+        observation_thread = CreateThread(NULL, 0, observation_server, NULL, 0, NULL);
+        if (!stop_event || !server_thread || !observation_thread) return FALSE;
+        DWORD size = _byteswap_ulong(32);
+        if (fwrite(&size, 1, 4, stdout) != 4 || fwrite(boot, 1, 32, stdout) != 32 ||
+            fflush(stdout) || !reply()) return FALSE;
+        if (jarvis_native_paused()) {
+            while (reply()) {}
+            return FALSE;
+        }
+        ULONGLONG deadline = GetTickCount64() + 8000;
+        do {
+            EnterCriticalSection(&guard);
+            BOOL ready = retaining && last_live_request;
+            if (ready) {
+                fixture.epoch = revision;
+                memcpy(fixture_key, last_key, sizeof(fixture_key));
+            }
+            LeaveCriticalSection(&guard);
+            if (ready) return TRUE;
+            Sleep(10);
+        } while (GetTickCount64() < deadline);
+        return FALSE;
+    }
     WCHAR folder[MAX_PATH], path[MAX_PATH];
     if (!GetTempPathW(MAX_PATH, folder) ||
         FAILED(StringCchPrintfW(path, MAX_PATH, L"%s%hs.jd4", folder, fixture.boot))) return FALSE;
@@ -93,19 +119,6 @@ static BOOL start_journal(void)
     if (fd < 0) { CloseHandle(file); return FALSE; }
     FILE *stream = _fdopen(fd, "r+b");
     if (!stream || !delivery_open(&delivery, stream, desktop_stream, DELIVERY_LIMIT)) return FALSE;
-    memcpy(boot, fixture.boot, sizeof(boot));
-    if (host_mode) {
-        enabled = unlocked = paused = TRUE;
-        automation.current = fixture_window;
-        DWORD size = _byteswap_ulong(32);
-        if (fwrite(&size, 1, 4, stdout) != 4 || fwrite(boot, 1, 32, stdout) != 32 || fflush(stdout)) return FALSE;
-        while (!retaining || !last_live_request) {
-            if (!reply()) return FALSE;
-        }
-        fixture.epoch = revision;
-        memcpy(fixture_key, last_key, sizeof(fixture_key));
-        return TRUE;
-    }
     memset(host_session, 'b', 32);
     memset(last_key, 'a', 64);
     revision = fixture.epoch;
@@ -119,7 +132,9 @@ static BOOL start_journal(void)
 
 static BOOL fixture_window(ActivityWindow *window)
 {
+    EnterCriticalSection(&guard);
     *window = watch;
+    LeaveCriticalSection(&guard);
     return TRUE;
 }
 
@@ -197,13 +212,13 @@ static int check_automation(HWND window)
         char body[1024];
         if (!observe_live(body, sizeof(body), &fixture, event->window, event->role,
             event->target, event->utc)) return 34;
-        if (journal_mode) observation_tick(&delivery, &observed_epoch, &gap_saved);
-        else puts(body);
+        if (!journal_mode) puts(body);
+        else if (!host_mode) observation_tick(&delivery, &observed_epoch, &gap_saved);
     }
     if (journal_mode) {
         if (!host_mode && delivery.pages != (retaining ? 5u : 1u)) return 37;
         while (reply()) {}
-        fclose(delivery.file);
+        if (!host_mode) fclose(delivery.file);
     } else puts("Private Windows UI Automation invocation, blocker, retry and queue events passed");
     return 0;
 }
@@ -270,6 +285,14 @@ static int check_windows(void)
     if (!window_identity(first, &f, key, again) || !strcmp(a, again)) return 10;
     int status = check_automation(first);
     if (status) return status;
+    if (host_mode && stop_event) {
+        SetEvent(stop_event);
+        WaitForSingleObject(server_thread, INFINITE);
+        WaitForSingleObject(observation_thread, INFINITE);
+        CloseHandle(server_thread);
+        CloseHandle(observation_thread);
+        CloseHandle(stop_event);
+    }
     if (alternate) DestroyWindow(alternate);
     DestroyWindow(second);
     DestroyWindow(first);

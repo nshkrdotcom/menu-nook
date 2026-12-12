@@ -258,7 +258,11 @@ defmodule NookDesktop.JarvisHost.Activity do
   defp exchange(%{config: %{exchange: run}} = s, request), do: run.(s.key, request)
 
   defp exchange(s, request),
-    do: H.Process.run(s.config.helper, ["--jarvis-exchange"], input: request, timeout: 900)
+    do:
+      H.Process.run(s.config.helper, ["--jarvis-exchange", s.config.dir],
+        input: request,
+        timeout: 900
+      )
 
   defp poll(s) do
     verb =
@@ -297,6 +301,7 @@ defmodule NookDesktop.JarvisHost.Activity do
         key: s.key,
         session: s.session,
         helper: s.config.helper,
+        dir: s.config.dir,
         exchange: Map.get(s.config, :exchange)
       })
 

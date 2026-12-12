@@ -19,8 +19,6 @@
 #include <string.h>
 #include <wchar.h>
 
-#define PIPE_NAME L"\\\\.\\pipe\\menu-nook-jarvis-j4"
-#define OBS_PIPE L"\\\\.\\pipe\\menu-nook-jarvis-j5"
 #define DELIVERY_LIMIT (64ULL * 1024ULL * 1024ULL)
 #define ACTIVITY_FRAME 512
 #define FRAME JARVIS_REVIEW_FRAME
@@ -417,13 +415,32 @@ done:
     return ok;
 }
 
+/* Identify the directory by its filesystem identity. A disposable pair and
+   the installed tray must never route each other's activity requests. */
+static BOOL pipe_name(const WCHAR *directory, BOOL observations, WCHAR name[128])
+{
+    WCHAR path[MAX_PATH];
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!ordinary_path(directory, TRUE, path)) return FALSE;
+    HANDLE dir = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (dir == INVALID_HANDLE_VALUE) return FALSE;
+    BOOL ok = GetFileInformationByHandle(dir, &info);
+    CloseHandle(dir);
+    return ok && !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+        SUCCEEDED(StringCchPrintfW(name, 128, L"\\\\.\\pipe\\menu-nook-jarvis-j%d-%08lx-%08lx%08lx",
+            observations ? 5 : 4, info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow));
+}
+
 static DWORD WINAPI server(LPVOID unused)
 {
     (void)unused;
+    WCHAR name[128];
+    if (!pipe_name(profile, FALSE, name)) return 1;
     PSECURITY_DESCRIPTOR sd = NULL;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;OW)", SDDL_REVISION_1, &sd, NULL)) return 1;
     SECURITY_ATTRIBUTES sa = {sizeof(sa), sd, FALSE};
-    HANDLE pipe = CreateNamedPipeW(PIPE_NAME, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+    HANDLE pipe = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
         1, FRAME, FRAME, 500, &sa);
     LocalFree(sd);
@@ -787,8 +804,8 @@ static void observation_tick(JarvisDelivery *d, ULONGLONG *observed_epoch, BOOL 
 static DWORD WINAPI observation_server(LPVOID unused)
 {
     (void)unused;
-    WCHAR folder[MAX_PATH], path[MAX_PATH], checked[MAX_PATH];
-    if (FAILED(StringCchPrintfW(folder, MAX_PATH, L"%s\\delivery", profile)) ||
+    WCHAR folder[MAX_PATH], path[MAX_PATH], checked[MAX_PATH], name[128];
+    if (!pipe_name(profile, TRUE, name) || FAILED(StringCchPrintfW(folder, MAX_PATH, L"%s\\delivery", profile)) ||
         !ordinary_path(folder, TRUE, checked) || !private_acl(checked) ||
         FAILED(StringCchPrintfW(path, MAX_PATH, L"%s\\desktop.jd4", checked))) return 1;
     FILE *file = open_delivery(path, OPEN_ALWAYS);
@@ -798,7 +815,7 @@ static DWORD WINAPI observation_server(LPVOID unused)
     PSECURITY_DESCRIPTOR sd = NULL;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;OW)", SDDL_REVISION_1, &sd, NULL)) { fclose(file); return 1; }
     SECURITY_ATTRIBUTES sa = {sizeof(sa), sd, FALSE};
-    HANDLE pipe = CreateNamedPipeW(OBS_PIPE, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+    HANDLE pipe = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
         1, JARVIS_OBSERVE_REPLY, JARVIS_OBSERVE_REQUEST, 500, &sa);
     LocalFree(sd);
@@ -1142,11 +1159,12 @@ BOOL jarvis_native_dialog_message(MSG *message)
     return card_window && IsDialogMessageW(card_window, message);
 }
 
-static int exchange(BOOL observations)
+static int exchange(BOOL observations, const WCHAR *directory)
 {
     char request[FRAME + 1], response[JARVIS_OBSERVE_REPLY];
     DWORD capacity = observations ? JARVIS_OBSERVE_REPLY : FRAME;
-    const WCHAR *name = observations ? OBS_PIPE : PIPE_NAME;
+    WCHAR name[128];
+    if (!pipe_name(directory, observations, name)) return 1;
     DWORD n = 0, total = 0, written = 0;
     HANDLE in = GetStdHandle(STD_INPUT_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE);
     do {
@@ -1652,8 +1670,8 @@ int jarvis_native_helper(int argc, WCHAR **argv)
     if (argc == 4 && !wcscmp(argv[1], L"--jarvis-private-read")) return read_private(argv[2], argv[3]);
     if (argc == 4 && !wcscmp(argv[1], L"--jarvis-private-write")) return write_private(argv[2], argv[3]);
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-profile-lock")) return hold_profile(argv[2]);
-    if (argc == 2 && !wcscmp(argv[1], L"--jarvis-exchange")) return exchange(FALSE);
-    if (argc == 2 && !wcscmp(argv[1], L"--jarvis-observe")) return exchange(TRUE);
+    if (argc == 3 && !wcscmp(argv[1], L"--jarvis-exchange")) return exchange(FALSE, argv[2]);
+    if (argc == 3 && !wcscmp(argv[1], L"--jarvis-observe")) return exchange(TRUE, argv[2]);
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-profile-check")) return ok_result(profile_check(argv[2]));
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-checkout")) return ok_result(checkout(argv[2], checked));
     if (argc == 4 && !wcscmp(argv[1], L"--jarvis-work-read")) return work_read(argv[2], argv[3], FALSE);

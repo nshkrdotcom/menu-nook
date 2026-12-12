@@ -108,7 +108,7 @@ defmodule NookDesktop.JarvisHost.NativeSource do
   defp exchange(%{exchange: run, key: key}, input) when is_function(run, 2), do: run.(key, input)
 
   defp exchange(state, input) do
-    H.Process.run(state.helper, ["--jarvis-observe"], input: input, timeout: 1_500)
+    H.Process.run(state.helper, ["--jarvis-observe", state.dir], input: input, timeout: 1_500)
   end
 
   def response(state, sequence, raw)

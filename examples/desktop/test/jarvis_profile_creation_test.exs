@@ -454,6 +454,11 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       assert Enum.map(queued, &JSON.decode!(&1.bytes)["role"]) == ~w(invoke queue_ack)
       assert Enum.map(retry, &JSON.decode!(&1.bytes)["role"]) == ~w(invoke blocker invoke)
       assert List.last(retry).id == hd(queued).id
+      correction = %{field: "activity", value: "Check whether the queued export ran"}
+
+      assert {:ok, %{revision: revised}} =
+               H.Session.correct_task(session.token, "desktop", task, before.revision, correction)
+
       assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
       await_host(fn -> not H.Activity.status().persistence_pending end)
       stop_supervised!(H.Supervisor)
@@ -461,18 +466,45 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       {_host, reopened} = start_paired_host(config, :disarmed)
       assert H.Activity.status().transport_paused
       assert {:error, _} = H.Session.activity(reopened.token)
-      assert %{claims: claims, originals: originals} = resume_task(reopened, task)
+      assert %{claims: claims, originals: originals} = resume_task(reopened, task, before.cut)
       assert claims == before.claims
       assert originals == before.originals
+
+      assert %{revision: ^revised, claims: [%{field: "activity", value: owner, excerpts: []}, _]} =
+               resume_task(reopened, task)
+
+      assert owner["basis"] == "owner_declared" and owner["value"] == correction.value
+      withdraw_and_check(reopened, config, hd(queued).id, task, before.cut)
     end
 
-    defp resume_task(session, task) do
+    defp withdraw_and_check(session, config, original, task, cut) do
+      assert {:ok, preview} = H.Session.forget_preview(session.token, original)
+      assert :ok = H.Session.forget_confirm(session.token, preview.id)
+      stop_supervised!(H.Supervisor)
+      stop_supervised!(Agent)
+      {_host, fresh} = start_paired_host(config, :disarmed)
+
+      assert {:error, :not_found} =
+               H.Session.resume_task(
+                 fresh.token,
+                 "desktop",
+                 task,
+                 cut,
+                 System.system_time(:microsecond)
+               )
+
+      assert {:ok, %{entries: hits}} = H.Session.answer(fresh.token, "desktop", "invoke")
+      refute Enum.any?(hits, &(&1.id == original))
+      assert length(hits) == 1
+    end
+
+    defp resume_task(session, task, cut \\ 9_223_372_036_854_775_807) do
       assert {:ok, view} =
                H.Session.resume_task(
                  session.token,
                  "desktop",
                  task,
-                 9_223_372_036_854_775_807,
+                 cut,
                  System.system_time(:microsecond)
                )
 
@@ -503,8 +535,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
         )
 
       assert_receive {:pair_code, code}
-      exchange = fn _, input -> {:ok, native_command(host, input)} end
-      start_supervised!({H.Supervisor, Map.put(config, :exchange, exchange)})
+      start_supervised!({H.Supervisor, config})
       await_host(fn -> match?(%{live: true, transport_paused: true}, H.Activity.status()) end)
       assert "+" = native_command(host, if(mode == :armed, do: "resume", else: "pair"))
 
