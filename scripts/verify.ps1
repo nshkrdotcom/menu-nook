@@ -33,7 +33,7 @@ try {
         & ./scripts/sign.ps1 -Path out/capture-wake-check.exe
     }
     & ./out/capture-wake-check.exe
-    if ($LASTEXITCODE) { throw 'Native capture fixture failed.' }
+    $captureResult = $LASTEXITCODE
 
     $wireCompile = 'cl /nologo /TC /std:c17 /W4 /WX /DYYJSON_READER_DEPTH_LIMIT=32 /DYYJSON_DISABLE_WRITER /DYYJSON_DISABLE_UTILS /Foout\\ /Feout\jarvis-wire-check.exe tests\jarvis_wire_check.c src\jarvis_wire.c vendor\yyjson\yyjson.c'
     & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $wireCompile)
@@ -59,6 +59,8 @@ try {
     if ($LASTEXITCODE) { throw 'Jarvis observation wire fixture did not compile.' }
     & ./out/jarvis-observe-wire-check.exe
     if ($LASTEXITCODE) { throw 'Jarvis observation wire fixture failed.' }
+
+    if ($captureResult) { throw 'Native capture fixture failed.' }
 
     . ./scripts/nook-lifecycle.ps1
     $nook = New-NookContext $root

@@ -10,7 +10,7 @@
 static void require_test(BOOL condition, const char *message)
 {
     if (!condition) {
-        fprintf(stderr, "%s\n", message);
+        fprintf(stderr, "%s (last Win32 error %lu)\n", message, GetLastError());
         ExitProcess(1);
     }
 }
@@ -82,12 +82,16 @@ static void check_clipboard_pipe(void)
 {
     HWINSTA original_station = GetProcessWindowStation();
     HDESK original_desktop = GetThreadDesktop(GetCurrentThreadId());
-    HWINSTA station = CreateWindowStationW(NULL, 0, GENERIC_ALL, NULL);
+    // Windows derives the unnamed station from the logon session. Never
+    // empty a clipboard on a station that another process already owns.
+    HWINSTA station = CreateWindowStationW(NULL, CWF_CREATE_ONLY, GENERIC_ALL, NULL);
     require_test(station && SetProcessWindowStation(station), "could not isolate test clipboard");
     HDESK desktop = CreateDesktopW(L"MenuNookClipboardTest", NULL, NULL, 0, GENERIC_ALL, NULL);
     require_test(desktop && SetThreadDesktop(desktop), "could not enter private test desktop");
     HWND owner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
-    require_test(owner && OpenClipboard(owner) && EmptyClipboard(), "private clipboard unavailable");
+    require_test(owner != NULL, "private clipboard owner creation failed");
+    require_test(OpenClipboard(owner), "private clipboard open failed");
+    require_test(EmptyClipboard(), "private clipboard clear failed");
     const WCHAR value[] = L"clipboard fixture";
     HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, sizeof(value));
     void *data = GlobalLock(memory);
