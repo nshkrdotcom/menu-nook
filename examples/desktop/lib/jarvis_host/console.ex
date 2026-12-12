@@ -461,7 +461,9 @@ defmodule NookDesktop.JarvisHost.Console do
     ])
   end
 
-  defp action_response({:exact_answer, answer}, conn, _session, _token, _project) do
+  defp action_response({:exact_answer, answer}, conn, session, token, _project) do
+    options = resource_options(token, answer.entries)
+
     respond(conn, 200, [
       "<h1>Authorized evidence</h1><p>",
       e(answer.basis),
@@ -520,7 +522,9 @@ defmodule NookDesktop.JarvisHost.Console do
           e(row.discovery),
           "</summary><pre>",
           e(row.bytes),
-          "</pre></details>"
+          "</pre>",
+          resource_form(session, row, options),
+          "</details>"
         ]
       end),
       "<p><a href='/jarvis'>Back to current work</a></p>"
@@ -690,6 +694,24 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp action("clock_confirm", _, %{"clock_id" => id}, token),
     do: H.Session.clock_confirm(token, id)
+
+  defp action(
+         "link_resource",
+         _,
+         %{"selected_task" => selected, "passage" => passage, "label" => label},
+         token
+       ) do
+    with [task, rev] <- String.split(selected, ":", parts: 2),
+         {:ok, [id, part, extent]} <- JSON.decode(passage),
+         evidence = %{id: id, part: part, extent: extent},
+         link = %{field: "resource", value: label, evidence: evidence},
+         {:ok, _} <- H.Session.correct_task(token, "desktop", task, rev, link) do
+      :ok
+    else
+      {:error, reason} when is_atom(reason) -> {:error, reason}
+      _ -> {:error, :invalid_query}
+    end
+  end
 
   defp action(
          "correct_task",
@@ -1482,6 +1504,35 @@ defmodule NookDesktop.JarvisHost.Console do
     ]
   end
 
+  defp resource_options(_, []), do: ""
+
+  defp resource_options(token, _) do
+    with %{phase: :armed} <- H.Activity.status(),
+         {:ok, %{tasks: tasks}} <- H.Session.working(token, "desktop") do
+      Enum.map_join(tasks, fn task ->
+        title = IO.iodata_to_binary(TaskReview.title(task))
+        ~s(<option value="#{e(task.id)}:#{e(task.revision)}">#{title}</option>)
+      end)
+    else
+      _ -> ""
+    end
+  end
+
+  defp resource_form(_, _, ""), do: []
+
+  defp resource_form(session, row, options) do
+    ordinary_form(
+      session,
+      nil,
+      "link_resource",
+      hidden("passage", JSON.encode!([row.id, row.part, row.extent])) <>
+        "<label>Task <select required name='selected_task'><option value=''>Choose a task</option>" <>
+        options <>
+        "</select></label>" <> input("label", "How this passage relates to the task", 1024),
+      "Set this passage as the task resource"
+    )
+  end
+
   defp ordinary_form(session, project, action, fields, label),
     do:
       form(session, project, action, fields, label)
@@ -2045,7 +2096,7 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp dispatch_action(params, project, token) do
     if current_format?() and
-         params["action"] not in ~w(limits_review limits_confirm backups backup_create retire_preview retire_confirm restore_preview restore_confirm clock_preview clock_confirm exact_answer semantic_answer synthesize_answer search_editor correct_task select_memory resume_task pause resume forget_preview forget_confirm timeline),
+         params["action"] not in ~w(limits_review limits_confirm backups backup_create retire_preview retire_confirm restore_preview restore_confirm clock_preview clock_confirm exact_answer semantic_answer synthesize_answer search_editor correct_task link_resource select_memory resume_task pause resume forget_preview forget_confirm timeline),
        do: {:error, :unsupported_command},
        else:
          if(

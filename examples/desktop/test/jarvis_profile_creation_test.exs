@@ -570,6 +570,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
                resume_task(session, task)
 
       assert List.last(retry).id == hd(queued).id
+      link_queue_evidence(session, task)
       assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
     end
 
@@ -605,6 +606,50 @@ defmodule NookDesktop.JarvisProfileCreationTest do
                )
 
       view
+    end
+
+    defp link_queue_evidence(session, task) do
+      start_supervised!({Phoenix.PubSub, name: NookDesktop.PubSub})
+      start_supervised!(NookDesktop.DashboardEndpoint)
+      view = resume_task(session, task)
+      assert {:ok, %{entries: [entry | _]}} = H.Session.answer(session.token, "desktop", "queue")
+      page = post_console(session, %{"action" => "exact_answer", "question" => "queue"})
+      assert page =~ "Set this passage as the task resource"
+      selected = task <> ":" <> view.revision
+      assert page =~ selected
+      passage = JSON.encode!([entry.id, entry.part, entry.extent])
+      assert page =~ Phoenix.HTML.safe_to_string(Phoenix.HTML.html_escape(passage))
+
+      post_console(session, %{
+        "action" => "link_resource",
+        "selected_task" => selected,
+        "passage" => passage,
+        "label" => "Queue status"
+      })
+
+      updated = resume_task(session, task)
+      assert updated.revision != view.revision
+      assert updated.guidance == :check_queue
+
+      assert %{value: %{"basis" => "owner_declared"}, excerpts: [excerpt]} =
+               Enum.find(updated.claims, &(&1.field == "resource"))
+
+      assert {excerpt.id, excerpt.bytes, excerpt.extent} == {entry.id, entry.bytes, entry.extent}
+    end
+
+    defp post_console(session, params) do
+      origin = "http://127.0.0.1:#{NookDesktop.DashboardEndpoint.config(:url)[:port]}"
+      body = URI.encode_query(Map.put(params, "csrf", session.csrf))
+
+      conn =
+        Plug.Test.conn(:post, origin <> "/jarvis", body)
+        |> Plug.Conn.put_req_header("origin", origin)
+        |> Plug.Conn.put_req_header("content-type", "application/x-www-form-urlencoded")
+        |> Plug.Test.put_req_cookie("_nook_jarvis", session.token)
+        |> H.Console.call([])
+
+      assert conn.status == 200
+      conn.resp_body
     end
 
     defp start_paired_host(config, mode \\ :armed) do
