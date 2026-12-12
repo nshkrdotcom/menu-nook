@@ -11,19 +11,20 @@ defmodule NookDesktop.JarvisProfileCreationTest do
                  "Protected profile publication and restore require Windows ACLs and the signed NOOK_TEST_HELPER."
   end
 
-  defp fixture do
+  defp fixture(location \\ "profile") do
     dir = Path.expand(H.id(), System.tmp_dir!())
     File.mkdir!(dir)
+    root = Path.join(dir, location)
+    File.mkdir_p!(Path.dirname(root))
 
     on_exit(fn ->
-      for path <- Path.wildcard(Path.join(dir, "profile/journal*.sqlite3")) do
+      for path <- Path.wildcard(Path.join(root, "journal*.sqlite3")) do
         assert :ok = Database.seal(path)
       end
 
       File.rm_rf!(dir)
     end)
 
-    root = Path.join(dir, "profile")
     guard = root <> ".guard"
 
     helper =
@@ -410,7 +411,13 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     @tag timeout: 90_000
     test "the paired live reader interprets Windows actions without retaining them" do
       {model, digest} = NookDesktop.ControlFixture.local_model()
-      base = %{fixture() | model: model, models: [model], qualified_models: [model]}
+
+      base = %{
+        fixture("Menu Nook/Jarvis")
+        | model: model,
+          models: [model],
+          qualified_models: [model]
+      }
 
       config =
         JournalProfile.configured(base, %{
@@ -514,18 +521,28 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       withdraw_and_check(reopened, config, hd(queued).id, task, before.cut)
     end
 
-    defp retained_config do
+    defp retained_config(editors \\ []) do
       {model, digest} = NookDesktop.ControlFixture.local_model()
-      base = %{fixture() | model: model, models: [model], qualified_models: [model]}
+
+      base = %{
+        fixture("Menu Nook/Jarvis")
+        | model: model,
+          models: [model],
+          qualified_models: [model]
+      }
 
       JournalProfile.configured(base, %{
         "context_model_digest" => digest,
         "retain_desktop_activity" => true,
+        "editors" => editors,
         "source_purposes" => [
           %{
             "stream" => Tuple.to_list(@measured),
             "purposes" => ["interpret", "answer", "saved_read"]
           }
+          | Enum.map(editors, fn %{"id" => id} ->
+              %{"stream" => ["desktop", id, "editor"], "purposes" => ["saved_read"]}
+            end)
         ]
       })
     end
@@ -533,7 +550,9 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     @tag :slow
     @tag timeout: 120_000
     test "a delayed queue acknowledgement continues the already interpreted retry" do
-      {host, session} = start_paired_host(retained_config(), :split)
+      editor = %{"id" => H.id(), "uri" => "file:///synthetic/export-notes.txt"}
+      config = retained_config([editor])
+      {host, session} = start_paired_host(config, :split)
       view = fn -> H.Session.working(session.token, "desktop") end
 
       await_host(
@@ -570,8 +589,122 @@ defmodule NookDesktop.JarvisProfileCreationTest do
                resume_task(session, task)
 
       assert List.last(retry).id == hd(queued).id
-      link_queue_evidence(session, task)
+      before = resume_task(session, task)
+      stop_host()
+      {_host, second} = start_paired_host(config, :editor)
+      note = "Reconcile the atlasbatch export before retrying."
+      send_editor_note(config, editor, note)
+
+      assert {:ok, %{entries: [%{bytes: ^note}]}} =
+               H.Session.answer(second.token, "desktop", "atlasbatch")
+
+      assert resume_task(second, task).revision == before.revision
+      linked = link_editor_evidence(second, task)
+      stop_host()
+      {_host, reopened} = start_paired_host(config, :disarmed)
+      confirm_fixture_time(reopened)
+      assert resume_task(reopened, task, before.cut).claims == before.claims
+      recovered = resume_task(reopened, task)
+      assert recovered.revision == linked.revision
+      assert recovered.claims == linked.claims
+      assert recovered.guidance == :review_resource
+      assert length(recovered.originals) == length(before.originals) + 1
+      assert [%{kind: "editor.change"} | _] = recovered.originals
+    end
+
+    defp stop_host do
       assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
+      await_host(fn -> not H.Activity.status().persistence_pending end)
+      stop_supervised!(H.Supervisor)
+      stop_supervised!(Agent)
+    end
+
+    test "signed editor relay indexes a fresh document through the automatic reader" do
+      editor = %{"id" => H.id(), "uri" => "file:///synthetic/export-notes.txt"}
+      config = retained_config([editor])
+      {_host, session} = start_paired_host(config, :editor)
+      note = "Reconcile the atlasbatch export before retrying."
+      send_editor_note(config, editor, note)
+
+      assert {:ok, %{entries: [%{bytes: ^note}]}} =
+               H.Session.answer(session.token, "desktop", "atlasbatch")
+
+      stop_host()
+    end
+
+    defp send_editor_note(config, editor, note) do
+      local = config.dir |> Path.dirname() |> Path.dirname() |> Path.expand() |> to_charlist()
+
+      port =
+        Port.open(
+          {:spawn_executable, config.helper},
+          [
+            :binary,
+            :exit_status,
+            {:args, ["--jarvis-editor-relay", editor["id"]]},
+            {:env, [{~c"LOCALAPPDATA", local}]}
+          ]
+        )
+
+      send_lsp(port, %{
+        method: "initialize",
+        id: 1,
+        params: %{processId: nil, rootUri: nil, capabilities: %{}}
+      })
+
+      assert %{
+               "id" => 1,
+               "result" => %{"capabilities" => %{"textDocumentSync" => %{"change" => 1}}}
+             } =
+               lsp_reply(port, editor["id"], "")
+
+      send_lsp(port, %{method: "initialized", params: %{}})
+
+      send_lsp(port, %{
+        method: "textDocument/didOpen",
+        params: %{
+          textDocument: %{
+            uri: editor["uri"],
+            languageId: "plaintext",
+            version: 1,
+            text: note
+          }
+        }
+      })
+
+      send_lsp(port, %{method: "shutdown", id: 2})
+      assert %{"id" => 2, "result" => nil} = lsp_reply(port, editor["id"], "")
+      send_lsp(port, %{method: "exit"})
+      assert_receive {^port, {:exit_status, 0}}, 5_000
+    end
+
+    defp send_lsp(port, message) do
+      bytes = JSON.encode!(Map.put(message, :jsonrpc, "2.0"))
+      assert Port.command(port, ["Content-Length: #{byte_size(bytes)}\r\n\r\n", bytes])
+    end
+
+    defp lsp_reply(port, id, acc) when byte_size(acc) < 4096 do
+      receive do
+        {^port, {:data, bytes}} ->
+          data = acc <> bytes
+
+          case :binary.split(data, "\r\n\r\n") do
+            ["Content-Length: " <> len, body] ->
+              if String.to_integer(len) == byte_size(body),
+                do: JSON.decode!(body),
+                else: lsp_reply(port, id, data)
+
+            _ ->
+              lsp_reply(port, id, data)
+          end
+
+        {^port, {:exit_status, code}} ->
+          flunk("Editor relay exited with #{code}")
+      after
+        5_000 ->
+          status = H.SourceManager.status()[{"desktop", id, "editor"}]
+          flunk("No editor response. Reader status #{status}")
+      end
     end
 
     defp withdraw_and_check(session, config, original, task, cut) do
@@ -608,12 +741,12 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       view
     end
 
-    defp link_queue_evidence(session, task) do
+    defp link_editor_evidence(session, task) do
       start_supervised!({Phoenix.PubSub, name: NookDesktop.PubSub})
       start_supervised!(NookDesktop.DashboardEndpoint)
       view = resume_task(session, task)
-      assert {:ok, %{entries: [entry | _]}} = H.Session.answer(session.token, "desktop", "queue")
-      page = post_console(session, %{"action" => "exact_answer", "question" => "queue"})
+      assert {:ok, %{entries: [entry]}} = H.Session.answer(session.token, "desktop", "atlasbatch")
+      page = post_console(session, %{"action" => "exact_answer", "question" => "atlasbatch"})
       assert page =~ "Set this passage as the task resource"
       selected = task <> ":" <> view.revision
       assert page =~ selected
@@ -624,17 +757,18 @@ defmodule NookDesktop.JarvisProfileCreationTest do
         "action" => "link_resource",
         "selected_task" => selected,
         "passage" => passage,
-        "label" => "Queue status"
+        "label" => "Export follow-up notes"
       })
 
       updated = resume_task(session, task)
       assert updated.revision != view.revision
-      assert updated.guidance == :check_queue
+      assert updated.guidance == :review_resource
 
       assert %{value: %{"basis" => "owner_declared"}, excerpts: [excerpt]} =
                Enum.find(updated.claims, &(&1.field == "resource"))
 
       assert {excerpt.id, excerpt.bytes, excerpt.extent} == {entry.id, entry.bytes, entry.extent}
+      updated
     end
 
     defp post_console(session, params) do
@@ -652,7 +786,25 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       conn.resp_body
     end
 
-    defp start_paired_host(config, mode \\ :armed) do
+    defp confirm_fixture_time(session) do
+      assert {:ok, %{due: [], affected: 0} = preview} = H.Session.clock_preview(session.token)
+      assert :ok = H.Session.clock_confirm(session.token, preview.id)
+      # Maintenance clears saved-read authority until the next native poll.
+      await_host(fn -> match?({:ok, _}, H.Session.working(session.token, "desktop")) end)
+    end
+
+    defp start_paired_host(config, mode \\ :armed)
+
+    defp start_paired_host(config, :editor) do
+      {host, stopped} = start_paired_host(config, :disarmed)
+      confirm_fixture_time(stopped)
+      code = native_command(host, "editor")
+      assert byte_size(code) == 32
+      await_host(fn -> match?(%{live: true, transport_paused: false}, H.Activity.status()) end)
+      {host, await_pair(code, 80)}
+    end
+
+    defp start_paired_host(config, mode) do
       parent = self()
 
       host =
@@ -680,7 +832,10 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       await_host(fn -> match?(%{live: true, transport_paused: true}, H.Activity.status()) end)
 
       assert "+" =
-               native_command(host, %{armed: "resume", disarmed: "pair", split: "split"}[mode])
+               native_command(
+                 host,
+                 %{armed: "resume", disarmed: "pair", split: "split"}[mode]
+               )
 
       if mode != :disarmed,
         do:

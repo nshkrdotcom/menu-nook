@@ -304,6 +304,18 @@ shared invocation. A second case holds the UI Automation status until the
 first retry has been interpreted. It checks that the later acknowledgement
 updates that task and preserves the original retry claim. Interactive foreground selection and the installed tray
 still need a separate check. ExUnit removes the disposable profile.
+The cross-session editor check uses the same paired build, the signed
+`--jarvis-editor-relay` helper and a disposable profile in a temporary
+`Menu Nook/Jarvis` directory. It requires loopback port 47293 to be free.
+Only the relay child receives `LOCALAPPDATA` set to that temporary root.
+The delayed queue case confirms the disposable profile clock through the
+owner interface, starts a second session and links an editor passage to the
+existing task. A second restart checks the new advice and both originals.
+The test sends standard LSP notifications for a synthetic URI, closes the
+relay and removes the profile on exit. No editor extension or global
+environment change is required. Run the full host command above or select
+the case by its name in `test/jarvis_profile_creation_test.exs`.
+
 Ollama may keep the already installed model in memory until its normal idle
 timeout. The test leaves the installed profile and the interactive desktop untouched.
 

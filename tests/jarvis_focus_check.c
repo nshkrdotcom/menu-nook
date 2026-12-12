@@ -38,7 +38,7 @@ static SRWLOCK fixture_lock = SRWLOCK_INIT;
 static JarvisObserve fixture;
 static char fixture_key[65];
 static Invocation actions[4];
-static BOOL journal_mode, host_mode;
+static BOOL journal_mode, host_mode, editor_only;
 static HWND alternate;
 static BOOL fixture_window(ActivityWindow *window);
 static JarvisDelivery delivery;
@@ -57,11 +57,15 @@ static BOOL reply(void)
     if (!length || length >= sizeof(request) || fread(request, 1, length, stdin) != length) return FALSE;
     request[length] = 0;
     if (host_mode) {
-        if (!strcmp(request, "resume") || !strcmp(request, "split") || !strcmp(request, "pair")) {
+        if (!strcmp(request, "resume") || !strcmp(request, "split") || !strcmp(request, "pair") || !strcmp(request, "editor")) {
+            editor_only = !strcmp(request, "editor");
             defer_queue = !strcmp(request, "split");
             if (strcmp(request, "pair")) jarvis_native_toggle_pause();
             char digest[65];
-            if (!mac(NULL, fixture.boot, digest)) return FALSE;
+            char new_code[33];
+            if (editor_only && !random_hex(new_code, 16)) return FALSE;
+            if (!mac(NULL, editor_only ? new_code : fixture.boot, digest)) return FALSE;
+            if (editor_only) memcpy(response, new_code, 32);
             EnterCriticalSection(&guard);
             watch.epoch = revision;
             memcpy(pair_id, digest, 32);
@@ -76,8 +80,8 @@ static BOOL reply(void)
             watch.window = alternate;
             LeaveCriticalSection(&guard);
         } else return FALSE;
-        response[0] = '+';
-        size = 1;
+        if (!strcmp(request, "editor")) size = 32;
+        else { response[0] = '+'; size = 1; }
     } else if (!observation_answer(&delivery, request, length, response, &size, &frame, last_key))
         return FALSE;
     length = _byteswap_ulong(size);
@@ -98,7 +102,7 @@ static BOOL start_journal(void)
         DWORD size = _byteswap_ulong(32);
         if (fwrite(&size, 1, 4, stdout) != 4 || fwrite(boot, 1, 32, stdout) != 32 ||
             fflush(stdout) || !reply()) return FALSE;
-        if (jarvis_native_paused()) {
+        if (jarvis_native_paused() || editor_only) {
             while (reply()) {}
             return FALSE;
         }

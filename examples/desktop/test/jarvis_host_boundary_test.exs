@@ -230,6 +230,7 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     restricted = IO.iodata_to_binary(TaskReview.measurement(%{view | collecting: nil}))
     refute restricted =~ "observations pending"
     assert TaskReview.guidance(:check_queue) =~ "before retrying"
+    assert TaskReview.guidance(:review_resource) =~ "passage you linked"
     refute TaskReview.guidance(:insufficient) =~ "before retrying"
   end
 

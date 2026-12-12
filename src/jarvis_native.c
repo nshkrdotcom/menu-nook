@@ -1630,7 +1630,9 @@ static int editor_relay(const WCHAR *selector)
     BOOL ok = FALSE;
     struct sockaddr_in endpoint = {0};
     endpoint.sin_family = AF_INET; endpoint.sin_port = htons(47293); endpoint.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socket = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, 0);
+    /* The relay reads and writes concurrently. Winsock also requires the
+       overlapped attribute for the handshake receive timeout to take effect. */
+    socket = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED);
     if (socket == INVALID_SOCKET || connect(socket, (struct sockaddr *)&endpoint, sizeof(endpoint))) goto done;
     DWORD timeout = 2000;
     if (setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof(timeout)) ||

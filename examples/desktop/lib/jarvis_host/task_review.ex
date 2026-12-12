@@ -147,6 +147,10 @@ defmodule NookDesktop.JarvisHost.TaskReview do
     do:
       "<p>Check the queue for an outcome before retrying. The acknowledgement cited under activity leaves completion unknown.</p>"
 
+  def guidance(:review_resource),
+    do:
+      "<p>Start with the passage you linked under resource. It is the most recent evidence for this task. Check the outcome before repeating the action.</p>"
+
   def guidance(:closed),
     do: "<p>The owner marked this task completed or abandoned. No next action is suggested.</p>"
 
