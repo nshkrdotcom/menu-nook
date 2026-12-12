@@ -268,13 +268,55 @@ defmodule NookDesktop.JarvisHost.Console do
     ])
   end
 
-  defp action_response({:backup_created, snapshot}, conn, _session, _token, _project) do
+  defp action_response({:backup_created, snapshot}, conn, session, _token, _project) do
     respond(conn, 200, [
-      "<h1>Managed backup created</h1><p>ID: ",
+      "<h1>Managed backup created</h1><p>Backup ",
       e(snapshot.id),
-      " · recording cut ",
+      " at recording cut ",
       e(snapshot.cut),
-      "</p><p>Store this identifier for a stopped-profile restore. Backup validity depends on the current protected restriction guard.</p><a href='/jarvis'>Back</a>"
+      "</p>",
+      ordinary_form(session, nil, "backups", "", "Review managed backups"),
+      "<a href='/jarvis'>Back</a>"
+    ])
+  end
+
+  defp action_response({:backups, entries}, conn, session, _token, _project) do
+    respond(conn, 200, [
+      "<h1>Managed backups</h1>",
+      if(entries == [],
+        do: "<p>No managed backups.</p>",
+        else: "<p>Preview a restore to check compatibility with the current profile.</p>"
+      ),
+      Enum.map(entries, &backup_row(session, &1)),
+      "<a href='/jarvis'>Back</a>"
+    ])
+  end
+
+  defp action_response({:retire_preview, review}, conn, session, _token, _project) do
+    respond(conn, 200, [
+      "<h1>Delete managed backup</h1><p>Backup ",
+      e(review.backup),
+      " at recording cut ",
+      e(review.cut),
+      " has ",
+      e(review.bytes),
+      " bytes remaining.</p><p>This permanently removes this managed recovery copy. Your active journal and external copies stay unchanged.</p>",
+      ordinary_form(
+        session,
+        nil,
+        "retire_confirm",
+        hidden("retire_id", review.id),
+        "Permanently delete this backup"
+      ),
+      "<a href='/jarvis'>Cancel</a>"
+    ])
+  end
+
+  defp action_response({:ok, :retired}, conn, session, _token, _project) do
+    respond(conn, 200, [
+      "<h1>Managed backup deleted</h1>",
+      ordinary_form(session, nil, "backups", "", "Review remaining backups"),
+      "<a href='/jarvis'>Back</a>"
     ])
   end
 
@@ -529,6 +571,20 @@ defmodule NookDesktop.JarvisHost.Console do
     end
   end
 
+  defp reason_label(:inventory_full),
+    do: "the managed backup list is full. Review older copies before creating another"
+
+  defp reason_label(:inventory_unavailable), do: "the managed backup list needs recovery"
+
+  defp reason_label(:retirement_unavailable),
+    do: "the selected backup could not be verified. Review the backup list again"
+
+  defp reason_label(:cleanup_required),
+    do: "deletion was interrupted. Review remaining files from managed backups"
+
+  defp reason_label(:restore_unavailable),
+    do: "the selected backup is unavailable or incompatible with this profile"
+
   defp reason_label(:persistence_pending), do: "disarmed locally; persistence pending"
   defp reason_label(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp reason_label(_), do: "operation unavailable"
@@ -589,6 +645,17 @@ defmodule NookDesktop.JarvisHost.Console do
     with {:ok, limits} <- H.ProfileStorage.parse(params),
          do: H.Session.limits_confirm(token, id, limits)
   end
+
+  defp action("backups", _, _, token) do
+    with {:ok, entries} <- H.Session.backups(token), do: {:backups, entries}
+  end
+
+  defp action("retire_preview", _, %{"backup" => backup}, token) do
+    with {:ok, review} <- H.Session.retire_preview(token, backup), do: {:retire_preview, review}
+  end
+
+  defp action("retire_confirm", _, %{"retire_id" => id}, token),
+    do: H.Session.retire_confirm(token, id)
 
   defp action("backup_create", _, _, token) do
     case H.Session.backup_create(token) do
@@ -958,13 +1025,7 @@ defmodule NookDesktop.JarvisHost.Console do
         "Review storage and clock settings (stopped only)"
       ),
       ordinary_form(session, nil, "backup_create", "", "Create managed backup (stopped only)"),
-      ordinary_form(
-        session,
-        nil,
-        "restore_preview",
-        input("backup", "Backup ID (stopped only)", 32),
-        "Preview managed restore"
-      ),
+      ordinary_form(session, nil, "backups", "", "Review managed backups (stopped only)"),
       "<p><a href='/jarvis'>Refresh</a></p>"
     ]
 
@@ -1338,6 +1399,23 @@ defmodule NookDesktop.JarvisHost.Console do
           "</pre></details>"
         ]
       end)
+    ]
+  end
+
+  defp backup_row(session, entry) do
+    selection = hidden("backup", entry.backup)
+
+    [
+      "<h2>",
+      e(entry.backup),
+      "</h2><p>",
+      e(entry.bytes),
+      " bytes</p>",
+      if(entry.state == :stored,
+        do: ordinary_form(session, nil, "restore_preview", selection, "Preview restore"),
+        else: "<p>Deletion is incomplete. Review the remaining files before continuing.</p>"
+      ),
+      ordinary_form(session, nil, "retire_preview", selection, "Review deletion")
     ]
   end
 
@@ -1904,7 +1982,7 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp dispatch_action(params, project, token) do
     if current_format?() and
-         params["action"] not in ~w(limits_review limits_confirm backup_create restore_preview restore_confirm clock_preview clock_confirm exact_answer semantic_answer synthesize_answer search_editor correct_task select_memory resume_task pause resume forget_preview forget_confirm timeline),
+         params["action"] not in ~w(limits_review limits_confirm backups backup_create retire_preview retire_confirm restore_preview restore_confirm clock_preview clock_confirm exact_answer semantic_answer synthesize_answer search_editor correct_task select_memory resume_task pause resume forget_preview forget_confirm timeline),
        do: {:error, :unsupported_command},
        else:
          if(

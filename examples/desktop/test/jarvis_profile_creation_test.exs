@@ -164,11 +164,66 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     assert :ok = Database.close(next.db)
     assert {:ok, %{revision: 2, limits: ^changed} = restored} = JournalProfile.open(config)
     assert restored.digest == next.digest and restored.store != next.store
+    assert {:ok, review} = H.Backup.retire_preview(config, restored, backup.id)
+    assert {:ok, :retired} = H.Backup.retire(config, restored, review)
     assert :ok = Database.close(restored.db)
     name = Base.encode16(restored.digest, case: :lower)
     assert {:ok, path} = H.PrivateFiles.path(config.dir, name)
     File.rm!(path)
     assert {:error, :recovery_required} = JournalProfile.open(config)
+  end
+
+  @tag timeout: 90_000
+  test "only a fresh stopped review can retire the selected managed backup" do
+    config = fixture()
+    start_supervised!({H.ProfileOwner, config})
+    session = start_supervised!({H.Session, activity: self()})
+    assert {:ok, first} = NookDesktop.ControlFixture.pair(session)
+    assert {:ok, %{id: id}} = H.Session.backup_create(first.token)
+    assert {:ok, [%{backup: ^id, bytes: bytes, state: :stored}]} = H.Session.backups(first.token)
+    assert bytes > 0
+    assert {:ok, stale} = H.Session.retire_preview(first.token, id)
+    assert {:ok, second} = NookDesktop.ControlFixture.pair(session)
+    assert {:error, :denied} = H.Session.retire_confirm(second.token, stale.id)
+
+    assert {:ok, %{backup: ^id, bytes: ^bytes} = review} =
+             H.Session.retire_preview(second.token, id)
+
+    refute Map.has_key?(review, :proof)
+    root = Path.join([config.dir, "backups", id])
+    foreign = Path.join(root, "unexpected")
+    File.write!(foreign, "leave this file alone")
+    assert {:error, :retirement_unavailable} = H.Session.retire_confirm(second.token, review.id)
+    assert File.regular?(foreign)
+    File.rm!(foreign)
+    assert {:error, :denied} = H.Session.retire_confirm(second.token, review.id)
+    assert {:ok, current} = H.Session.retire_preview(second.token, id)
+    assert {:ok, :retired} = H.Session.retire_confirm(second.token, current.id)
+    assert {:ok, []} = H.Session.backups(second.token)
+    assert {:error, :restore_unavailable} = H.Session.restore_preview(second.token, id)
+    assert File.regular?(Path.join(config.dir, "journal.sqlite3"))
+  end
+
+  @tag timeout: 90_000
+  test "an interrupted retirement can finish without restoring or deleting unrelated bytes" do
+    config = fixture()
+    assert {:ok, p} = JournalProfile.open(config)
+    assert {:ok, %{id: id}} = H.Backup.create(config, p)
+    root = Path.join([config.dir, "backups", id])
+    assert {:ok, review} = H.Backup.retire_preview(config, p, id)
+    staged = root <> ".retiring"
+    File.rename!(root, staged)
+    File.rm!(Path.join(staged, "journal.sqlite3"))
+    assert {:error, :restore_unavailable} = H.Backup.preview(config, p, id)
+    assert {:error, :retirement_unavailable} = H.Backup.retire(config, p, review)
+    assert {:ok, [%{state: :retiring, backup: ^id}]} = H.Backup.inventory(config)
+    assert {:ok, resume} = H.Backup.retire_preview(config, p, id)
+    assert {:ok, :retired} = H.Backup.retire(config, p, resume)
+    refute File.exists?(staged)
+    File.mkdir!(staged)
+    assert {:ok, []} = H.Backup.inventory(config)
+    assert File.dir?(staged)
+    assert :ok = Database.close(p.db)
   end
 
   test "managed restore authenticates an exact snapshot and publishes a fresh store" do

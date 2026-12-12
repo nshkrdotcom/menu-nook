@@ -205,28 +205,33 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
     end
   end
 
-  def handle_call(:backup_create, {pid, _} = from, s) do
-    with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
-         {:ok, _guard} <- read_guard(s),
-         :ok <- Jarvis.maintenance_enter(s.gate) do
-      maintenance(s, from, :backup_create, fn -> H.Backup.create(s.config, s.journal) end)
+  def handle_call(action, from, s) when action in [:backups, :backup_create] do
+    backup_maintenance(s, from, action, fn -> backup_operation(action, s) end)
+  end
+
+  def handle_call({:retire_preview, backup}, from, s) do
+    backup_maintenance(Map.delete(s, :retirement), from, :retire_preview, fn ->
+      H.Backup.retire_preview(s.config, s.journal, backup)
+    end)
+  end
+
+  def handle_call({:retire_confirm, id}, from, s) do
+    {review, s} = Map.pop(s, :retirement)
+
+    with %{id: ^id, expires: expires, selection: selection} <- review,
+         true <- mono() < expires do
+      backup_maintenance(Map.delete(s, :restore), from, :retire_confirm, fn ->
+        H.Backup.retire(s.config, s.journal, selection)
+      end)
     else
       _ -> {:reply, {:error, :maintenance_unavailable}, s}
     end
   end
 
-  def handle_call({:restore_preview, backup}, {pid, _} = from, s) do
-    s = Map.delete(s, :restore)
-
-    with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
-         {:ok, _guard} <- read_guard(s),
-         :ok <- Jarvis.maintenance_enter(s.gate) do
-      maintenance(s, from, :restore_preview, fn ->
-        H.Backup.preview(s.config, s.journal, backup)
-      end)
-    else
-      _ -> {:reply, {:error, :maintenance_unavailable}, s}
-    end
+  def handle_call({:restore_preview, backup}, from, s) do
+    backup_maintenance(Map.delete(s, :restore), from, :restore_preview, fn ->
+      H.Backup.preview(s.config, s.journal, backup)
+    end)
   end
 
   def handle_call({:restore_confirm, id}, {pid, _} = from, s) do
@@ -262,6 +267,19 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
       {:reply, {:ok, cut}, %{s | clock_high: cut}}
     else
       _ -> {:reply, {:error, :clock_uncertain}, %{s | clock: nil}}
+    end
+  end
+
+  defp backup_operation(:backups, s), do: H.Backup.inventory(s.config)
+  defp backup_operation(:backup_create, s), do: H.Backup.create(s.config, s.journal)
+
+  defp backup_maintenance(s, {pid, _} = from, action, run) do
+    with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
+         {:ok, _guard} <- read_guard(s),
+         :ok <- Jarvis.maintenance_enter(s.gate) do
+      maintenance(s, from, action, run)
+    else
+      _ -> {:reply, {:error, :maintenance_unavailable}, s}
     end
   end
 
@@ -369,6 +387,12 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
       })
 
     {{:ok, Map.drop(preview, [:expires])}, Map.put(s, :forget, preview)}
+  end
+
+  defp complete_maintenance(%{kind: :retire_preview}, {:ok, selection}, s) do
+    review = %{id: H.id(), expires: mono() + 60_000_000, selection: selection}
+    public = selection |> Map.delete(:proof) |> Map.put(:id, review.id)
+    {{:ok, public}, Map.put(s, :retirement, review)}
   end
 
   defp complete_maintenance(%{kind: :restore_preview}, {:ok, preview}, s) do

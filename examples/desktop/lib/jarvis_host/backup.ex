@@ -18,6 +18,14 @@ defmodule NookDesktop.JarvisHost.Backup do
   end
 
   def create(c, p) do
+    case inventory(c) do
+      {:ok, snapshots} when length(snapshots) < 256 -> create_snapshot(c, p)
+      {:ok, _} -> {:error, :inventory_full}
+      error -> error
+    end
+  end
+
+  defp create_snapshot(c, p) do
     id = H.id()
     root = Path.join(c.dir, "backups")
     stage = Path.join(root, id <> ".pending")
@@ -83,6 +91,124 @@ defmodule NookDesktop.JarvisHost.Backup do
       result
     else
       _ -> {:error, :snapshot_failed}
+    end
+  end
+
+  @members [
+    {"journal.sqlite3", "database"},
+    {"settings.json", "settings"},
+    {"locators.json", "locators"},
+    {"identity.key", "identity"}
+  ]
+  @files ["backup.json" | Enum.map(@members, &elem(&1, 0))]
+
+  # Inventory reads names and file sizes only. Restore and retirement must
+  # authenticate their own selection, including after a previous interruption.
+  def inventory(c) do
+    root = Path.join(c.dir, "backups")
+
+    with :ok <- protected(c, root),
+         {:ok, names} when length(names) <= 256 <- File.ls(root),
+         rows =
+           names
+           |> Enum.sort()
+           |> Enum.map(&inventory_entry(root, &1))
+           |> Enum.reject(&(&1 == :removed)),
+         true <- Enum.all?(rows, &is_map/1),
+         true <- Enum.uniq_by(rows, & &1.backup) == rows do
+      {:ok, rows}
+    else
+      _ -> {:error, :inventory_unavailable}
+    end
+  end
+
+  defp inventory_entry(parent, name) do
+    id = String.replace_suffix(name, ".retiring", "")
+    state = if id == name, do: :stored, else: :retiring
+    root = Path.join(parent, name)
+
+    with true <- id?(id),
+         {:ok, %{type: :directory}} <- File.lstat(root),
+         {:ok, names} <- File.ls(root) do
+      snapshot_entry(root, id, state, names)
+    else
+      _ -> :invalid
+    end
+  end
+
+  # A crash between unlinking the manifest and rmdir leaves no recoverable
+  # bytes. Never remove an unreviewed directory during inventory.
+  defp snapshot_entry(_, _, :retiring, []), do: :removed
+
+  defp snapshot_entry(root, id, state, names) do
+    with true <- valid_members?(state, names),
+         sizes = Enum.map(names, &File.lstat(Path.join(root, &1))),
+         true <- Enum.all?(sizes, &match?({:ok, %{type: :regular, links: 1}}, &1)) do
+      %{backup: id, state: state, bytes: Enum.sum(for {:ok, stat} <- sizes, do: stat.size)}
+    else
+      _ -> :invalid
+    end
+  end
+
+  defp valid_members?(:stored, names), do: Enum.sort(names) == Enum.sort(@files)
+  defp valid_members?(:retiring, names), do: "backup.json" in names and names -- @files == []
+
+  def retire_preview(c, p, id) do
+    with true <- id?(id),
+         {:ok, rows} <- inventory(c),
+         %{} = entry <- Enum.find(rows, &(&1.backup == id)),
+         root = snapshot_path(c, entry),
+         :ok <- protected(c, root),
+         {:ok, manifest, digest} <- authenticated_manifest(c, p, root, id),
+         {:ok, files} <- File.ls(root),
+         true <- valid_members?(entry.state, files),
+         true <- Enum.all?(@members, &unchanged?(&1, root, manifest, files)) do
+      {:ok, Map.merge(entry, %{cut: manifest["cut"], proof: {digest, Enum.sort(files)}})}
+    else
+      _ -> {:error, :retirement_unavailable}
+    end
+  end
+
+  defp unchanged?({file, key}, root, manifest, files) do
+    file not in files or file_hash(Path.join(root, file)) == {:ok, manifest[key]}
+  end
+
+  defp snapshot_path(c, %{backup: id, state: state}) do
+    name = if state == :retiring, do: id <> ".retiring", else: id
+    Path.join([c.dir, "backups", name])
+  end
+
+  def retire(c, p, review) do
+    with {:ok, ^review} <- retire_preview(c, p, review.backup),
+         :ok <- stage_retirement(c, review) do
+      finish_retirement(c, p, %{review | state: :retiring})
+    else
+      _ -> {:error, :retirement_unavailable}
+    end
+  end
+
+  defp stage_retirement(_, %{state: :retiring}), do: :ok
+
+  defp stage_retirement(c, review) do
+    root = snapshot_path(c, review)
+    pending = root <> ".retiring"
+    with true <- F.absent?(pending), do: File.rename(root, pending)
+  end
+
+  # Renaming commits withdrawal from the restore namespace. Keep the
+  # authenticated manifest until every reviewed member has been removed.
+  defp finish_retirement(c, p, review) do
+    root = snapshot_path(c, review)
+    {_, files} = review.proof
+
+    with {:ok, ^review} <- retire_preview(c, p, review.backup),
+         true <- Enum.all?(files -- ["backup.json"], &(File.rm(Path.join(root, &1)) == :ok)),
+         {:ok, ["backup.json"]} <- File.ls(root),
+         :ok <- File.rm(Path.join(root, "backup.json")),
+         :ok <- File.rmdir(root) do
+      {:ok, :retired}
+    else
+      _ -> {:error, :cleanup_required}
     end
   end
 
@@ -280,12 +406,8 @@ defmodule NookDesktop.JarvisHost.Backup do
     end
   end
 
-  defp verify(c, p, root, id) do
-    path = Path.join(root, "journal.sqlite3")
-
-    with :ok <- protected(c, Path.join(c.dir, "backups")),
-         :ok <- protected(c, root),
-         {:ok, %{"manifest" => encoded, "mac" => mac} = wrapper} <-
+  defp authenticated_manifest(c, p, root, id) do
+    with {:ok, %{"manifest" => encoded, "mac" => mac} = wrapper} <-
            read_object(c, root, "backup-manifest"),
          true <- map_size(wrapper) == 2,
          {:ok, bytes} <- Base.decode64(encoded),
@@ -293,6 +415,21 @@ defmodule NookDesktop.JarvisHost.Backup do
          {:ok, m} when is_map(m) <- JSON.decode(bytes),
          true <-
            Enum.sort(Map.keys(m)) == Enum.sort(@keys) and m["schema"] == 1 and m["backup"] == id,
+         true <- m["profile"] == p.profile do
+      {:ok, m, hash(bytes)}
+    else
+      _ -> {:error, :invalid_backup}
+    end
+  rescue
+    _ -> {:error, :invalid_backup}
+  end
+
+  defp verify(c, p, root, id) do
+    path = Path.join(root, "journal.sqlite3")
+
+    with :ok <- protected(c, Path.join(c.dir, "backups")),
+         :ok <- protected(c, root),
+         {:ok, m, digest} <- authenticated_manifest(c, p, root, id),
          true <-
            matching_backup?(m, p),
          {:ok, release} <- release_id(c),
@@ -312,7 +449,7 @@ defmodule NookDesktop.JarvisHost.Backup do
            Database.inspect_existing(path, p.profile, m["store"], [p.guard], p.digest, p.revision),
          {:ok, %{cut: cut, counts: counts}} <- Database.inspect_summary(path),
          true <- cut == m["cut"] and counts == m["counts"] do
-      {:ok, %{manifest: m, path: path, digest: hash(bytes)}}
+      {:ok, %{manifest: m, path: path, digest: digest}}
     else
       _ -> {:error, :invalid_backup}
     end

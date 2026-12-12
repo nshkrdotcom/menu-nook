@@ -46,7 +46,7 @@ defmodule NookDesktop.JarvisHost.ProfileStorage do
          available: free,
          database: file_size(path),
          wal: file_size(path <> "-wal"),
-         backups: backup_size(config.dir)
+         backups: backup_size(config)
        }}
     end
   end
@@ -59,35 +59,9 @@ defmodule NookDesktop.JarvisHost.ProfileStorage do
     end
   end
 
-  # Only count managed files. Never follow links or descend into unrelated directories.
-  defp backup_size(dir) do
-    root = Path.join(dir, "backups")
-
-    with {:ok, %{type: :directory}} <- File.lstat(root),
-         {:ok, entries} when length(entries) <= 256 <- File.ls(root) do
-      Enum.reduce_while(entries, 0, &add_snapshot(root, &1, &2))
-    else
-      _ -> :unknown
-    end
-  end
-
-  defp add_snapshot(root, name, total) do
-    case snapshot_bytes(root, name) do
-      bytes when is_integer(bytes) -> {:cont, total + bytes}
-      _ -> {:halt, :unknown}
-    end
-  end
-
-  defp snapshot_bytes(root, name) do
-    path = Path.join(root, name)
-
-    with true <- Regex.match?(~r/\A[0-9a-f]{32}\z/, name),
-         {:ok, %{type: :directory}} <- File.lstat(path),
-         {:ok, files} when length(files) <= 16 <- File.ls(path),
-         sizes = Enum.map(files, &file_size(Path.join(path, &1))),
-         true <- Enum.all?(sizes, &is_integer/1) do
-      Enum.sum(sizes)
-    else
+  defp backup_size(config) do
+    case H.Backup.inventory(config) do
+      {:ok, entries} -> Enum.sum_by(entries, & &1.bytes)
       _ -> :unknown
     end
   end
