@@ -80,6 +80,53 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     assert {:error, :recovery_required} = JournalProfile.open(config)
   end
 
+  @tag timeout: 90_000
+  test "settings activation survives reply loss and a revision-two restore",
+    do: check_activation()
+
+  defp check_activation do
+    config = fixture()
+    assert {:ok, p} = JournalProfile.open(config)
+    assert {:ok, free} = p.available_bytes.()
+    assert free > p.limits["maintenance_reserve_bytes"]
+    changed = %{p.limits | "clock_jump_tolerance_us" => 45_000_000}
+    operation = H.id()
+
+    assert {:error, :invalid_settings} =
+             JournalProfile.activate_limits(config, p, H.id(), Map.put(changed, "project", true))
+
+    assert {:ok, %{status: :activated, revision: 2}} =
+             JournalProfile.activate_limits(config, p, operation, changed)
+
+    assert {:ok, %{status: :replayed, revision: 2}} =
+             JournalProfile.activate_limits(config, p, operation, changed)
+
+    assert {:error, :conflict} =
+             JournalProfile.activate_limits(config, p, H.id(), %{
+               changed
+               | "clock_jump_tolerance_us" => 30_000_000
+             })
+
+    assert :ok = Database.close(p.db)
+    assert {:ok, %{revision: 2, limits: ^changed} = next} = JournalProfile.open(config)
+    assert next.digest != p.digest
+    assert {:ok, backup} = H.Backup.create(config, next)
+    assert {:ok, preview} = H.Backup.preview(config, next, backup.id)
+    assert {:ok, bytes} = H.PrivateFiles.read(config, config.guard_dir, "guard")
+
+    assert {:ok, :restart_required} =
+             H.Backup.stage(config, next, JSON.decode!(bytes), preview, 0)
+
+    assert :ok = Database.close(next.db)
+    assert {:ok, %{revision: 2, limits: ^changed} = restored} = JournalProfile.open(config)
+    assert restored.digest == next.digest and restored.store != next.store
+    assert :ok = Database.close(restored.db)
+    name = Base.encode16(restored.digest, case: :lower)
+    assert {:ok, path} = H.PrivateFiles.path(config.dir, name)
+    File.rm!(path)
+    assert {:error, :recovery_required} = JournalProfile.open(config)
+  end
+
   test "managed restore authenticates an exact snapshot and publishes a fresh store" do
     config = fixture()
     root = config.dir

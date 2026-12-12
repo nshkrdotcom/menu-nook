@@ -1,6 +1,7 @@
 defmodule NookDesktop.JarvisHost.JournalProfile do
   @moduledoc "Current-format creation and validation under the exclusive profile lock."
-  alias Jarvis.Journal.Database
+  alias Jarvis.Contracts.ProfileLimits
+  alias Jarvis.Journal.{Budget, Database}
   alias NookDesktop.JarvisHost, as: H
   alias H.PrivateFiles, as: F
   @format 1
@@ -370,33 +371,28 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
          true <- matching?(guard, manifest),
          {:ok, identity} <- F.read(c, c.dir, "identity"),
          true <- hash(identity) == manifest["identity"] and byte_size(identity) == 64,
-         {:ok, snapshot} <- F.read(c, c.dir, manifest["snapshot"]),
-         true <- hash(snapshot) == manifest["snapshot"],
-         {:ok, selection} <- JSON.decode(snapshot),
-         true <- selection == settings(c, manifest["profile"]),
-         {:ok, guard} <- H.Backup.finish_pending(c, guard, manifest, identity),
-         expected = parameters(c, nil, Map.put(manifest, "store", guard["store"]), identity),
-         db_path = H.Backup.active_path(c, manifest, guard["store"]),
-         tokens = [
-           guard["token"]
-           | if(guard["phase"] == "restricting", do: [guard["pending"]["next_token"]], else: [])
-         ],
-         :ok <-
-           Database.inspect_existing(
-             db_path,
-             expected.profile,
-             expected.store,
-             tokens,
-             expected.digest,
-             expected.revision
-           ),
+         store = selected_store(guard),
+         db_path = H.Backup.active_path(c, manifest, store),
+         {:ok, selection} <-
+           Database.inspect_selection(db_path, manifest["profile"], store, tokens(guard)),
+         :ok <- verify_initial(guard, manifest, selection),
+         {:ok, limits} <- load_limits(c, manifest["profile"], selection.digest),
+         {:ok, guard} <- H.Backup.finish_pending(c, guard, manifest, selection),
+         true <- guard["store"] == store,
+         expected = parameters(c, nil, Map.put(manifest, "store", store), identity),
          {:ok, db} <- Database.open(db_path) do
-      p = %{expected | db: db, guard: guard["token"]}
+      p = %{
+        expected
+        | db: db,
+          guard: guard["token"],
+          revision: selection.revision,
+          digest: selection.digest,
+          limits: limits
+      }
 
       result =
         with {:ok, p} <- recover_guard(c, p, guard),
-             {:ok, %{revision: 1, digest: digest}} <- Jarvis.Journal.selection(p),
-             true <- digest == p.digest do
+             {:ok, ^selection} <- Jarvis.Journal.selection(p) do
           {:ok, p}
         end
 
@@ -410,6 +406,55 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
       end
     else
       _ -> {:error, :recovery_required}
+    end
+  end
+
+  defp selected_store(%{"phase" => "restoring", "pending" => pending}), do: pending["next_store"]
+  defp selected_store(guard), do: guard["store"]
+
+  defp tokens(%{"phase" => "restricting"} = guard),
+    do: [guard["token"], guard["pending"]["next_token"]]
+
+  defp tokens(guard), do: [guard["token"]]
+
+  defp verify_initial(_guard, manifest, %{revision: 1, digest: digest}) do
+    if Base.encode16(digest, case: :lower) == manifest["snapshot"], do: :ok, else: :error
+  end
+
+  defp verify_initial(%{"phase" => "creating"}, _, _), do: :error
+  defp verify_initial(_, _, _), do: :ok
+
+  defp load_limits(c, profile, digest) do
+    name = Base.encode16(digest, case: :lower)
+
+    with {:ok, bytes} <- F.read(c, c.dir, name),
+         true <- hash(bytes) == name,
+         {:ok, %{"limits" => limits} = snapshot} <- JSON.decode(bytes),
+         true <- ProfileLimits.valid?(limits) and snapshot == settings(c, profile, limits),
+         do: {:ok, limits}
+  end
+
+  def activate_limits(c, p, operation, limits) do
+    with true <- id?(operation) and ProfileLimits.valid?(limits),
+         :ok <- Budget.verify_reserve(%{p | limits: limits}),
+         {:ok, %{metadata_bytes: used}} <- Budget.status(p),
+         true <- used < limits["metadata_bytes"],
+         bytes = JSON.encode!(settings(c, p.profile, limits)),
+         name = hash(bytes),
+         :ok <- write_once(c, name, bytes),
+         :ok <- verify_existing(c, name, bytes) do
+      owner = :crypto.mac(:hmac, :sha256, p.secret, ["profile-settings", p.profile])
+
+      Jarvis.Journal.activate(
+        p,
+        operation,
+        owner,
+        Base.decode16!(name, case: :lower),
+        System.system_time(:microsecond)
+      )
+    else
+      false -> {:error, :invalid_settings}
+      error -> error
     end
   end
 
@@ -436,7 +481,8 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
 
     result =
       case Jarvis.Journal.selection(p) do
-        {:ok, %{revision: 1, digest: digest}} when digest == p.digest ->
+        {:ok, %{revision: revision, digest: digest}}
+        when revision == p.revision and digest == p.digest ->
           Jarvis.Journal.Restriction.commit(p, pending, System.system_time(:microsecond))
 
         _ ->
@@ -446,8 +492,10 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
       end
 
     with {:ok, _} <- result,
-         {:ok, %{revision: 1, digest: digest}} <- Jarvis.Journal.selection(next),
-         true <- digest == p.digest and Jarvis.Journal.Restriction.committed?(next, pending),
+         {:ok, %{revision: revision, digest: digest}} <- Jarvis.Journal.selection(next),
+         true <-
+           revision == p.revision and digest == p.digest and
+             Jarvis.Journal.Restriction.committed?(next, pending),
          stable =
            guard
            |> Map.delete("pending")
@@ -492,9 +540,10 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
 
   defp valid_phase?(_, _), do: false
 
-  defp settings(c, profile),
+  defp settings(c, profile, limits \\ ProfileLimits.defaults()),
     do: %{
       "schema_version" => 1,
+      "limits" => limits,
       "profile_id" => profile,
       "hindsight" =>
         if(c.memory,
@@ -534,6 +583,8 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
       store: m["store"],
       guard: m["token"],
       revision: 1,
+      limits: ProfileLimits.defaults(),
+      available_bytes: fn -> H.ProfileStorage.available(c) end,
       digest: Base.decode16!(m["snapshot"], case: :lower),
       secret: Base.decode16!(identity, case: :lower),
       additional_streams: rest

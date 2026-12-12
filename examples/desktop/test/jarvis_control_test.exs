@@ -75,6 +75,8 @@ defmodule NookDesktop.JarvisControlTest do
     journal = %{
       db: nil,
       profile: "p",
+      limits: Jarvis.Contracts.ProfileLimits.defaults(),
+      available_bytes: fn -> {:ok, 4_294_967_296} end,
       store: "s",
       guard: "g",
       digest: digest,

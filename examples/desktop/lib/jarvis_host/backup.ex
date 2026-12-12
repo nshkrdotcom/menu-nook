@@ -198,7 +198,7 @@ defmodule NookDesktop.JarvisHost.Backup do
         c,
         %{"phase" => "restore_staging", "pending" => pending} = guard,
         manifest,
-        _identity
+        selection
       ) do
     old = active_path(c, manifest, guard["store"])
     staged = active_path(c, manifest, pending["next_store"])
@@ -211,8 +211,8 @@ defmodule NookDesktop.JarvisHost.Backup do
              guard["profile"],
              guard["store"],
              [guard["token"]],
-             Base.decode16!(manifest["snapshot"], case: :lower),
-             1
+             selection.digest,
+             selection.revision
            ),
          :ok <- remove_family(staged),
          :ok <- only_active(c, old),
@@ -228,7 +228,7 @@ defmodule NookDesktop.JarvisHost.Backup do
         c,
         %{"phase" => "restoring", "pending" => pending} = guard,
         manifest,
-        _identity
+        selection
       ) do
     path = active_path(c, manifest, pending["next_store"])
     old = active_path(c, manifest, guard["store"])
@@ -242,8 +242,8 @@ defmodule NookDesktop.JarvisHost.Backup do
              guard["profile"],
              pending["next_store"],
              [guard["token"]],
-             Base.decode16!(manifest["snapshot"], case: :lower),
-             1
+             selection.digest,
+             selection.revision
            ),
          {:ok, %{cut: cut}} <- Database.inspect_summary(path),
          true <- cut >= pending["cut"],
@@ -260,7 +260,7 @@ defmodule NookDesktop.JarvisHost.Backup do
     end
   end
 
-  def finish_pending(c, guard, manifest, _identity) do
+  def finish_pending(c, guard, manifest, _selection) do
     with :ok <- only_active(c, active_path(c, manifest, guard["store"])), do: {:ok, guard}
   end
 
