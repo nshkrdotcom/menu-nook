@@ -45,12 +45,13 @@ function New-NookContext([string]$RepositoryRoot) {
     }
     $section = Get-NookDemoSection $context
     $enrolled = if ($section) { Get-NookSetting $context $section 'release_root' }
+                else { Join-Path $root 'out\desktop-provider' }
     $context.Release = Get-NookReleaseRoot $root $enrolled
     $context
 }
 
 function Get-NookSetting($Nook, [string]$Section, [string]$Key) {
-    $value = [Text.StringBuilder]::new(256)
+    $value = [Text.StringBuilder]::new(1024)
     [void][NookLifecycle]::GetPrivateProfileString($Section, $Key, '', $value, $value.Capacity, $Nook.Ini)
     $value.ToString()
 }
@@ -158,6 +159,16 @@ function Invoke-NookDemoLifecycle([scriptblock]$Operation) {
     }
 }
 
+function Assert-NookActivation($Nook) {
+    $release = Get-NookReleaseRoot $Nook.Root $Nook.Release
+    $output = Split-Path $release
+    if ($output -eq (Join-Path $Nook.Root 'out')) { return }
+    Assert-NookRelease $output
+    if ((Get-FileHash -LiteralPath $Nook.Tray).Hash -ne (Get-FileHash -LiteralPath "$output\menu-nook.exe").Hash) {
+        throw 'Installed tray differs from the selected pair.'
+    }
+}
+
 function Start-NookDemo($Nook, $Enrollment) {
     if (!$Enrollment) { throw 'Desktop Lab is not enrolled. Install the desktop example with -Demo first.' }
     Invoke-NookDemoLifecycle {
@@ -167,13 +178,7 @@ function Start-NookDemo($Nook, $Enrollment) {
             throw "Provider port $($Enrollment.Port) is occupied. Close the application using that port first."
         }
 
-        $output = Split-Path $Nook.Release
-        if ($output -ne (Join-Path $Nook.Root 'out')) {
-            Assert-NookRelease $output
-            if ((Get-FileHash -LiteralPath $Nook.Tray).Hash -ne (Get-FileHash -LiteralPath "$output\menu-nook.exe").Hash) {
-                throw 'Installed tray differs from the selected pair.'
-            }
-        }
+        Assert-NookActivation $Nook
         $release = Join-Path $Nook.Release 'bin\nook_desktop.bat'
         if (!(Test-Path -LiteralPath $release -PathType Leaf)) { throw 'Build the Desktop Lab release in out\desktop-provider first.' }
         $output = Join-Path $Nook.Root 'out\desktop-provider.log'

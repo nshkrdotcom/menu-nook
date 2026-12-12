@@ -126,7 +126,8 @@ function Get-NookPairedRelease([string]$Root) {
 
 function Get-NookReleaseRoot([string]$Root, [string]$Enrolled) {
     $generic = Join-Path $Root 'out\desktop-provider'
-    if (!$Enrolled -or $Enrolled -eq $generic) { return $generic }
+    if (!$Enrolled) { throw 'Missing enrolled release root.' }
+    if ($Enrolled -eq $generic) { return $generic }
     $directory = Split-Path $Enrolled
     if ((Split-Path $directory -Leaf) -cnotmatch '\Apair-[0-9a-f]{12}\z' -or
         (Split-Path $directory) -ne (Join-Path $Root 'out') -or

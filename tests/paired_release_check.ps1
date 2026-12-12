@@ -1,7 +1,7 @@
 # Exercise installation preflight without installing or changing the selected build.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
-. "$root\scripts\paired-release.ps1"
+. "$root\scripts\nook-lifecycle.ps1"
 
 function Assert-ReleaseRejected([scriptblock]$Action, [string]$Expected) {
     try { & $Action }
@@ -22,7 +22,12 @@ Assert-NookJarvisRevision $pair $metadata.Jarvis
 Assert-ReleaseRejected { Assert-NookRelease $selected @{commit = '0' * 40} } 'Jarvis HEAD differs*'
 $versions = & "$selected\desktop-provider\bin\nook_desktop.bat" eval 'IO.puts Application.spec(:jarvis, :vsn)'
 if ($LASTEXITCODE -or $versions -cne $pair.contract.package) { throw 'Packaged Jarvis version differs.' }
-Assert-NookRelease $selected
+$activation = @{Root=$root; Release="$selected\desktop-provider"; Tray="$selected\menu-nook.exe"}
+Assert-NookActivation $activation
+$activation.Tray = "$selected\pair.psd1"
+Assert-ReleaseRejected { Assert-NookActivation $activation } 'Installed tray differs*'
+$activation.Release = ''
+Assert-ReleaseRejected { Assert-NookActivation $activation } 'Missing enrolled release root*'
 if ((Get-NookReleaseRoot $root "$selected\desktop-provider") -ne "$selected\desktop-provider") {
     throw 'Selected release did not round-trip.'
 }

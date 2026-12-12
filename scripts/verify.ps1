@@ -35,6 +35,9 @@ try {
     & ./out/capture-wake-check.exe
     $captureResult = $LASTEXITCODE
 
+    & ./tests/control_check.ps1 -VcVars $vcvars
+    if ($LASTEXITCODE) { throw 'Native control fixture failed.' }
+
     $wireCompile = 'cl /nologo /TC /std:c17 /W4 /WX /DYYJSON_READER_DEPTH_LIMIT=32 /DYYJSON_DISABLE_WRITER /DYYJSON_DISABLE_UTILS /Foout\\ /Feout\jarvis-wire-check.exe tests\jarvis_wire_check.c src\jarvis_wire.c vendor\yyjson\yyjson.c'
     & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $wireCompile)
     if ($LASTEXITCODE) { throw 'Jarvis wire fixture did not compile.' }
@@ -108,5 +111,5 @@ try {
         [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], 'Process')
     }
     Pop-Location
-    if ($captureResult) { throw 'Native capture fixture failed.' }
 }
+if ($captureResult) { throw 'Native capture fixture failed.' }

@@ -164,7 +164,7 @@ Build the standalone Elixir release and install it alongside Menu Nook:
 
 ### Start and stop Menu Nook without a terminal
 
-Open **Menu Nook Control** from Windows Start after installing Desktop Lab with `-Demo`. The native window opens immediately and checks the tray and dashboard in the background.
+Open **Menu Nook Control** from Windows Start after installing Desktop Lab with `-Demo`. The native window opens immediately and checks the tray and dashboard in the background. Starting a stopped provider uses Windows PowerShell and the same checkout lifecycle script as scripted startup. Keep the checkout in place. A paired release must match its signed manifest and installed tray before launch.
 
 - **Start both** starts the tray and dashboard provider for live capture.
 - **Start tray** and **Stop tray** control the capture source. The dashboard stays available when the tray stops.

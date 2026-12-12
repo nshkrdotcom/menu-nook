@@ -221,38 +221,25 @@ static const WCHAR *stop_tray(const Enrollment *config)
     return stopped ? NULL : L"The installed tray did not close.";
 }
 
-static BOOL launch_provider(const Enrollment *config, HANDLE *process)
+// The lifecycle script owns verification, serialization, the child environment
+// and launch rollback. Never hold its mutex while waiting for the script.
+static BOOL dashboard_script(const WCHAR *release, WCHAR *path, size_t capacity)
 {
-    WCHAR system[MAX_PATH], cmd[MAX_PATH], release[MAX_PATH], port[8];
-    UINT size = GetSystemDirectoryW(system, ARRAYSIZE(system));
-    if (!size || size >= ARRAYSIZE(system) ||
-        FAILED(StringCchPrintfW(cmd, ARRAYSIZE(cmd), L"%s\\cmd.exe", system)) ||
-        FAILED(StringCchPrintfW(release, ARRAYSIZE(release), L"%s\\bin\\nook_desktop.bat", config->release)) ||
-        GetFileAttributesW(release) == INVALID_FILE_ATTRIBUTES)
+    if (FAILED(StringCchCopyW(path, capacity, release)))
         return FALSE;
-    StringCchPrintfW(port, ARRAYSIZE(port), L"%u", (unsigned)config->port);
-
-    // Only this controller's action worker launches processes, and the overrides are restored before it returns.
-    const WCHAR *names[] = {L"NOOK_CONTROL_RELEASE", L"NOOK_CONTROL_ROOT", L"NOOK_EXAMPLE_TOKEN",
-        L"NOOK_EXAMPLE_PORT", L"NOOK_EXAMPLE_INSTANCE", L"RELEASE_DISTRIBUTION", L"ERL_AFLAGS"};
-    const WCHAR *values[] = {release, config->release, config->token, port, L"desktop-example",
-        L"none", L"+S 2:2 +SDcpu 1"};
-    WCHAR *previous[ARRAYSIZE(names)] = {0};
-    UINT changed = 0;
-    for (; changed < ARRAYSIZE(names); ++changed) {
-        size_t length;
-        if (_wdupenv_s(&previous[changed], &length, names[changed]) ||
-            !SetEnvironmentVariableW(names[changed], values[changed]))
-            break;
+    WCHAR *leaf = wcsrchr(path, L'\\');
+    if (!leaf || _wcsicmp(leaf + 1, L"desktop-provider"))
+        return FALSE;
+    *leaf = L'\0';
+    leaf = wcsrchr(path, L'\\');
+    if (leaf && !wcsncmp(leaf + 1, L"pair-", 5)) {
+        *leaf = L'\0';
+        leaf = wcsrchr(path, L'\\');
     }
-    WCHAR command[] = L"cmd.exe /d /s /v:off /c \"\"%NOOK_CONTROL_RELEASE%\" start "
-        L"1>\"%NOOK_CONTROL_ROOT%\\..\\desktop-provider.log\" 2>\"%NOOK_CONTROL_ROOT%\\..\\desktop-provider-errors.log\"\"";
-    BOOL ok = changed == ARRAYSIZE(names) && launch(cmd, command, config->release, CREATE_NO_WINDOW, process);
-    for (UINT i = 0; i < changed; ++i)
-        SetEnvironmentVariableW(names[i], previous[i]);
-    for (UINT i = 0; i < ARRAYSIZE(previous); ++i)
-        free(previous[i]);
-    return ok;
+    if (!leaf || _wcsicmp(leaf + 1, L"out"))
+        return FALSE;
+    *leaf = L'\0';
+    return SUCCEEDED(StringCchCatW(path, capacity, L"\\scripts\\nook-control.ps1"));
 }
 
 static const WCHAR *start_dashboard(const Enrollment *config, USHORT *dashboard, WCHAR *runtime, size_t cap)
@@ -261,23 +248,27 @@ static const WCHAR *start_dashboard(const Enrollment *config, USHORT *dashboard,
         return L"Desktop Lab is not enrolled. Install with -Demo first.";
     if (providers_desktop_probe(config->port, config->token, dashboard, runtime, cap))
         return NULL;
-    DWORD pid;
-    if (!listener_pid(config->port, &pid) || pid)
-        return L"The provider port is already in use.";
+
+    WCHAR shell[MAX_PATH], script[MAX_PATH], command[2 * MAX_PATH];
+    UINT len = GetSystemDirectoryW(shell, ARRAYSIZE(shell));
     HANDLE child;
-    if (!launch_provider(config, &child))
-        return L"Could not launch the packaged Desktop Lab release.";
-    BOOL ready = FALSE;
-    for (UINT i = 0; i < 30; ++i) {
-        if (providers_desktop_probe(config->port, config->token, dashboard, runtime, cap)) {
-            ready = TRUE;
-            break;
-        }
-        if (WaitForSingleObject(child, 100) != WAIT_TIMEOUT)
-            break;
-    }
+    if (!len || len >= ARRAYSIZE(shell) ||
+        FAILED(StringCchCatW(shell, ARRAYSIZE(shell), L"\\WindowsPowerShell\\v1.0\\powershell.exe")) ||
+        !dashboard_script(config->release, script, ARRAYSIZE(script)) ||
+        FAILED(StringCchPrintfW(command, ARRAYSIZE(command),
+            L"powershell.exe -NoProfile -NonInteractive -File \"%s\" -Action StartDashboard", script)) ||
+        !launch(shell, command, config->directory, CREATE_NO_WINDOW, &child))
+        return L"Could not start the Desktop Lab lifecycle script.";
+
+    DWORD code;
+    DWORD wait = WaitForSingleObject(child, 60000);
+    BOOL started = wait == WAIT_OBJECT_0 && GetExitCodeProcess(child, &code) && !code;
     CloseHandle(child);
-    return ready ? NULL : L"Desktop Lab did not start. Check desktop-provider-errors.log.";
+    if (wait == WAIT_TIMEOUT)
+        return L"Desktop Lab startup is still pending. Refresh to check the result.";
+    if (!started || !providers_desktop_probe(config->port, config->token, dashboard, runtime, cap))
+        return L"Desktop Lab verification or startup failed. Check the enrolled release.";
+    return NULL;
 }
 
 static const WCHAR *stop_dashboard(const Enrollment *config)
@@ -315,20 +306,19 @@ static DWORD WINAPI worker(void *parameter)
         error = start_tray(&config);
     else if (work->action == STOP_TRAY)
         error = stop_tray(&config);
-    else if (work->action != REFRESH) {
+    else if (work->action == STOP_DASH) {
         HANDLE mutex = CreateMutexW(NULL, FALSE, L"Local\\MenuNookDesktopLabLifecycle");
         DWORD wait = mutex ? WaitForSingleObject(mutex, 5000) : WAIT_FAILED;
         if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED) {
-            if (work->action == STOP_DASH)
-                error = stop_dashboard(&config);
-            else
-                error = start_dashboard(&config, &dashboard, runtime, ARRAYSIZE(runtime));
+            error = stop_dashboard(&config);
             ReleaseMutex(mutex);
         } else {
             error = L"Desktop Lab is busy. Try again in a moment.";
         }
         if (mutex)
             CloseHandle(mutex);
+    } else if (work->action != REFRESH) {
+        error = start_dashboard(&config, &dashboard, runtime, ARRAYSIZE(runtime));
         if (!error && work->action == START_BOTH)
             error = start_tray(&config);
         if (!error && work->action == OPEN_DASH) {
