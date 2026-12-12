@@ -440,6 +440,7 @@ defmodule NookDesktop.JarvisHost.Console do
       ". Last revision effective ",
       TaskReview.time(view.effective_us),
       ".</p>",
+      TaskReview.guidance(view.guidance),
       TaskReview.claims(view.claims),
       "<h2>Open questions</h2>",
       TaskReview.questions(view.questions),
@@ -1280,49 +1281,12 @@ defmodule NookDesktop.JarvisHost.Console do
     case H.Session.working(session.token, "desktop") do
       {:ok, view} ->
         [
-          "<h2>Current work · retained context</h2>",
-          "<p>Measured through ",
-          e(view.measured_through),
-          " · interpreted through ",
-          e(view.interpreted_through),
-          "</p>",
-          if(is_map(view.measured),
-            do: [
-              "<p>Latest measured observation: ",
-              e(view.measured["kind"]),
-              " · ",
-              e(view.measured["occurred_us"]),
-              " UTC µs</p>"
-            ],
-            else: "<p>No eligible measured context.</p>"
-          ),
-          if(is_map(view.interpreted),
-            do: [
-              "<h3>Inferred hypotheses (not verified outcomes)</h3>",
-              Enum.map(view.interpreted["changes"], fn claim ->
-                [
-                  "<p>",
-                  e(claim["field"]),
-                  ": ",
-                  e(claim["value"]),
-                  " · ",
-                  e(claim["confidence"]),
-                  " · ",
-                  e(Enum.join(claim["refs"], ", ")),
-                  "</p>"
-                ]
-              end)
-            ],
-            else:
-              "<p>No accepted interpretation. Recording and measured work do not depend on the model.</p>"
-          ),
+          TaskReview.measurement(view),
           "<h3>Tasks</h3>",
           Enum.map(view.tasks, fn task ->
             [
               "<details><summary>",
-              e(task.id),
-              " · ",
-              e(task.status),
+              TaskReview.title(task),
               "</summary>",
               TaskReview.claims(task.claims),
               if(task.undated == [],

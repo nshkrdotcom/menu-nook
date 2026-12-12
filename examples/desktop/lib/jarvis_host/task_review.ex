@@ -80,19 +80,118 @@ defmodule NookDesktop.JarvisHost.TaskReview do
     ]
   end
 
+  def measurement(view) do
+    [
+      "<h2>Current work &middot; retained context</h2>",
+      observation(view.measured),
+      "<p>Latest measured record ",
+      Integer.to_string(view.measured_through),
+      ". Last accepted interpretation ",
+      if(view.interpreted_through > 0,
+        do: ["at record ", Integer.to_string(view.interpreted_through)],
+        else: "unavailable"
+      ),
+      ".</p>",
+      backlog(view.collecting, view.units)
+    ]
+  end
+
+  defp observation(%{"kind" => kind, "occurred_us" => us} = measured) do
+    label =
+      case get_in(measured, ["fields", "role"]) do
+        "invoke" -> "Button invoked"
+        "blocker" -> "Control reported a blocker"
+        "queue_ack" -> "Control reported queued"
+        _ -> escape(kind)
+      end
+
+    ["<p>", label, " &middot; ", time(us), "</p>"]
+  end
+
+  defp observation(_), do: "<p>No eligible measured context.</p>"
+
+  defp backlog(nil, _), do: "<p>Interpretation counts are restricted.</p>"
+
+  defp backlog(collecting, units) do
+    pending = Enum.sum(for ["pending", _, count] <- units, do: count)
+
+    if collecting + pending > 0 do
+      [
+        "<p>Awaiting interpretation &middot; ",
+        Integer.to_string(collecting),
+        " groups collecting, ",
+        Integer.to_string(pending),
+        " observations pending.</p>"
+      ]
+    else
+      []
+    end
+  end
+
+  def title(task) do
+    fields = Map.new(task.claims, &{&1.field, &1.value["value"]})
+    label = fields["objective"] || fields["activity"] || fields["blocker"] || "Task"
+
+    [
+      escape(String.slice(label, 0, 120)),
+      " &middot; ",
+      escape(task.status),
+      " &middot; ",
+      escape(String.slice(task.id, 0, 8))
+    ]
+  end
+
+  def guidance(:check_queue),
+    do:
+      "<p>Check the queue for an outcome before retrying. The acknowledgement cited under activity leaves completion unknown.</p>"
+
+  def guidance(:closed),
+    do: "<p>The owner marked this task completed or abandoned. No next action is suggested.</p>"
+
+  def guidance(:waiting),
+    do:
+      "<p>The owner marked this task as waiting. Check whether the reason for waiting still applies.</p>"
+
+  def guidance(:insufficient),
+    do:
+      "<p>The available evidence does not establish a next action. Review the latest outcome and any owner corrections.</p>"
+
   def claims(items) do
     Enum.map(items, fn %{field: field, value: value} = claim ->
       basis = if value["basis"] == "owner_declared", do: "owner declaration", else: "inferred"
-      ["<p><strong>", escape(field), "</strong> (", basis, ") ", escape(value["value"]), "</p>", Enum.map(Map.get(claim, :excerpts, []), &excerpt/1)]
+
+      [
+        "<p><strong>",
+        escape(field),
+        "</strong> (",
+        basis,
+        ") ",
+        escape(value["value"]),
+        "</p>",
+        Enum.map(Map.get(claim, :excerpts, []), &excerpt/1)
+      ]
     end)
   end
 
   defp excerpt(%{extent: [lo, hi]} = item) do
     [
-      "<details><summary>", escape(item.kind), " &middot; ", time(item.occurred_us),
-      "</summary><p>", escape(item.id), " &middot; ", escape(item.fidelity),
-      " &middot; ", escape(item.part), " bytes [", Integer.to_string(lo), ", ", Integer.to_string(hi),
-      ")</p><pre>", escape(item.bytes), "</pre></details>"
+      "<details><summary>",
+      escape(item.kind),
+      " &middot; ",
+      time(item.occurred_us),
+      "</summary><p>",
+      escape(item.id),
+      " &middot; ",
+      escape(item.fidelity),
+      " &middot; ",
+      escape(item.part),
+      " bytes [",
+      Integer.to_string(lo),
+      ", ",
+      Integer.to_string(hi),
+      ")</p><pre>",
+      escape(item.bytes),
+      "</pre></details>"
     ]
   end
 

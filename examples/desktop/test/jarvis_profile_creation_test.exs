@@ -487,6 +487,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
       assert {:ok, %{tasks: [%{id: task}]}} = view.()
       before = resume_task(session, task)
+      assert before.guidance == :check_queue
 
       assert [
                %{field: "activity", excerpts: queued},
@@ -508,11 +509,18 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       {_host, reopened} = start_paired_host(config, :disarmed)
       assert H.Activity.status().transport_paused
       assert {:error, _} = H.Session.activity(reopened.token)
-      assert %{claims: claims, originals: originals} = resume_task(reopened, task, before.cut)
+
+      assert %{guidance: :check_queue, claims: claims, originals: originals} =
+               resume_task(reopened, task, before.cut)
+
       assert claims == before.claims
       assert originals == before.originals
 
-      assert %{revision: ^revised, claims: [%{field: "activity", value: owner, excerpts: []}, _]} =
+      assert %{
+               revision: ^revised,
+               guidance: :insufficient,
+               claims: [%{field: "activity", value: owner, excerpts: []}, _]
+             } =
                resume_task(reopened, task)
 
       assert owner["basis"] == "owner_declared" and owner["value"] == correction.value

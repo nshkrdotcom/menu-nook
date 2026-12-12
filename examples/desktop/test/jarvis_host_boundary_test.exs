@@ -198,6 +198,40 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     end
   end
 
+  test "retained status separates pending observations from corrected task claims" do
+    alias NookDesktop.JarvisHost.TaskReview
+
+    view = %{
+      measured: %{
+        "kind" => "desktop.accessibility",
+        "fields" => %{"role" => "queue_ack"},
+        "occurred_us" => 123
+      },
+      measured_through: 5,
+      interpreted_through: 3,
+      interpreted: %{"changes" => [%{"value" => "superseded"}]},
+      units: [["pending", 1, 2], ["accepted", 1, 3]],
+      collecting: 1
+    }
+
+    task = %{
+      id: "123456789",
+      status: "active",
+      claims: [%{field: "activity", value: %{"value" => "<corrected>"}}]
+    }
+
+    html = IO.iodata_to_binary([TaskReview.measurement(view), TaskReview.title(task)])
+    assert html =~ "Control reported queued"
+    assert html =~ "1970-01-01T00:00:00.000123Z"
+    assert html =~ "2 observations pending"
+    assert html =~ "&lt;corrected&gt;"
+    refute html =~ "superseded"
+    restricted = IO.iodata_to_binary(TaskReview.measurement(%{view | collecting: nil}))
+    refute restricted =~ "observations pending"
+    assert TaskReview.guidance(:check_queue) =~ "before retrying"
+    refute TaskReview.guidance(:insufficient) =~ "before retrying"
+  end
+
   test "task review distinguishes owner declarations and escapes interpreted content" do
     alias NookDesktop.JarvisHost.TaskReview
 
