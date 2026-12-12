@@ -240,6 +240,34 @@ defmodule NookDesktop.JarvisHost.Console do
     action_response(outcome, conn, session, token, project)
   end
 
+  defp action_response({:limits_review, review}, conn, session, _token, _project) do
+    respond(conn, 200, [
+      "<h1>Profile storage and clock</h1><p>Settings revision ",
+      e(review.revision),
+      "</p>",
+      budget_summary(review.usage),
+      "<p>Database ",
+      e(review.database),
+      " bytes. Write-ahead log ",
+      e(review.wal),
+      " bytes. Managed backups ",
+      e(review.backups),
+      " bytes. Available to this user ",
+      e(review.available),
+      " bytes.</p>",
+      "<p>External memory usage and time to capacity are unknown.</p>",
+      "<p>Changes apply to the whole profile. They do not grant source access or change retention periods. Saving reopens the profile with recording stopped. Pair again to review the new revision.</p>",
+      ordinary_form(
+        session,
+        nil,
+        "limits_confirm",
+        hidden("limits_id", review.id) <> limits_fields(review.limits),
+        "Confirm new settings"
+      ),
+      "<p><a href='/jarvis'>Cancel</a></p>"
+    ])
+  end
+
   defp action_response({:backup_created, snapshot}, conn, _session, _token, _project) do
     respond(conn, 200, [
       "<h1>Managed backup created</h1><p>ID: ",
@@ -272,7 +300,7 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp action_response({:ok, :restart_required}, conn, _session, _token, _project) do
     respond(conn, 200, [
-      "<h1>Restore staged</h1><p>The profile must reopen disarmed and verify the new store. Pair again to check its state.</p><a href='/jarvis'>Back</a>"
+      "<h1>Profile update committed</h1><p>The profile must reopen disarmed and verify its selected journal and settings. Pair again to check its state.</p><a href='/jarvis'>Back</a>"
     ])
   end
 
@@ -548,6 +576,15 @@ defmodule NookDesktop.JarvisHost.Console do
     else
       _ -> {:error, :invalid_cursor}
     end
+  end
+
+  defp action("limits_review", _, _, token) do
+    with {:ok, review} <- H.Session.limits_review(token), do: {:limits_review, review}
+  end
+
+  defp action("limits_confirm", _, %{"limits_id" => id} = params, token) do
+    with {:ok, limits} <- H.ProfileStorage.parse(params),
+         do: H.Session.limits_confirm(token, id, limits)
   end
 
   defp action("backup_create", _, _, token) do
@@ -839,6 +876,38 @@ defmodule NookDesktop.JarvisHost.Console do
     is_pid(Process.whereis(H.ProfileOwner)) and H.ProfileOwner.current_format?()
   end
 
+  defp budget_summary(nil), do: []
+
+  defp budget_summary(usage) do
+    [
+      "<h3>Journal storage</h3><p>Metadata ",
+      e(usage.metadata_bytes),
+      " of ",
+      e(usage.limit_bytes),
+      " bytes (",
+      e(usage.pressure),
+      "). Retained source parts ",
+      e(usage.payload_bytes),
+      " bytes. Reusable space ",
+      e(usage.reusable_bytes),
+      " bytes.</p>"
+    ]
+  end
+
+  defp limits_fields(limits) do
+    labels = [
+      {"metadata_bytes", "Metadata budget in bytes"},
+      {"maintenance_reserve_bytes", "Maintenance headroom in bytes"},
+      {"clock_jump_tolerance_us", "Clock jump tolerance in microseconds"}
+    ]
+
+    Enum.map_join(labels, fn {name, label} ->
+      range = Map.fetch!(Jarvis.Contracts.ProfileLimits.bounds(), name)
+
+      "<label>#{label} <input type='number' name='#{name}' required min='#{range.first}' max='#{range.last}' value='#{limits[name]}'></label>"
+    end)
+  end
+
   defp render_retained(conn, session, notice) do
     status = H.Activity.status()
 
@@ -868,6 +937,13 @@ defmodule NookDesktop.JarvisHost.Console do
         "forget_preview",
         input("original", "Original ID (stopped only)", 32),
         "Preview local restriction"
+      ),
+      ordinary_form(
+        session,
+        nil,
+        "limits_review",
+        "",
+        "Review storage and clock settings (stopped only)"
       ),
       ordinary_form(session, nil, "backup_create", "", "Create managed backup (stopped only)"),
       ordinary_form(
@@ -1174,6 +1250,7 @@ defmodule NookDesktop.JarvisHost.Console do
             input("question", "Search selected local memory", 1024),
             "Send query to enrolled local memory service"
           ),
+          budget_summary(view.budget),
           "<h3>Memory projection</h3>",
           Enum.map(view.memory, fn [state, count] ->
             ["<p>", e(state), ": ", e(count), " segments</p>"]
@@ -1810,7 +1887,7 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp dispatch_action(params, project, token) do
     if current_format?() and
-         params["action"] not in ~w(backup_create restore_preview restore_confirm clock_preview clock_confirm exact_answer semantic_answer synthesize_answer search_editor correct_task select_memory resume_task pause resume forget_preview forget_confirm timeline),
+         params["action"] not in ~w(limits_review limits_confirm backup_create restore_preview restore_confirm clock_preview clock_confirm exact_answer semantic_answer synthesize_answer search_editor correct_task select_memory resume_task pause resume forget_preview forget_confirm timeline),
        do: {:error, :unsupported_command},
        else:
          if(

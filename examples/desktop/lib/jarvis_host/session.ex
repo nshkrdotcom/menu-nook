@@ -60,6 +60,11 @@ defmodule NookDesktop.JarvisHost.Session do
   def forget_confirm(token, id),
     do: GenServer.call(__MODULE__, {:forget_confirm, token, id}, 245_000)
 
+  def limits_review(token), do: GenServer.call(__MODULE__, {:limits_review, token}, 15_000)
+
+  def limits_confirm(token, id, limits),
+    do: GenServer.call(__MODULE__, {:limits_confirm, token, id, limits}, 30_000)
+
   def backup_create(token), do: GenServer.call(__MODULE__, {:backup_create, token}, 245_000)
 
   def restore_preview(token, backup),
@@ -122,7 +127,7 @@ defmodule NookDesktop.JarvisHost.Session do
     end)
 
     %{s | session: nil, previews: %{}, requests: %{}}
-    |> Map.drop([:clock_id, :forget_id, :restore_id])
+    |> Map.drop([:clock_id, :forget_id, :restore_id, :limits_id])
   end
 
   defp expire(s) do
@@ -283,6 +288,13 @@ defmodule NookDesktop.JarvisHost.Session do
   def handle_call({:forget_confirm, token, id}, from, s),
     do: maintenance_request(s, from, token, {:forget_confirm, id}, :forget_id, true, 240_000)
 
+  def handle_call({:limits_review, token}, from, s),
+    do: maintenance_request(s, from, token, :limits_review, :limits_id, false, 10_000)
+
+  def handle_call({:limits_confirm, token, id, limits}, from, s),
+    do:
+      maintenance_request(s, from, token, {:limits_confirm, id, limits}, :limits_id, true, 25_000)
+
   def handle_call({:backup_create, token}, from, s),
     do: maintenance_request(s, from, token, :backup_create, nil, false, 240_000)
 
@@ -373,7 +385,7 @@ defmodule NookDesktop.JarvisHost.Session do
 
     valid =
       valid?(s, token) and map_size(s.requests) < 4 and
-        (not confirm? or Map.get(s, key) == elem(message, 1))
+        (not confirm? or (is_binary(elem(message, 1)) and Map.get(s, key) == elem(message, 1)))
 
     s = if key, do: Map.delete(s, key), else: s
 

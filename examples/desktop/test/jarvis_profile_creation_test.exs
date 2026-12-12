@@ -1,5 +1,5 @@
 defmodule NookDesktop.JarvisProfileCreationTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: true, group: :desktop_application
   alias NookDesktop.JarvisHost.JournalProfile
   alias Jarvis.Journal.Database
   alias NookDesktop.JarvisHost, as: H
@@ -67,6 +67,24 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     )
   end
 
+  test "stopped settings confirmation is session-bound and reopens the selected revision" do
+    config = fixture()
+    owner = start_supervised!({H.ProfileOwner, config}, restart: :temporary)
+    session = start_supervised!({H.Session, activity: self()})
+    assert {:ok, first} = NookDesktop.ControlFixture.pair(session)
+    assert {:ok, review} = H.Session.limits_review(first.token)
+    assert review.available > 0 and review.database > 0
+    assert {:ok, second} = NookDesktop.ControlFixture.pair(session)
+    changed = %{review.limits | "clock_jump_tolerance_us" => 40_000_000}
+    assert {:error, :denied} = H.Session.limits_confirm(second.token, review.id, changed)
+    assert {:ok, current} = H.Session.limits_review(second.token)
+    ref = Process.monitor(owner)
+    assert {:ok, :restart_required} = H.Session.limits_confirm(second.token, current.id, changed)
+    assert_receive {:DOWN, ^ref, :process, ^owner, :normal}, 10_000
+    assert {:ok, %{revision: 2, limits: ^changed} = p} = JournalProfile.open(config)
+    assert :ok = Database.close(p.db)
+  end
+
   test "profile reopen checks independent guard and immutable settings" do
     config = fixture()
     guard = config.guard_dir
@@ -81,12 +99,20 @@ defmodule NookDesktop.JarvisProfileCreationTest do
   end
 
   @tag timeout: 90_000
-  test "settings activation survives reply loss and a revision-two restore",
-    do: check_activation()
-
-  defp check_activation do
+  test "settings activation survives reply loss and a revision-two restore" do
     config = fixture()
-    assert {:ok, p} = JournalProfile.open(config)
+    assert {:ok, lock} = H.ProfileLock.open(config)
+
+    try do
+      check_activation(config, lock)
+    after
+      H.ProfileLock.close(lock)
+    end
+  end
+
+  defp check_activation(config, lock) do
+    assert {:ok, opened} = JournalProfile.open(config)
+    p = Map.put(opened, :available_bytes, fn -> H.ProfileLock.available(lock, config) end)
     assert {:ok, free} = p.available_bytes.()
     assert free > p.limits["maintenance_reserve_bytes"]
     changed = %{p.limits | "clock_jump_tolerance_us" => 45_000_000}

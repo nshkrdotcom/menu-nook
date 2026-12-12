@@ -6,13 +6,14 @@ defmodule NookDesktop.JarvisHost.ProfileLock do
         port =
           Port.open({:spawn_executable, String.to_charlist(helper)}, [
             :binary,
+            {:line, 64},
             :exit_status,
             :use_stdio,
             {:args, [~c"--jarvis-profile-lock", String.to_charlist(dir)]}
           ])
 
         receive do
-          {^port, {:data, "LOCKED\n"}} ->
+          {^port, {:data, {:eol, "LOCKED"}}} ->
             {:ok, {:port, port}}
 
           {^port, {:exit_status, _}} ->
@@ -41,6 +42,37 @@ defmodule NookDesktop.JarvisHost.ProfileLock do
     end
   rescue
     _ -> {:error, :locked}
+  end
+
+  # One outstanding request per lock. A lost reply must invalidate the
+  # channel so it cannot be mistaken for the next measurement.
+  def available({:port, port}, _) do
+    true = Port.command(port, "S")
+
+    receive do
+      {^port, {:data, {:eol, line}}} ->
+        case Integer.parse(line) do
+          {number, ""} when number >= 0 -> {:ok, number}
+          _ -> {:error, :unavailable}
+        end
+    after
+      500 -> {:error, :unavailable}
+    end
+  rescue
+    ArgumentError -> {:error, :unavailable}
+  end
+
+  def available({:file, _, _}, config) do
+    with {output, 0} <- System.cmd("df", ["-Pk", config.dir], stderr_to_stdout: true),
+         [_, _, _, bytes | _] <-
+           output |> String.split("\n", trim: true) |> List.last() |> String.split(),
+         {blocks, ""} when blocks >= 0 <- Integer.parse(bytes) do
+      {:ok, blocks * 1024}
+    else
+      _ -> {:error, :unavailable}
+    end
+  rescue
+    _ -> {:error, :unavailable}
   end
 
   def close({:port, port}) do

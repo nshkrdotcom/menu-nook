@@ -1113,18 +1113,6 @@ done:
     return result;
 }
 
-static int profile_space(const WCHAR *dir)
-{
-    ULARGE_INTEGER available;
-    WCHAR path[MAX_PATH];
-    if (!ordinary_path(dir, TRUE, path) || !private_acl(path) ||
-        !GetDiskFreeSpaceExW(path, &available, NULL, NULL))
-        return 1;
-    DWORD written = 0;
-    return WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), &available.QuadPart,
-        sizeof(available.QuadPart), &written, NULL) && written == sizeof(available.QuadPart) ? 0 : 1;
-}
-
 static int ok_result(BOOL valid)
 {
     DWORD n = 0;
@@ -1325,8 +1313,19 @@ static int hold_profile(const WCHAR *dir)
         GetFileInformationByHandle(file, &info) && info.nNumberOfLinks == 1 &&
         !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
     if (ok) ok = WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), "LOCKED\n", 7, &n, NULL) && n == 7;
+    // Keep the same exclusive handle while serving bounded volume probes.
     char c;
-    if (ok) ReadFile(GetStdHandle(STD_INPUT_HANDLE), &c, 1, &n, NULL);
+    while (ok && ReadFile(GetStdHandle(STD_INPUT_HANDLE), &c, 1, &n, NULL) && n == 1) {
+        ULARGE_INTEGER available;
+        char reply[32];
+        if (c != 'S' || !GetDiskFreeSpaceExW(root, &available, NULL, NULL) ||
+            FAILED(StringCchPrintfA(reply, ARRAYSIZE(reply), "%llu\n", available.QuadPart))) {
+            ok = FALSE;
+            break;
+        }
+        DWORD size = (DWORD)strlen(reply);
+        ok = WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), reply, size, &n, NULL) && n == size;
+    }
     CloseHandle(file);
     return ok ? 0 : 1;
 }
@@ -1416,7 +1415,6 @@ int jarvis_native_helper(int argc, WCHAR **argv)
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-profile-lock")) return hold_profile(argv[2]);
     if (argc == 2 && !wcscmp(argv[1], L"--jarvis-exchange")) return exchange(FALSE);
     if (argc == 2 && !wcscmp(argv[1], L"--jarvis-observe")) return exchange(TRUE);
-    if (argc == 3 && !wcscmp(argv[1], L"--jarvis-profile-space")) return profile_space(argv[2]);
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-profile-check")) return ok_result(profile_check(argv[2]));
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-checkout")) return ok_result(checkout(argv[2], checked));
     if (argc == 4 && !wcscmp(argv[1], L"--jarvis-work-read")) return work_read(argv[2], argv[3], FALSE);

@@ -1,5 +1,5 @@
 defmodule NookDesktop.JarvisHost.ProfileOwner do
-  @moduledoc "Own the disposable gate and register the actual supervised host processes."
+  @moduledoc "Hold the profile lock, supervise gate lifetime and serialize stopped-profile maintenance."
   use GenServer
 
   @impl true
@@ -38,7 +38,11 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
       case Map.get(config, :journal_format) do
         1 ->
           {:ok, opened} = H.JournalProfile.open(config)
-          Map.put(opened, :expiry_clock, &__MODULE__.clock/1)
+          owner = self()
+
+          opened
+          |> Map.put(:expiry_clock, &__MODULE__.clock/1)
+          |> Map.put(:available_bytes, fn -> GenServer.call(owner, :available_bytes, 2_000) end)
 
         nil ->
           fixture_journal(config)
@@ -113,6 +117,13 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
     end
   end
 
+  def handle_call(:available_bytes, _, %{lock: lock} = s) when not is_nil(lock) do
+    case H.ProfileLock.available(lock, s.config) do
+      {:ok, _} = available -> {:reply, available, s}
+      error -> {:stop, :profile_probe_failed, error, s}
+    end
+  end
+
   def handle_call(:clock_preview, {pid, _}, s) do
     with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
          {:ok, guard} <- read_guard(s),
@@ -129,7 +140,13 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
          %{id: ^id} = preview <- s.clock_preview,
          {:ok, guard} <- read_guard(s),
          true <- preview.floor == guard["floor_us"],
-         {:ok, anchor} <- H.ExpiryClock.confirm(preview, wall(), mono()),
+         {:ok, anchor} <-
+           H.ExpiryClock.confirm(
+             preview,
+             wall(),
+             mono(),
+             s.journal.limits["clock_jump_tolerance_us"]
+           ),
          :ok <- persist_floor(s, guard, preview.candidate) do
       {:reply, :ok, %{s | clock: anchor, clock_preview: nil}}
     else
@@ -165,6 +182,33 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
       end)
     else
       _ -> {:reply, {:error, :maintenance_unavailable}, s}
+    end
+  end
+
+  def handle_call(:limits_review, {pid, _} = from, s) do
+    s = Map.delete(s, :limits_review)
+
+    with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
+         {:ok, _} <- read_guard(s),
+         :ok <- Jarvis.maintenance_enter(s.gate) do
+      maintenance(s, from, :limits_review, fn -> H.ProfileStorage.review(s.config, s.journal) end)
+    else
+      _ -> {:reply, {:error, :maintenance_unavailable}, s}
+    end
+  end
+
+  def handle_call({:limits_confirm, id, limits}, {pid, _} = from, s) do
+    {review, s} = Map.pop(s, :limits_review)
+
+    with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
+         %{id: ^id, revision: revision, expires: expires} <- review,
+         true <- mono() < expires and revision == s.journal.revision,
+         true <- limits != s.journal.limits and Jarvis.Contracts.ProfileLimits.valid?(limits),
+         {:ok, _} <- read_guard(s),
+         :ok <- Jarvis.maintenance_enter(s.gate) do
+      maintenance(s, from, :limits_confirm, fn -> apply_limits(s, id, limits) end)
+    else
+      _ -> {:reply, {:error, :stale_or_invalid_settings}, s}
     end
   end
 
@@ -296,6 +340,12 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
     {{:ok, Map.drop(value, [:expires, :proof])}, Map.put(s, :restore, value)}
   end
 
+  defp complete_maintenance(%{kind: :limits_review}, {:ok, review}, s) do
+    preview = Map.put(review, :id, H.id())
+    fence = %{id: preview.id, revision: preview.revision, expires: mono() + 60_000_000}
+    {{:ok, preview}, Map.put(s, :limits_review, fence)}
+  end
+
   defp complete_maintenance(_, result, s), do: {result, s}
 
   @impl true
@@ -388,6 +438,14 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
 
       _ ->
         {:error, :stale_preview}
+    end
+  end
+
+  defp apply_limits(s, id, limits) do
+    case H.JournalProfile.activate_limits(s.config, s.journal, id, limits) do
+      {:ok, _} -> {:restart, {:ok, :restart_required}}
+      {:error, reason} = error when reason in [:capacity, :invalid_settings] -> error
+      _ -> {:restart, {:error, :recovery_required}}
     end
   end
 

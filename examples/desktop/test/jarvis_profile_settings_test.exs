@@ -2,6 +2,27 @@ defmodule NookDesktop.JarvisProfileSettingsTest do
   use ExUnit.Case, async: true
   alias NookDesktop.JarvisHost.JournalProfile
 
+  test "invalid form values cannot silently select defaults or grant permissions" do
+    alias NookDesktop.JarvisHost.ProfileStorage
+    limits = Jarvis.Contracts.ProfileLimits.defaults()
+    params = Map.new(limits, fn {key, value} -> {key, Integer.to_string(value)} end)
+    assert {:ok, ^limits} = ProfileStorage.parse(Map.put(params, "project", true))
+
+    for value <- [nil, [], "0", "-1", "123ms", "999999999999999999"] do
+      assert {:error, :invalid_settings} =
+               ProfileStorage.parse(Map.put(params, "clock_jump_tolerance_us", value))
+    end
+  end
+
+  test "the selected clock tolerance applies both at approval and later samples" do
+    alias NookDesktop.JarvisHost.ExpiryClock
+    preview = ExpiryClock.preview(10, 100, 5)
+    assert {:error, :clock_uncertain} = ExpiryClock.confirm(preview, 1_000_102, 6, 1_000_000)
+    assert {:ok, anchor} = ExpiryClock.confirm(preview, 1_000_101, 6, 1_000_000)
+    assert {:ok, 102} = ExpiryClock.effective(anchor, 10, 1_000_102, 7)
+    assert {:error, :clock_uncertain} = ExpiryClock.effective(anchor, 10, 1_000_103, 7)
+  end
+
   test "service selection and purpose enrollment are independent" do
     stream = {"desktop", "native", "measured"}
 

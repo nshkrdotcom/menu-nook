@@ -1,6 +1,5 @@
 defmodule NookDesktop.JarvisHost.ExpiryClock do
   @moduledoc "Owner-confirmed UTC anchor, monotonic estimate, and independent protected floor."
-  @tolerance 120_000_000
   def preview(floor, wall, mono)
       when is_integer(floor) and is_integer(wall) and is_integer(mono) do
     %{
@@ -11,21 +10,22 @@ defmodule NookDesktop.JarvisHost.ExpiryClock do
     }
   end
 
-  def confirm(preview, wall, mono) do
+  def confirm(preview, wall, mono, tolerance) do
     elapsed = mono - preview.mono
 
-    if elapsed in 0..60_000_000 and abs(wall - preview.candidate - elapsed) <= @tolerance and
+    if elapsed in 0..60_000_000 and abs(wall - preview.candidate - elapsed) <= tolerance and
          preview.candidate >= preview.floor do
-      {:ok, %{utc: preview.candidate, mono: preview.mono, proof: preview.id}}
+      {:ok,
+       %{utc: preview.candidate, mono: preview.mono, proof: preview.id, tolerance: tolerance}}
     else
       {:error, :clock_uncertain}
     end
   end
 
-  def effective(%{utc: utc, mono: anchor}, floor, wall, mono) do
+  def effective(%{utc: utc, mono: anchor, tolerance: tolerance}, floor, wall, mono) do
     estimate = utc + mono - anchor
 
-    if mono >= anchor and abs(wall - estimate) <= @tolerance,
+    if mono >= anchor and abs(wall - estimate) <= tolerance,
       do: {:ok, max(floor, estimate)},
       else: {:error, :clock_uncertain}
   end

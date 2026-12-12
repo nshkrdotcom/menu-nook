@@ -584,7 +584,6 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
       guard: m["token"],
       revision: 1,
       limits: ProfileLimits.defaults(),
-      available_bytes: fn -> H.ProfileStorage.available(c) end,
       digest: Base.decode16!(m["snapshot"], case: :lower),
       secret: Base.decode16!(identity, case: :lower),
       additional_streams: rest
