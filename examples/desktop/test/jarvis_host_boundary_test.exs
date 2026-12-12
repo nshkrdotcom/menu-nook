@@ -99,6 +99,24 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     assert {:error, :invalid_checkout} = Scanner.validate("relative/path", %{})
   end
 
+  test "evidence coverage reports truncated search and omitted memory segments" do
+    alias NookDesktop.JarvisHost.TaskReview
+
+    answer = %{
+      lexical_coverage: :limited,
+      memory_coverage: %{eligible: 6, queried: 4, omitted: 2}
+    }
+
+    html = IO.iodata_to_binary(TaskReview.coverage(answer))
+    assert html =~ "Local results are limited"
+    assert html =~ "4 of 6 eligible segments"
+    assert html =~ "2 were unavailable or skipped"
+    unavailable = %{lexical_coverage: :clock_uncertain, memory_coverage: nil}
+    html = IO.iodata_to_binary(TaskReview.coverage(unavailable))
+    assert html =~ "expiry clock"
+    refute html =~ "Memory search"
+  end
+
   test "task review bounds distinguish effective time from what was known" do
     alias NookDesktop.JarvisHost.TaskReview
 

@@ -419,13 +419,14 @@ defmodule NookDesktop.JarvisHost.Console do
     respond(conn, 200, [
       "<h1>Authorized evidence</h1><p>",
       e(answer.basis),
-      " · ",
+      " &middot; ",
       e(answer.status),
-      " · memory ",
+      " &middot; memory ",
       e(answer.memory),
-      " · cut ",
+      " &middot; cut ",
       e(answer.cut),
       "</p>",
+      TaskReview.coverage(answer),
       Enum.map(Map.get(answer, :claims, []), fn claim ->
         [
           "<p><strong>",

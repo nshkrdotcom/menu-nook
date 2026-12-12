@@ -43,6 +43,38 @@ defmodule NookDesktop.JarvisHost.TaskReview do
     end
   end
 
+  def coverage(answer) do
+    [
+      "<p>",
+      lexical_summary(answer.lexical_coverage),
+      "</p>",
+      memory_summary(answer.memory_coverage)
+    ]
+  end
+
+  defp lexical_summary(:no_terms), do: "Enter a searchable word to find original evidence."
+  defp lexical_summary(:within_budget), do: "The local search stayed within its result limit."
+
+  defp lexical_summary(:limited),
+    do: "Local results are limited. Narrow the search to see other matches."
+
+  defp lexical_summary(:clock_uncertain),
+    do: "Time-limited evidence is unavailable until the expiry clock is confirmed."
+
+  defp memory_summary(nil), do: []
+
+  defp memory_summary(%{eligible: total, queried: queried, omitted: skipped}) do
+    [
+      "<p>Memory search reached ",
+      escape(to_string(queried)),
+      " of ",
+      escape(to_string(total)),
+      " eligible segments. ",
+      escape(to_string(skipped)),
+      " were unavailable or skipped.</p>"
+    ]
+  end
+
   def claims(items) do
     Enum.map(items, fn %{field: field, value: value} ->
       basis = if value["basis"] == "owner_declared", do: "owner declaration", else: "inferred"
