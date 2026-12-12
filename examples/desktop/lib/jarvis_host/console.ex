@@ -83,10 +83,10 @@ defmodule NookDesktop.JarvisHost.Console do
   end
 
   defp dispatch(%{method: "GET"} = conn) do
-    if not local_read?(conn) do
-      respond(conn, 403, "<p>Open Jarvis from Menu Nook.</p>")
-    else
+    if local_read?(conn) do
       open_page(conn)
+    else
+      respond(conn, 403, "<p>Open Jarvis from Menu Nook.</p>")
     end
   end
 
@@ -147,22 +147,26 @@ defmodule NookDesktop.JarvisHost.Console do
         H.Session.revoke(token)
         conn |> delete_resp_cookie(@cookie, path: "/jarvis") |> redirect_to(nil)
       else
-        project = params["project"]
-        outcome = if params["action"] in ["scan", "brief", "pin", "checkpoint", "reminder", "draft", "edit", "simulate", "run", "forget", "note", "review_checkpoint", "forget_session", "work_permission", "checkout_permission"] and project not in H.Registry.ids(),
-          do: {:error, :unknown_project}, else: action(params["action"], project, params, token)
-        case outcome do
-          {:originals, rows} ->
-            conn |> put_private(:jarvis_owner, session.token)
-            |> respond(200, [editor_rows(rows), "<a href='/jarvis'>Back to current work</a>"])
-          {:work_answer, id} -> conn |> put_resp_header("location", "/jarvis?answer=" <> id) |> send_resp(303, "") |> halt()
-          {:ok, selected, notice} -> page(conn, session, previews(token), selected, notice)
-          :ok -> page(conn, session, previews(token), project, "Operation accepted. Review the correlated receipt or preview below.")
-          {:error, reason} -> page(conn, session, previews(token), project, "Rejected: #{reason_label(reason)}")
-          _ -> page(conn, session, previews(token), project, "Operation unavailable. Review receipts before retrying.")
-        end
+        dispatch(conn, params, session, token)
       end
     else
       _ -> respond(conn, 403, "<p>Session or CSRF check failed. Reopen the console from the tray.</p>")
+    end
+  end
+
+  defp dispatch(conn, params, session, token) do
+    project = params["project"]
+    outcome = if params["action"] in ["scan", "brief", "pin", "checkpoint", "reminder", "draft", "edit", "simulate", "run", "forget", "note", "review_checkpoint", "forget_session", "work_permission", "checkout_permission"] and project not in H.Registry.ids(),
+      do: {:error, :unknown_project}, else: action(params["action"], project, params, token)
+    case outcome do
+      {:originals, rows} ->
+        conn |> put_private(:jarvis_owner, session.token)
+        |> respond(200, [editor_rows(rows), "<a href='/jarvis'>Back to current work</a>"])
+      {:work_answer, id} -> conn |> put_resp_header("location", "/jarvis?answer=" <> id) |> send_resp(303, "") |> halt()
+      {:ok, selected, notice} -> page(conn, session, previews(token), selected, notice)
+      :ok -> page(conn, session, previews(token), project, "Operation accepted. Review the correlated receipt or preview below.")
+      {:error, reason} -> page(conn, session, previews(token), project, "Rejected: #{reason_label(reason)}")
+      _ -> page(conn, session, previews(token), project, "Operation unavailable. Review receipts before retrying.")
     end
   end
 
@@ -331,27 +335,7 @@ defmodule NookDesktop.JarvisHost.Console do
   defp render_product(conn, session, notice) do
     status = H.Checkout.status()
     entries = H.Product.entries()
-    body = Enum.map(entries, fn entry ->
-      state = if entry.records == [], do: "learning", else: "accepted"
-      records = Enum.map(if(session, do: entry.records, else: []), fn row ->
-        summary = row["result"]["summary"]["text"]
-        ["<section><p class=\"jarvis-summary\">", e(summary), "</p><p>",
-          e(H.Product.coverage(row)), "</p>",
-          if(row["user_correction"], do: ["<p>User correction: ", e(row["user_correction"]["text"]), "</p>"], else: []),
-          if(session && not status.paused, do: correction_form(session, entry.id, row["id"]), else: []), "</section>"]
-      end)
-      scan = if is_nil(entry.status), do: "pending", else: "settled"
-      progress = H.Product.progress(entry)
-      ["<article class=\"jarvis-work-result\" data-state=\"", state, "\" data-scan=\"", scan,
-       "\" data-history=\"", progress.history, "\" data-tip=\"", progress.tip,
-       "\" data-working=\"", progress.working, "\"><h2>", e(if(session, do: entry.label, else: "Checkout")),
-       "</h2><p>", e(H.Product.message(entry)), "</p><p>", e(H.Product.position_message(entry)),
-       "</p><p>", e(H.Product.target_status_message(entry)),
-       "</p><p>Trace project: ", e(entry.id), "</p>",
-       if(session && not status.paused, do: ["<p><a href=\"/jarvis?memory=", e(entry.id), "\">Browse work memory and resource threads</a></p>"], else: []),
-       if(entry.reconciliation, do: ["<p>History realignments: ", e(entry.reconciliation["count"]),
-         "; prior evidence retained. Retained gap repair is reported separately.</p>"], else: []), records, "</article>"]
-    end)
+    body = Enum.map(entries, &product_entry(&1, session, status))
     description = cond do
       status.paused -> "Jarvis is paused. No automatic checkout learning."
       entries == [] -> "No checkout has authorized automatic content learning."
@@ -372,6 +356,30 @@ defmodule NookDesktop.JarvisHost.Console do
       "<p>Interpretations describe observed changes, not verified test results or established intent.</p>",
       controls, "<p><a href=\"/jarvis\">Refresh understanding</a> | <a href=\"/jarvis?diagnostics=1\">Settings and diagnostics</a></p>"]
     respond(conn, 200, page_body)
+  end
+
+  defp product_entry(entry, session, status) do
+    state = if entry.records == [], do: "learning", else: "accepted"
+    records = if session, do: Enum.map(entry.records, &product_record(&1, entry.id, session, status)), else: []
+    scan = if is_nil(entry.status), do: "pending", else: "settled"
+    progress = H.Product.progress(entry)
+    ["<article class=\"jarvis-work-result\" data-state=\"", state, "\" data-scan=\"", scan,
+     "\" data-history=\"", progress.history, "\" data-tip=\"", progress.tip,
+     "\" data-working=\"", progress.working, "\"><h2>", e(if(session, do: entry.label, else: "Checkout")),
+     "</h2><p>", e(H.Product.message(entry)), "</p><p>", e(H.Product.position_message(entry)),
+     "</p><p>", e(H.Product.target_status_message(entry)),
+     "</p><p>Trace project: ", e(entry.id), "</p>",
+     if(session && not status.paused, do: ["<p><a href=\"/jarvis?memory=", e(entry.id), "\">Browse work memory and resource threads</a></p>"], else: []),
+     if(entry.reconciliation, do: ["<p>History realignments: ", e(entry.reconciliation["count"]),
+       "; prior evidence retained. Retained gap repair is reported separately.</p>"], else: []), records, "</article>"]
+  end
+
+  defp product_record(row, project_id, session, status) do
+    summary = row["result"]["summary"]["text"]
+    ["<section><p class=\"jarvis-summary\">", e(summary), "</p><p>",
+      e(H.Product.coverage(row)), "</p>",
+      if(row["user_correction"], do: ["<p>User correction: ", e(row["user_correction"]["text"]), "</p>"], else: []),
+      if(session && not status.paused, do: correction_form(session, project_id, row["id"]), else: []), "</section>"]
   end
 
   defp live_summary(session) do

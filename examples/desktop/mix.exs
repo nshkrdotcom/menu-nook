@@ -9,6 +9,7 @@ defmodule NookDesktop.MixProject do
       app: :nook_desktop,
       version: @version,
       elixir: "~> 1.18",
+      elixirc_options: compiler_options(Mix.target()),
       description:
         "Desktop Lab reference provider and Phoenix LiveView telemetry dashboard for Menu Nook.",
       aliases: [test: "test --no-start"],
@@ -19,6 +20,12 @@ defmodule NookDesktop.MixProject do
   end
 
   def application, do: [mod: {NookDesktop, []}, extra_applications: [:logger, :crypto]]
+
+  # Only the paired build supplies the private checkout runtime.
+  defp compiler_options(:generic),
+    do: [no_warn_undefined: [{Jarvis.Core.WorldModel.Investigation, :reason, 1}]]
+
+  defp compiler_options(_), do: []
 
   defp deps do
     [

@@ -1,4 +1,4 @@
-param([switch]$Browser)
+param([switch]$Browser, [switch]$Dialyzer)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -18,7 +18,7 @@ try {
     } else {
         $mix = 'mix'
     }
-    & ./scripts/build-desktop.ps1 -Test
+    & ./scripts/build-desktop.ps1 -Test -Dialyzer:$Dialyzer
     & ./scripts/build-desktop.ps1 -Generic -Test
 
     $programFiles = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')

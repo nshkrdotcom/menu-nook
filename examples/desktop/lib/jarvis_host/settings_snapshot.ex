@@ -10,16 +10,21 @@ defmodule NookDesktop.JarvisHost.SettingsSnapshot do
   def selected(config, journal) do
     with :ok <- Jarvis.Journal.configure(journal.db),
          {:ok, %{revision: revision, digest: digest}} <- Jarvis.Journal.selection(journal),
-         {:ok, _} <- load(journal.profile, revision, digest, Map.get(config, :read_snapshot, reader(config)), fn settings ->
-           if map_size(settings) == 4 and settings["locator"] == journal.locator and
-               settings["stream"] == Tuple.to_list(journal.stream), do: :ok, else: {:error, :invalid}
-         end) do
+         read = Map.get(config, :read_snapshot, reader(config)),
+         {:ok, _} <- load(journal.profile, revision, digest, read, &validate_selection(&1, journal)) do
       {:ok, Map.merge(journal, %{revision: revision, digest: digest})}
     else
       _ -> {:error, :recovery_required}
     end
   rescue
     _ -> {:error, :recovery_required}
+  end
+
+  defp validate_selection(settings, journal) do
+    if map_size(settings) == 4 and settings["locator"] == journal.locator and
+         settings["stream"] == Tuple.to_list(journal.stream),
+       do: :ok,
+       else: {:error, :invalid}
   end
 
   def reader(config) do

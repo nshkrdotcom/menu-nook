@@ -1,10 +1,11 @@
 [CmdletBinding()]
-param([switch]$Generic, [switch]$Test)
+param([switch]$Generic, [switch]$Test, [switch]$Dialyzer)
 $ErrorActionPreference = 'Stop'
+if ($Dialyzer -and ($Generic -or !$Test)) { throw 'Use -Dialyzer with the paired -Test build.' }
 $root = Split-Path $PSScriptRoot
 $runtime = Join-Path $root 'out\dev-runtime'
 $saved = @{}
-foreach ($key in 'Path','MIX_ENV','MIX_HOME','MIX_TARGET') {
+foreach ($key in 'Path','MIX_ENV','MIX_HOME','MIX_TARGET','ERL_LIBS') {
     $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
 }
 try {
@@ -20,11 +21,29 @@ try {
         & mix deps.get --check-locked
         if ($LASTEXITCODE) { throw 'Locked dependency resolution failed.' }
         if ($Test) {
+            & mix compile --warnings-as-errors
+            if ($LASTEXITCODE) { throw 'Desktop compilation failed.' }
             & mix test --warnings-as-errors
         } else {
             & mix release --overwrite --path (Join-Path $root 'out\desktop-provider')
         }
         if ($LASTEXITCODE) { throw 'Desktop build or tests failed.' }
+        if ($Dialyzer) {
+            $env:ERL_LIBS = Join-Path (Split-Path (Split-Path (Get-Command mix).Source)) 'lib'
+            $elixir = Get-ChildItem "$env:ERL_LIBS\*\ebin" -Directory | Select-Object -ExpandProperty FullName
+            $lib = Join-Path $path '_build\test\lib'
+            $apps = 'jarvis','nook_desktop','nook_provider'
+            $targets = $apps | ForEach-Object { Join-Path $lib "$_\ebin" }
+            $deps = Get-ChildItem $lib -Directory | Where-Object { $_.Name -notin $apps } |
+                ForEach-Object { Join-Path $_.FullName 'ebin' } | Where-Object { Test-Path -LiteralPath $_ }
+            $plt = Join-Path $path '_build\paired.plt'
+            # Optional dependency calls may be unresolved while building the table.
+            # Run the three applications with Dialyzer's default warnings.
+            & dialyzer --build_plt --output_plt $plt -Wno_unknown --apps erts kernel stdlib crypto compiler public_key ssl inets tools syntax_tools runtime_tools asn1 mnesia sasl parsetools $elixir $deps
+            if ($LASTEXITCODE) { throw 'Dialyzer dependency table failed.' }
+            & dialyzer --no_check_plt --plt $plt $targets
+            if ($LASTEXITCODE) { throw 'Paired Dialyzer analysis failed.' }
+        }
     } finally { Pop-Location }
 } finally {
     foreach ($key in $saved.Keys) {

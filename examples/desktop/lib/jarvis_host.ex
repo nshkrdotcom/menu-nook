@@ -20,15 +20,17 @@ defmodule NookDesktop.JarvisHost do
   defp installed_config do
     with {:win32, _} <- :os.type(),
          local when is_binary(local) <- System.get_env("LOCALAPPDATA") do
-      dir = Path.join(local, "Menu Nook/Jarvis")
-      case File.lstat(Path.join(dir, "profile.json")) do
-        {:ok, %{type: :regular}} -> {:ok, config!(Path.join(dir, "jarvis.sqlite3"), dir)}
-        {:error, :enoent} ->
-          if File.exists?(dir), do: :recovery_required, else: :setup_required
-        _ -> :recovery_required
-      end
+      installed_config(Path.join(local, "Menu Nook/Jarvis"))
     else
       _ -> :setup_required
+    end
+  end
+
+  defp installed_config(dir) do
+    case File.lstat(Path.join(dir, "profile.json")) do
+      {:ok, %{type: :regular}} -> {:ok, config!(Path.join(dir, "jarvis.sqlite3"), dir)}
+      {:error, :enoent} -> if File.exists?(dir), do: :recovery_required, else: :setup_required
+      _ -> :recovery_required
     end
   end
 

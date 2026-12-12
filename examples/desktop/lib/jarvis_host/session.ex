@@ -62,12 +62,8 @@ defmodule NookDesktop.JarvisHost.Session do
         {:reply, :ok, revoke_previews(%{s | binding: nil, pending: nil, deadline: nil, gate: nil})}
       else
         binding = {pid, gate, frame.boot, frame.epoch, frame.state}
-        s = if binding == s.binding, do: s, else: revoke_previews(%{s | pending: nil})
-        pending = cond do
-          is_nil(frame.pair) -> nil
-          frame.pair == s.last_pair -> s.pending
-          true -> {frame.pair, now() + 60_000}
-        end
+        s = update_binding(s, binding)
+        pending = pending_pair(s, frame.pair)
         {:reply, :ok, %{s | binding: binding, pending: pending, gate: gate, native: pid,
                         last_pair: frame.pair || s.last_pair, deadline: now() + 2_000}}
       end
@@ -147,6 +143,13 @@ defmodule NookDesktop.JarvisHost.Session do
   def handle_call({:revoke, token}, _, s) do
     {:reply, :ok, if(valid?(s, token), do: revoke_previews(s), else: s)}
   end
+
+  defp update_binding(%{binding: binding} = s, binding), do: s
+  defp update_binding(s, _), do: revoke_previews(%{s | pending: nil})
+
+  defp pending_pair(_, nil), do: nil
+  defp pending_pair(%{last_pair: pair, pending: pending}, pair), do: pending
+  defp pending_pair(_, pair), do: {pair, now() + 60_000}
 
   defp valid?(%{session: %{token: expected}}, token) when is_binary(token) and byte_size(token) == byte_size(expected),
     do: Plug.Crypto.secure_compare(expected, token)

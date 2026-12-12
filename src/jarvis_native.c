@@ -1009,7 +1009,7 @@ static int read_settings(const WCHAR *dir, const WCHAR *digest)
     HANDLE file = CreateFileW(checked, GENERIC_READ | READ_CONTROL, FILE_SHARE_READ,
         NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (file == INVALID_HANDLE_VALUE) return 1;
-    BY_HANDLE_FILE_INFORMATION info, after;
+    BY_HANDLE_FILE_INFORMATION info = {0}, after;
     WCHAR final_path[MAX_PATH + 4];
     DWORD length = GetFinalPathNameByHandleW(file, final_path, ARRAYSIZE(final_path), FILE_NAME_NORMALIZED);
     DWORD read = 0, written = 0;

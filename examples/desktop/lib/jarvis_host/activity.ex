@@ -168,8 +168,7 @@ defmodule NookDesktop.JarvisHost.Activity do
     with {:ok, raw} <- exchange(s, request),
          {:ok, frame} <- H.Wire.response(s.key, s.session, seq, boot, challenge, raw),
          true <- now() - started < 1_000 and fresh?(s.frame, frame),
-         true <- verb != :confirm_arm or (frame.state == :armed and frame.epoch == epoch),
-         true <- verb != :disarm or frame.state in [:disarmed, :locked, :stopping],
+         true <- expected_reply?(verb, frame, epoch),
          true <- frame.state != :arming or
            (not s.host_paused and Jarvis.snapshot(@server).mode == :running),
          state = if(verb == :confirm_arm, do: :confirmed, else: frame.state),
@@ -182,6 +181,10 @@ defmodule NookDesktop.JarvisHost.Activity do
       _ -> lost(s)
     end
   end
+
+  defp expected_reply?(:confirm_arm, frame, epoch), do: frame.state == :armed and frame.epoch == epoch
+  defp expected_reply?(:disarm, frame, _), do: frame.state in [:disarmed, :locked, :stopping]
+  defp expected_reply?(verb, _, _), do: verb in [:hello, :poll]
 
   def fresh?(nil, _), do: true
   def fresh?(%{boot: boot, epoch: old} = a, %{boot: boot, epoch: new} = b),
@@ -214,30 +217,30 @@ defmodule NookDesktop.JarvisHost.Activity do
 
 
   defp publish_card(s) do
-    if s.last_card && now() - s.last_card < 750 do
-      s
+    if s.last_card && now() - s.last_card < 750, do: s, else: send_card(s)
+  end
+
+  defp send_card(s) do
+    projection = case s.pin && Jarvis.review_card(@server, s.pin) do
+      {:ok, card} -> card
+      _ -> %{}
+    end
+    label = s.pin && Map.get(H.Registry.projects(), s.pin)
+    view = case world(s, s.pin) do
+      {:ok, value} -> value
+      _ -> %{}
+    end
+    card = H.Card.snapshot(s.pin, label && Path.basename(label), projection, true, view)
+    seq = s.wire_seq + 1
+    challenge = H.id()
+    request = H.Wire.review_request(s.key, s.session, seq, s.frame, challenge, card)
+    s = %{s | wire_seq: seq}
+    with true <- armed?(s),
+         {:ok, raw} <- exchange(s, request),
+         :ok <- H.Wire.review_response(s.key, s.session, seq, s.frame, challenge, card.revision, raw) do
+      %{s | last_card: now(), card_revision: card.revision, native_card_live: true}
     else
-      projection = case s.pin && Jarvis.review_card(@server, s.pin) do
-        {:ok, card} -> card
-        _ -> %{}
-      end
-      label = s.pin && Map.get(H.Registry.projects(), s.pin)
-      view = case world(s, s.pin) do
-        {:ok, value} -> value
-        _ -> %{}
-      end
-      card = H.Card.snapshot(s.pin, label && Path.basename(label), projection, true, view)
-      seq = s.wire_seq + 1
-      challenge = H.id()
-      request = H.Wire.review_request(s.key, s.session, seq, s.frame, challenge, card)
-      s = %{s | wire_seq: seq}
-      with true <- armed?(s),
-           {:ok, raw} <- exchange(s, request),
-           :ok <- H.Wire.review_response(s.key, s.session, seq, s.frame, challenge, card.revision, raw) do
-        %{s | last_card: now(), card_revision: card.revision, native_card_live: true}
-      else
-        _ -> lost(s)
-      end
+      _ -> lost(s)
     end
   end
 

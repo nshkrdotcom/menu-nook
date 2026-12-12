@@ -49,12 +49,6 @@ defmodule NookDesktop do
         end
 
         {:ok, project} = NookDesktop.JarvisConfig.project(project_id)
-        {:ok, models} = NookDesktop.JarvisConfig.models(
-          System.get_env("NOOK_JARVIS_OLLAMA_MODELS") || System.get_env("NOOK_JARVIS_OLLAMA_MODEL")
-        )
-        qualified = if System.get_env("NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED") == "1" and length(models) == 1,
-          do: models, else: []
-        routes = NookDesktop.JarvisConfig.routes(models, qualified)
 
         [
           {Jarvis,
@@ -63,11 +57,20 @@ defmodule NookDesktop do
            sources: ["desktop"],
            projects: [project],
            store: {Jarvis.Store.SQLite, path},
-           routes: routes},
+           routes: project_routes()},
           {NookDesktop.JarvisBridge,
            project: project, auto_brief: System.get_env("NOOK_JARVIS_AUTO_BRIEF") == "1"}
         ]
     end
+  end
+
+  defp project_routes do
+    {:ok, models} = NookDesktop.JarvisConfig.models(
+      System.get_env("NOOK_JARVIS_OLLAMA_MODELS") || System.get_env("NOOK_JARVIS_OLLAMA_MODEL")
+    )
+    qualified = if System.get_env("NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED") == "1" and length(models) == 1,
+      do: models, else: []
+    NookDesktop.JarvisConfig.routes(models, qualified)
   end
 
   def jarvis_enabled?, do: is_pid(Process.whereis(NookDesktop.JarvisBridge))
@@ -121,20 +124,24 @@ defmodule NookDesktop do
       }
     end)
 
-    legacy = if Process.whereis(NookDesktop.JarvisHost.Availability) do
-      case NookDesktop.JarvisHost.Availability.status() do
-        :setup_required -> %{legacy | status: legacy.status <> " | Private setup required"}
-        :recovery_required -> %{legacy | status: legacy.status <> " | Private recovery required"}
-        _ -> legacy
-      end
-    else
-      legacy
-    end
+    legacy = with_private_status(legacy)
 
     if jarvis_enabled?() do
       case NookDesktop.JarvisBridge.menu() do
         %{status: status, actions: actions} ->
           %{legacy | status: status, actions: legacy.actions ++ actions}
+        _ -> legacy
+      end
+    else
+      legacy
+    end
+  end
+
+  defp with_private_status(legacy) do
+    if Process.whereis(NookDesktop.JarvisHost.Availability) do
+      case NookDesktop.JarvisHost.Availability.status() do
+        :setup_required -> %{legacy | status: legacy.status <> " | Private setup required"}
+        :recovery_required -> %{legacy | status: legacy.status <> " | Private recovery required"}
         _ -> legacy
       end
     else
