@@ -38,38 +38,7 @@ defmodule NookDesktop.JarvisCheckoutSourceTest do
          "Only the Windows helper and a real Git checkout exercise native path validation and process delivery."
   @tag timeout: 180_000
   test "automatic history pages reach all ten paths across coordinator restart" do
-    assert match?({:win32, _}, :os.type())
-    git = System.fetch_env!("NOOK_JARVIS_GIT")
-    helper = System.fetch_env!("NOOK_TEST_HELPER")
-    dir = Path.join(System.tmp_dir!(), "nook-history-pages-" <> H.id())
-    repo = Path.join(dir, "repo")
-    profile = Path.join(dir, "profile")
-    hooks = Path.join(dir, "hooks")
-    Enum.each([repo, profile, hooks], &File.mkdir_p!/1)
-    on_exit(fn -> File.rm_rf!(dir) end)
-
-    run = fn args ->
-      {output, 0} =
-        System.cmd(
-          git,
-          [
-            "-C",
-            repo,
-            "-c",
-            "core.hooksPath=" <> hooks,
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.autocrlf=false" | args
-          ],
-          stderr_to_stdout: true,
-          env: [{"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_CONFIG_GLOBAL", "NUL"}]
-        )
-
-      String.trim(output)
-    end
-
-    run.(["init", "-b", "main"])
+    {repo, config, run} = checkout_fixture()
 
     for i <- 1..9 do
       name = "path_#{i}.ex"
@@ -93,17 +62,7 @@ defmodule NookDesktop.JarvisCheckoutSourceTest do
 
     head = run.(["rev-parse", "HEAD"])
 
-    config = %{
-      dir: profile,
-      path: Path.join(profile, "jarvis.sqlite3"),
-      git: git,
-      model: nil,
-      helper: helper
-    }
-
-    start_supervised!({H.Registry, Map.put(config, :checkout_owner, self())})
-    assert {:ok, project, :new} = H.Registry.enroll(repo)
-    assert :ok = H.Registry.checkout_grant(project, true)
+    project = enroll_checkout(repo, config)
     stop_supervised!(H.Registry)
     start_supervised!({H.Supervisor, config})
     # Revoke, disconnect or restart cannot advance the durable cursor by
@@ -205,7 +164,6 @@ defmodule NookDesktop.JarvisCheckoutSourceTest do
     commits = Enum.map(view["work_samples"], &Map.fetch!(by_id, &1)["data"]["commit"])
     assert Enum.all?([head, old, replacement], &(&1 in commits))
     stop_supervised!(H.Supervisor)
-    assert {:ok, _} = File.rm_rf(dir)
   end
 
   test "retained gap scheduling rotates past an unavailable revision" do
@@ -225,38 +183,7 @@ defmodule NookDesktop.JarvisCheckoutSourceTest do
          "Only the Windows helper and a real Git checkout exercise native path validation and process delivery."
   @tag timeout: 180_000
   test "retained legacy commit is backfilled across restart without rewinding HEAD" do
-    assert match?({:win32, _}, :os.type())
-    git = System.fetch_env!("NOOK_JARVIS_GIT")
-    helper = System.fetch_env!("NOOK_TEST_HELPER")
-    dir = Path.join(System.tmp_dir!(), "nook-history-repair-" <> H.id())
-    repo = Path.join(dir, "repo")
-    profile = Path.join(dir, "profile")
-    hooks = Path.join(dir, "hooks")
-    Enum.each([repo, profile, hooks], &File.mkdir_p!/1)
-    on_exit(fn -> File.rm_rf!(dir) end)
-
-    run = fn args ->
-      {output, 0} =
-        System.cmd(
-          git,
-          [
-            "-C",
-            repo,
-            "-c",
-            "core.hooksPath=" <> hooks,
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.autocrlf=false" | args
-          ],
-          stderr_to_stdout: true,
-          env: [{"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_CONFIG_GLOBAL", "NUL"}]
-        )
-
-      String.trim(output)
-    end
-
-    run.(["init", "-b", "main"])
+    {repo, config, run} = checkout_fixture()
 
     for i <- 1..5 do
       File.write!(
@@ -280,17 +207,7 @@ defmodule NookDesktop.JarvisCheckoutSourceTest do
 
     old = run.(["rev-parse", "HEAD"])
 
-    config = %{
-      dir: profile,
-      path: Path.join(profile, "jarvis.sqlite3"),
-      git: git,
-      model: nil,
-      helper: helper
-    }
-
-    start_supervised!({H.Registry, Map.put(config, :checkout_owner, self())})
-    assert {:ok, project, :new} = H.Registry.enroll(repo)
-    assert :ok = H.Registry.checkout_grant(project, true)
+    project = enroll_checkout(repo, config)
     # Seed an actual native-acquired page using the old coverage contract.
     # Only this disposable migration fixture uses direct source admission.
     assert {:ok, page, 0} = H.Work.acquire_history(project, nil, H.Registry)
@@ -425,7 +342,6 @@ defmodule NookDesktop.JarvisCheckoutSourceTest do
 
     refute JSON.encode!(H.Trace.snapshot()) =~ "fixture-repair-withheld-marker"
     stop_supervised!(H.Supervisor)
-    assert {:ok, _} = File.rm_rf(dir)
   end
 
   @tag :live
@@ -434,37 +350,7 @@ defmodule NookDesktop.JarvisCheckoutSourceTest do
          "Only the Windows helper and a real Git checkout exercise native path validation and process delivery."
   @tag timeout: 180_000
   test "older first-parent history beyond bootstrap and split working changes" do
-    git = System.fetch_env!("NOOK_JARVIS_GIT")
-    helper = System.fetch_env!("NOOK_TEST_HELPER")
-    dir = Path.join(System.tmp_dir!(), "nook-older-history-" <> H.id())
-    repo = Path.join(dir, "repo")
-    profile = Path.join(dir, "profile")
-    hooks = Path.join(dir, "hooks")
-    Enum.each([repo, profile, hooks], &File.mkdir_p!/1)
-    on_exit(fn -> File.rm_rf!(dir) end)
-
-    run = fn args ->
-      {out, 0} =
-        System.cmd(
-          git,
-          [
-            "-C",
-            repo,
-            "-c",
-            "core.hooksPath=" <> hooks,
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.autocrlf=false" | args
-          ],
-          stderr_to_stdout: true,
-          env: [{"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_CONFIG_GLOBAL", "NUL"}]
-        )
-
-      String.trim(out)
-    end
-
-    run.(["init", "-b", "main"])
+    {repo, config, run} = checkout_fixture()
 
     for n <- 1..14 do
       File.write!(
@@ -488,17 +374,7 @@ defmodule NookDesktop.JarvisCheckoutSourceTest do
     head = run.(["rev-parse", "HEAD"])
     root = run.(["rev-list", "--max-parents=0", "HEAD"])
 
-    config = %{
-      dir: profile,
-      path: Path.join(profile, "jarvis.sqlite3"),
-      git: git,
-      model: nil,
-      helper: helper
-    }
-
-    start_supervised!({H.Registry, Map.put(config, :checkout_owner, self())})
-    {:ok, project, :new} = H.Registry.enroll(repo)
-    :ok = H.Registry.checkout_grant(project, true)
+    project = enroll_checkout(repo, config)
     assert {:ok, 13} = H.Scanner.first_parent_distance(repo, config, head, root)
     assert {:ok, ^root} = H.Scanner.ancestor_at(repo, config, head, 13)
     assert {:ok, nil} = H.Scanner.parent_at(repo, config, root)
@@ -532,6 +408,58 @@ defmodule NookDesktop.JarvisCheckoutSourceTest do
 
     assert %{"older" => %{"state" => "complete"}} =
              wait_position(project, &(&1["frontier"] == head), 15_000)
+  end
+
+  defp checkout_fixture do
+    assert match?({:win32, _}, :os.type())
+    git = System.fetch_env!("NOOK_JARVIS_GIT")
+    helper = System.fetch_env!("NOOK_TEST_HELPER")
+    dir = Path.join(System.tmp_dir!(), "nook-history-" <> H.id())
+    repo = Path.join(dir, "repo")
+    profile = Path.join(dir, "profile")
+    hooks = Path.join(dir, "hooks")
+    Enum.each([repo, profile, hooks], &File.mkdir_p!/1)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    run = fn args ->
+      {output, 0} =
+        System.cmd(
+          git,
+          [
+            "-C",
+            repo,
+            "-c",
+            "core.hooksPath=" <> hooks,
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.autocrlf=false" | args
+          ],
+          stderr_to_stdout: true,
+          env: [{"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_CONFIG_GLOBAL", "NUL"}]
+        )
+
+      String.trim(output)
+    end
+
+    run.(["init", "-b", "main"])
+
+    config = %{
+      dir: profile,
+      path: Path.join(profile, "jarvis.sqlite3"),
+      git: git,
+      model: nil,
+      helper: helper
+    }
+
+    {repo, config, run}
+  end
+
+  defp enroll_checkout(repo, config) do
+    start_supervised!({H.Registry, Map.put(config, :checkout_owner, self())})
+    assert {:ok, project, :new} = H.Registry.enroll(repo)
+    assert :ok = H.Registry.checkout_grant(project, true)
+    project
   end
 
   defp wait_position(project, predicate, timeout) do
