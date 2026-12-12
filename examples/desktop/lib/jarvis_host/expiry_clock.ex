@@ -22,13 +22,15 @@ defmodule NookDesktop.JarvisHost.ExpiryClock do
     end
   end
 
-  def effective(%{utc: utc, mono: anchor, tolerance: tolerance}, floor, wall, mono) do
+  # A valid wall sample can lead the estimate. Keep the estimate anchored
+  # to confirmation and carry the last accepted cut independently.
+  def effective(%{utc: utc, mono: anchor, tolerance: tolerance}, floor, last, wall, mono) do
     estimate = utc + mono - anchor
 
     if mono >= anchor and abs(wall - estimate) <= tolerance,
-      do: {:ok, max(floor, estimate)},
+      do: {:ok, max(max(floor, last), max(wall, estimate))},
       else: {:error, :clock_uncertain}
   end
 
-  def effective(_, _, _, _), do: {:error, :clock_uncertain}
+  def effective(_, _, _, _, _), do: {:error, :clock_uncertain}
 end

@@ -32,8 +32,11 @@ defmodule NookDesktop.JarvisProfileSettingsTest do
     preview = ExpiryClock.preview(10, 100, 5)
     assert {:error, :clock_uncertain} = ExpiryClock.confirm(preview, 1_000_102, 6, 1_000_000)
     assert {:ok, anchor} = ExpiryClock.confirm(preview, 1_000_101, 6, 1_000_000)
-    assert {:ok, 102} = ExpiryClock.effective(anchor, 10, 1_000_102, 7)
-    assert {:error, :clock_uncertain} = ExpiryClock.effective(anchor, 10, 1_000_103, 7)
+    assert {:ok, 1_000_102} = ExpiryClock.effective(anchor, 10, 0, 1_000_102, 7)
+    assert {:ok, 1_000_102} = ExpiryClock.effective(anchor, 10, 1_000_102, 103, 8)
+    assert {:ok, 1_000_105} = ExpiryClock.effective(anchor, 1_000_105, 0, 103, 8)
+    assert {:ok, 103} = ExpiryClock.effective(anchor, 10, 0, 99, 8)
+    assert {:error, :clock_uncertain} = ExpiryClock.effective(anchor, 10, 1_000_102, 1_000_104, 8)
   end
 
   test "service selection and purpose enrollment are independent" do

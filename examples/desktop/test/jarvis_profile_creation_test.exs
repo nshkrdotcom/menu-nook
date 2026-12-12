@@ -67,6 +67,24 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     )
   end
 
+  test "expiry confirmation binds one session and advances the protected floor" do
+    config = fixture()
+    start_supervised!({H.ProfileOwner, config})
+    session = start_supervised!({H.Session, activity: self()})
+    assert {:ok, first} = NookDesktop.ControlFixture.pair(session)
+    assert {:error, :clock_uncertain} = H.ProfileOwner.clock(1)
+    assert {:ok, %{due: [], affected: 0} = stale} = H.Session.clock_preview(first.token)
+    refute Map.has_key?(stale, :digest)
+    assert {:ok, second} = NookDesktop.ControlFixture.pair(session)
+    assert {:error, :denied} = H.Session.clock_confirm(second.token, stale.id)
+    assert {:ok, current} = H.Session.clock_preview(second.token)
+    assert :ok = H.Session.clock_confirm(second.token, current.id)
+    assert {:error, :denied} = H.Session.clock_confirm(second.token, current.id)
+    assert {:ok, cut} = H.ProfileOwner.clock(current.candidate)
+    assert cut >= current.candidate
+    assert {:ok, %{floor: ^cut}} = H.Session.clock_preview(second.token)
+  end
+
   test "stopped settings confirmation is session-bound and reopens the selected revision" do
     config = fixture()
     owner = start_supervised!({H.ProfileOwner, config}, restart: :temporary)

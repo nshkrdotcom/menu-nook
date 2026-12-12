@@ -306,11 +306,13 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp action_response({:clock_preview, preview}, conn, session, _token, _project) do
     respond(conn, 200, [
-      "<h1>Confirm expiry clock</h1><p>Candidate UTC: ",
+      "<h1>Confirm expiry clock</h1><p>Candidate UTC ",
       e(DateTime.to_iso8601(DateTime.from_unix!(preview.candidate, :microsecond))),
-      " · previous protected floor: ",
+      ". Previous protected floor in UTC microseconds ",
       e(preview.floor),
-      " µs</p>",
+      ".</p><p>Expiry would withdraw ",
+      e(preview.affected),
+      " records including originals and dependent records.</p>",
       Enum.map(preview.due, fn [scope, class, count, bytes] ->
         [
           "<p>Due in ",
@@ -321,7 +323,7 @@ defmodule NookDesktop.JarvisHost.Console do
           e(count),
           " originals, ",
           e(bytes),
-          " bytes (dependent records also withdrawn).</p>"
+          " bytes.</p>"
         ]
       end),
       ordinary_form(

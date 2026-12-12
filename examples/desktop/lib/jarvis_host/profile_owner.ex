@@ -11,7 +11,6 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
   def current_format?, do: GenServer.call(__MODULE__, :current_format)
   def instance, do: GenServer.call(__MODULE__, :instance)
   def clock(deadline), do: GenServer.call(__MODULE__, {:clock, deadline})
-  def clock_preview, do: GenServer.call(__MODULE__, :clock_preview)
 
   def forget_preview(original),
     do: GenServer.call(__MODULE__, {:forget_preview, original}, 10_000)
@@ -20,7 +19,6 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
   def backup_create, do: GenServer.call(__MODULE__, :backup_create, 240_000)
   def restore_preview(id), do: GenServer.call(__MODULE__, {:restore_preview, id}, 240_000)
   def restore_confirm(id), do: GenServer.call(__MODULE__, {:restore_confirm, id}, 240_000)
-  def clock_confirm(id), do: GenServer.call(__MODULE__, {:clock_confirm, id})
 
   @impl true
   def init(config) do
@@ -70,6 +68,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
        journal: journal,
        config: config,
        clock: nil,
+       clock_high: 0,
        clock_preview: nil,
        maintenance: nil
      }}
@@ -124,33 +123,27 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
     end
   end
 
-  def handle_call(:clock_preview, {pid, _}, s) do
+  def handle_call(:clock_preview, {pid, _} = from, s) do
+    s = %{s | clock_preview: nil}
+
     with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
-         {:ok, guard} <- read_guard(s),
-         preview = H.ExpiryClock.preview(guard["floor_us"], wall(), mono()),
-         {:ok, counts} <- Jarvis.expiry_preview(s.gate, preview.candidate) do
-      {:reply, {:ok, Map.put(preview, :due, counts)}, %{s | clock_preview: preview}}
+         :ok <- Jarvis.maintenance_enter(s.gate) do
+      maintenance(s, from, :clock_preview, fn -> preview_clock(s) end)
     else
       _ -> {:reply, {:error, :clock_unavailable}, s}
     end
   end
 
-  def handle_call({:clock_confirm, id}, {pid, _}, s) do
+  def handle_call({:clock_confirm, id}, {pid, _} = from, s) do
+    preview = s.clock_preview
+    s = %{s | clock_preview: nil}
+
     with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
-         %{id: ^id} = preview <- s.clock_preview,
-         {:ok, guard} <- read_guard(s),
-         true <- preview.floor == guard["floor_us"],
-         {:ok, anchor} <-
-           H.ExpiryClock.confirm(
-             preview,
-             wall(),
-             mono(),
-             s.journal.limits["clock_jump_tolerance_us"]
-           ),
-         :ok <- persist_floor(s, guard, preview.candidate) do
-      {:reply, :ok, %{s | clock: anchor, clock_preview: nil}}
+         %{id: ^id} <- preview,
+         :ok <- Jarvis.maintenance_enter(s.gate) do
+      maintenance(s, from, :clock_confirm, fn -> confirm_clock(s, preview) end)
     else
-      _ -> {:reply, {:error, :clock_uncertain}, %{s | clock_preview: nil}}
+      _ -> {:reply, {:error, :clock_uncertain}, s}
     end
   end
 
@@ -244,7 +237,8 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
          %{id: ^id, expires: expires} <- preview,
          true <- mono() < expires,
          {:ok, guard} <- read_guard(s),
-         {:ok, floor} <- H.ExpiryClock.effective(s.clock, guard["floor_us"], wall(), mono()),
+         {:ok, floor} <-
+           H.ExpiryClock.effective(s.clock, guard["floor_us"], s.clock_high, wall(), mono()),
          :ok <- persist_floor(s, guard, floor),
          {:ok, guard} <- read_guard(s),
          :ok <- Jarvis.maintenance_enter(s.gate) do
@@ -252,6 +246,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
         stage_restore(s, guard, preview, floor)
       end)
     else
+      {:error, :clock_uncertain} -> {:reply, {:error, :clock_uncertain}, %{s | clock: nil}}
       _ -> {:reply, {:error, :maintenance_unavailable}, s}
     end
   end
@@ -261,11 +256,39 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
 
   def handle_call({:clock, deadline}, _, s) when is_integer(deadline) do
     with {:ok, guard} <- read_guard(s),
-         {:ok, cut} <- H.ExpiryClock.effective(s.clock, guard["floor_us"], wall(), mono()),
+         {:ok, cut} <-
+           H.ExpiryClock.effective(s.clock, guard["floor_us"], s.clock_high, wall(), mono()),
          :ok <- if(cut >= deadline, do: persist_floor(s, guard, cut), else: :ok) do
-      {:reply, {:ok, cut}, s}
+      {:reply, {:ok, cut}, %{s | clock_high: cut}}
     else
       _ -> {:reply, {:error, :clock_uncertain}, %{s | clock: nil}}
+    end
+  end
+
+  defp preview_clock(s) do
+    with {:ok, guard} <- read_guard(s),
+         preview = H.ExpiryClock.preview(guard["floor_us"], wall(), mono()),
+         {:ok, review} <- Jarvis.Journal.Retention.preview(s.journal, preview.candidate) do
+      {:ok, Map.merge(preview, review)}
+    end
+  end
+
+  defp confirm_clock(s, %{digest: expected} = preview) do
+    with {:ok, guard} <- read_guard(s),
+         true <- preview.floor == guard["floor_us"] and preview.candidate >= s.clock_high,
+         {:ok, %{digest: ^expected}} <-
+           Jarvis.Journal.Retention.preview(s.journal, preview.candidate),
+         {:ok, anchor} <-
+           H.ExpiryClock.confirm(
+             preview,
+             wall(),
+             mono(),
+             s.journal.limits["clock_jump_tolerance_us"]
+           ),
+         :ok <- persist_floor(s, guard, preview.candidate) do
+      {:ok, anchor}
+    else
+      _ -> {:error, :clock_uncertain}
     end
   end
 
@@ -323,6 +346,19 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
       )
 
     {:noreply, %{s | maintenance: %{pid: pid, ref: ref, token: token, from: from, kind: kind}}}
+  end
+
+  defp complete_maintenance(%{kind: :clock_preview}, {:ok, preview}, s) do
+    {{:ok, Map.take(preview, [:id, :floor, :candidate, :due, :affected])},
+     %{s | clock_preview: preview}}
+  end
+
+  defp complete_maintenance(%{kind: :clock_confirm}, {:ok, anchor}, s) do
+    {:ok, %{s | clock: anchor, clock_high: anchor.utc}}
+  end
+
+  defp complete_maintenance(%{kind: :clock_confirm}, _, s) do
+    {{:error, :clock_uncertain}, %{s | clock: nil}}
   end
 
   defp complete_maintenance(%{kind: :forget_preview}, {:ok, plan}, s) do

@@ -73,8 +73,11 @@ defmodule NookDesktop.JarvisHost.Session do
   def restore_confirm(token, id),
     do: GenServer.call(__MODULE__, {:restore_confirm, token, id}, 245_000)
 
-  def clock_preview(token), do: GenServer.call(__MODULE__, {:clock_preview, token})
-  def clock_confirm(token, id), do: GenServer.call(__MODULE__, {:clock_confirm, token, id})
+  def clock_preview(token), do: GenServer.call(__MODULE__, {:clock_preview, token}, 15_000)
+
+  def clock_confirm(token, id),
+    do: GenServer.call(__MODULE__, {:clock_confirm, token, id}, 15_000)
+
   def activity(token), do: GenServer.call(__MODULE__, {:view, token, :activity})
 
   def history(token, query \\ nil),
@@ -305,32 +308,11 @@ defmodule NookDesktop.JarvisHost.Session do
   def handle_call({:restore_confirm, token, id}, from, s),
     do: maintenance_request(s, from, token, {:restore_confirm, id}, :restore_id, true, 240_000)
 
-  def handle_call({:clock_preview, token}, _, s) do
-    s = expire(s)
-    result = if valid?(s, token), do: H.ProfileOwner.clock_preview(), else: {:error, :denied}
-    s = expire(s)
+  def handle_call({:clock_preview, token}, from, s),
+    do: maintenance_request(s, from, token, :clock_preview, :clock_id, false, 10_000)
 
-    case result do
-      {:ok, p} ->
-        if valid?(s, token),
-          do: {:reply, result, Map.put(s, :clock_id, p.id)},
-          else: {:reply, {:error, :denied}, s}
-
-      _ ->
-        {:reply, result, s}
-    end
-  end
-
-  def handle_call({:clock_confirm, token, id}, _, s) do
-    s = expire(s)
-
-    result =
-      if valid?(s, token) and Map.get(s, :clock_id) == id,
-        do: H.ProfileOwner.clock_confirm(id),
-        else: {:error, :denied}
-
-    {:reply, result, Map.delete(s, :clock_id)}
-  end
+  def handle_call({:clock_confirm, token, id}, from, s),
+    do: maintenance_request(s, from, token, {:clock_confirm, id}, :clock_id, true, 10_000)
 
   def handle_call(:invalidate_previews, _, s), do: {:reply, :ok, %{s | previews: %{}}}
 
