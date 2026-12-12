@@ -1,13 +1,20 @@
 defmodule NookDesktop.JarvisHost.Session do
   @moduledoc "Local browser sessions and session-bound exact approvals."
   use GenServer
+
+  @impl true
+  defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
   alias NookDesktop.JarvisHost, as: H
   @session_ms 30 * 60 * 1000
   @server NookDesktop.Jarvis
 
-  def start_link(_), do: GenServer.start_link(__MODULE__, [], name: __MODULE__)
-  def observe(frame, gate), do: GenServer.call(__MODULE__, {:observe, frame, gate})
-  def pair(code), do: GenServer.call(__MODULE__, {:pair, code})
+  def start_link(opts),
+    do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+
+  def observe(server \\ __MODULE__, frame, gate),
+    do: GenServer.call(server, {:observe, frame, gate})
+
+  def pair(server \\ __MODULE__, code), do: GenServer.call(server, {:pair, code})
 
   def correct_task(token, scope, task, revision, correction),
     do:
@@ -69,22 +76,23 @@ defmodule NookDesktop.JarvisHost.Session do
     do: GenServer.call(__MODULE__, {:view, token, {:editor, query}}, 15_000)
 
   def view(token, handle), do: GenServer.call(__MODULE__, {:view, token, handle})
-  def get(token), do: GenServer.call(__MODULE__, {:get, token})
+  def get(server \\ __MODULE__, token), do: GenServer.call(server, {:get, token})
   def remember(token, preview), do: GenServer.call(__MODULE__, {:remember, token, preview})
 
   def decide(token, id, digest, yes),
     do: GenServer.call(__MODULE__, {:decide, token, id, digest, yes})
 
-  def revoke(token), do: GenServer.call(__MODULE__, {:revoke, token})
+  def revoke(server \\ __MODULE__, token), do: GenServer.call(server, {:revoke, token})
   def invalidate_previews, do: GenServer.call(__MODULE__, :invalidate_previews)
 
   @impl true
-  def init(_) do
+  def init(opts) do
     Process.flag(:sensitive, true)
     Process.send_after(self(), :expire, 1_000)
 
     {:ok,
      %{
+       activity: Keyword.get(opts, :activity, H.Activity),
        session: nil,
        previews: %{},
        binding: nil,
@@ -187,7 +195,7 @@ defmodule NookDesktop.JarvisHost.Session do
 
   @impl true
   def handle_call({:observe, frame, gate}, {pid, _}, s) do
-    if Process.whereis(H.Activity) == pid do
+    if GenServer.whereis(s.activity) == pid do
       s = expire(s)
 
       if is_nil(frame) or frame.state in [:locked, :stopping, :arming] do
@@ -238,37 +246,7 @@ defmodule NookDesktop.JarvisHost.Session do
       nonce = H.id()
 
       message =
-        case handle do
-          :activity ->
-            :current_activity
-
-          {:working, scope} ->
-            {:current_work, scope}
-
-          {:timeline, scope, request} ->
-            {:timeline, scope, Map.put(request, :actor, actor)}
-
-          {kind, scope, question} when kind in [:semantic_answer, :synthesize_answer] ->
-            {kind, scope, question, actor, nonce}
-
-          {:editor, query} ->
-            {:editor_history, query}
-
-          {:correct_task, _, _, _, _} ->
-            handle
-
-          {:select_memory, _, _, _, _} ->
-            handle
-
-          {:resume_task, _, _, _, _} ->
-            handle
-
-          {:answer, _, _} ->
-            handle
-
-          _ ->
-            {:view, handle}
-        end
+        view_request(handle, actor, nonce)
 
       id = :gen_server.send_request(s.gate, message)
 
@@ -377,13 +355,7 @@ defmodule NookDesktop.JarvisHost.Session do
         # unseen pending preview after its browser binding was removed.
         result =
           if valid?(s, token) and yes do
-            case Jarvis.job(@server, id) do
-              {:ok, %{job: %{"digest" => ^digest}, receipt: receipt}} when not is_nil(receipt) ->
-                Jarvis.confirm(@server, id, digest)
-
-              _ ->
-                {:error, :preview_denied}
-            end
+            confirm_job(id, digest)
           else
             {:error, :preview_denied}
           end
@@ -442,4 +414,55 @@ defmodule NookDesktop.JarvisHost.Session do
        do: Plug.Crypto.secure_compare(expected, token)
 
   defp valid?(_, _), do: false
+
+  defp view_request(:activity, _actor, _nonce) do
+    :current_activity
+  end
+
+  defp view_request({:working, scope}, _actor, _nonce) do
+    {:current_work, scope}
+  end
+
+  defp view_request({:timeline, scope, request}, actor, _nonce) do
+    {:timeline, scope, Map.put(request, :actor, actor)}
+  end
+
+  defp view_request({kind, scope, question}, actor, nonce)
+       when kind in [:semantic_answer, :synthesize_answer] do
+    {kind, scope, question, actor, nonce}
+  end
+
+  defp view_request({:editor, query}, _actor, _nonce) do
+    {:editor_history, query}
+  end
+
+  defp view_request({:correct_task, _, _, _, _} = handle, _actor, _nonce) do
+    handle
+  end
+
+  defp view_request({:select_memory, _, _, _, _} = handle, _actor, _nonce) do
+    handle
+  end
+
+  defp view_request({:resume_task, _, _, _, _} = handle, _actor, _nonce) do
+    handle
+  end
+
+  defp view_request({:answer, _, _} = handle, _actor, _nonce) do
+    handle
+  end
+
+  defp view_request(handle, _actor, _nonce) do
+    {:view, handle}
+  end
+
+  defp confirm_job(id, digest) do
+    case Jarvis.job(@server, id) do
+      {:ok, %{job: %{"digest" => ^digest}, receipt: receipt}} when not is_nil(receipt) ->
+        Jarvis.confirm(@server, id, digest)
+
+      _ ->
+        {:error, :preview_denied}
+    end
+  end
 end

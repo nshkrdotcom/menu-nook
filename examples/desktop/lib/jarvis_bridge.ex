@@ -5,20 +5,23 @@ defmodule NookDesktop.JarvisBridge do
   No legacy capture batches, path discovery, or model tool execution enter here.
   """
   use GenServer
+
+  @impl true
+  defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
   alias Jarvis.Host.Stream
   @server NookDesktop.Jarvis
   @terminal ~w(completed stale failed uncertain cancelled canceled deleted unavailable skipped)
 
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
-  def open(owner), do: call({:open, owner})
-  def sample(owner, epoch, activity), do: call({:sample, owner, epoch, activity})
-  def close(owner), do: call({:close, owner})
-  def menu, do: call(:menu, 500)
-  def status, do: call(:status)
-  def invoke(action), do: call({:invoke, action})
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
+  def open(bridge), do: call(bridge, {:open, self()})
+  def sample(bridge, epoch, activity), do: call(bridge, {:sample, self(), epoch, activity})
+  def close(bridge), do: call(bridge, {:close, self()})
+  def menu(bridge), do: call(bridge, :menu, 500)
+  def status(bridge), do: call(bridge, :status)
+  def invoke(bridge, action), do: call(bridge, {:invoke, action})
 
-  defp call(message, timeout \\ 5_000) do
-    GenServer.call(__MODULE__, message, timeout)
+  defp call(bridge, message, timeout \\ 5_000) do
+    GenServer.call(bridge, message, timeout)
   catch
     :exit, _ -> {:error, :unavailable}
   end

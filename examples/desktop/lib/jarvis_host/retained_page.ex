@@ -17,8 +17,7 @@ defmodule NookDesktop.JarvisHost.RetainedPage do
             "items" => items
           } = page} <- JSON.decode(bytes),
          true <-
-           map_size(page) == 7 and is_integer(first) and is_integer(last) and first > 0 and
-             last >= first and last < @max_seq,
+           valid_range?(page, first, last),
          true <- is_list(items) and length(items) in 1..32 and length(items) <= spec.items,
          {:ok, previous} <- cursor(previous),
          {:ok, following} when is_binary(following) <- cursor(following),
@@ -91,7 +90,8 @@ defmodule NookDesktop.JarvisHost.RetainedPage do
        when map_size(row) == 11 and is_list(origins) and length(origins) in 1..8 and
               is_list(parts) and length(parts) <= 4 do
     if not Jarvis.Core.SourceItem.resource_allowed?(representation, spec.locator, resource) or
-         representation != spec.representation, do: throw(:invalid_item)
+         representation != spec.representation,
+       do: throw(:invalid_item)
 
     origins =
       Enum.map(origins, fn
@@ -116,11 +116,7 @@ defmodule NookDesktop.JarvisHost.RetainedPage do
           {:ok, bytes} = Base.decode64(encoded)
 
           true =
-            is_nil(extent) or
-              match?(
-                [lo, hi] when is_integer(lo) and is_integer(hi) and lo >= 0 and hi > lo,
-                extent
-              )
+            valid_extent?(extent)
 
           %{key: k, media: media, fidelity: fidelity, bytes: bytes, extent: extent}
       end)
@@ -147,4 +143,17 @@ defmodule NookDesktop.JarvisHost.RetainedPage do
   end
 
   defp item(_, _), do: {:error, :invalid_item}
+
+  defp valid_range?(page, first, last) do
+    map_size(page) == 7 and is_integer(first) and is_integer(last) and first > 0 and
+      last >= first and last < @max_seq
+  end
+
+  defp valid_extent?(extent) do
+    is_nil(extent) or
+      match?(
+        [lo, hi] when is_integer(lo) and is_integer(hi) and lo >= 0 and hi > lo,
+        extent
+      )
+  end
 end

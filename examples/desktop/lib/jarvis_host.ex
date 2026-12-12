@@ -31,9 +31,6 @@ defmodule NookDesktop.JarvisHost do
   end
 
   defp config!(path) do
-    unless Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3),
-      do: raise("Jarvis profile requires an opt-in desktop release")
-
     dir = Path.dirname(path)
 
     unless Path.type(path) == :absolute and File.dir?(dir),
@@ -43,36 +40,10 @@ defmodule NookDesktop.JarvisHost do
       Path.join(System.fetch_env!("LOCALAPPDATA"), "Programs/Menu Nook/menu-nook.exe")
 
     # Windows opens no private store until native validation succeeds.
-    if match?({:win32, _}, :os.type()) do
-      unless Path.basename(path) == "jarvis.sqlite3" and is_binary(helper) and
-               __MODULE__.Process.run(helper, ["--jarvis-profile-check", dir]) == {:ok, "OK"},
-             do: raise("Jarvis private profile validation failed")
-    else
-      unless match?(
-               {:ok, %{type: :directory, mode: mode}} when band(mode, 0o077) == 0,
-               File.lstat(dir)
-             ),
-             do: raise("Jarvis profile directory must be owner-only")
-    end
+    check_installation(path, helper, dir)
 
     settings =
-      with {:ok, data} <- __MODULE__.PrivateFiles.read(%{helper: helper}, dir, "profile"),
-           true <- byte_size(data) <= 65_536,
-           {:ok, %{"git" => git, "model" => model} = config} <- JSON.decode(data),
-           true <-
-             Enum.all?(
-               Map.keys(config),
-               &(&1 in ~w(git model auto_review structured_review work_grant journal_format exports editors context_model_digest hindsight source_purposes))
-             ) and
-               config["journal_format"] == 1 and is_binary(git) and
-               (is_nil(model) or is_binary(model)) and
-               is_boolean(Map.get(config, "auto_review", false)) and
-               is_boolean(Map.get(config, "structured_review", false)) and
-               __MODULE__.Work.valid_grant?(Map.get(config, "work_grant")) do
-        config
-      else
-        _ -> raise("Invalid Jarvis profile configuration")
-      end
+      load_profile(helper, dir)
 
     {:ok, models} = NookDesktop.JarvisConfig.models(settings["model"])
     # Qualification is explicit and applies only to one exact configured tag.
@@ -114,9 +85,44 @@ defmodule NookDesktop.JarvisHost do
   end
 
   def id, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+
+  defp load_profile(helper, dir) do
+    with {:ok, data} <- __MODULE__.PrivateFiles.read(%{helper: helper}, dir, "profile"),
+         true <- byte_size(data) <= 65_536,
+         {:ok, %{"git" => git, "model" => model} = config} <- JSON.decode(data),
+         true <-
+           Enum.all?(
+             Map.keys(config),
+             &(&1 in ~w(git model auto_review structured_review work_grant journal_format exports editors context_model_digest hindsight source_purposes))
+           ) and
+             config["journal_format"] == 1 and is_binary(git) and
+             (is_nil(model) or is_binary(model)) and
+             is_boolean(Map.get(config, "auto_review", false)) and
+             is_boolean(Map.get(config, "structured_review", false)) and
+             __MODULE__.Work.valid_grant?(Map.get(config, "work_grant")) do
+      config
+    else
+      _ -> raise("Invalid Jarvis profile configuration")
+    end
+  end
+
+  defp check_installation(path, helper, dir) do
+    if match?({:win32, _}, :os.type()) do
+      unless Path.basename(path) == "jarvis.sqlite3" and is_binary(helper) and
+               __MODULE__.Process.run(helper, ["--jarvis-profile-check", dir]) == {:ok, "OK"},
+             do: raise("Jarvis private profile validation failed")
+    else
+      unless match?(
+               {:ok, %{type: :directory, mode: mode}} when band(mode, 0o077) == 0,
+               File.lstat(dir)
+             ),
+             do: raise("Jarvis profile directory must be owner-only")
+    end
+  end
 end
 
 defmodule NookDesktop.JarvisHost.Supervisor do
+  @moduledoc "Private profile, source workers and session supervision."
   use Supervisor
   alias NookDesktop.JarvisHost, as: H
   require Logger
@@ -171,6 +177,7 @@ defmodule NookDesktop.JarvisHost.Supervisor do
            Jarvis.start_link(
              name: NookDesktop.Jarvis,
              profile: "desktop",
+             wall_clock: Map.get(config, :wall_clock, fn -> System.system_time(:millisecond) end),
              sources: ["desktop", "checkout"],
              checkout_source: "checkout",
              projects: H.Registry.startup_ids(),
@@ -181,7 +188,7 @@ defmodule NookDesktop.JarvisHost.Supervisor do
            ) do
       case recover_forgets(pid, H.Registry.pending_forgets()) do
         :ok ->
-          if H.Registry.checkout_policy().paused, do: Jarvis.pause(pid)
+          apply_checkout_pause(pid)
           {:ok, pid}
 
         _ ->
@@ -196,15 +203,21 @@ defmodule NookDesktop.JarvisHost.Supervisor do
   defp recover_forgets(pid, ids) do
     with :ok <- Jarvis.pause(pid),
          :ok <-
-           Enum.reduce_while(ids, :ok, fn id, :ok ->
-             with :ok <- Jarvis.forget_project(pid, id), :ok <- H.Registry.remove(id) do
-               {:cont, :ok}
-             else
-               _ -> {:halt, {:error, :forget_recovery_failed}}
-             end
-           end),
-         :ok <- Jarvis.resume(pid) do
-      :ok
-    end
+           recover_projects(ids, pid),
+         do: Jarvis.resume(pid)
+  end
+
+  defp apply_checkout_pause(pid) do
+    if H.Registry.checkout_policy().paused, do: Jarvis.pause(pid)
+  end
+
+  defp recover_projects(ids, pid) do
+    Enum.reduce_while(ids, :ok, fn id, :ok ->
+      with :ok <- Jarvis.forget_project(pid, id), :ok <- H.Registry.remove(id) do
+        {:cont, :ok}
+      else
+        _ -> {:halt, {:error, :forget_recovery_failed}}
+      end
+    end)
   end
 end

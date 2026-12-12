@@ -53,34 +53,30 @@ defmodule NookDesktop.JarvisWorldActivityTest do
   end
 end
 
-if Code.ensure_loaded?(Jarvis) do
-  defmodule NookDesktop.JarvisWorldFrameTest do
-    use ExUnit.Case, async: true
-    alias NookDesktop.JarvisHost.World
+defmodule NookDesktop.JarvisWorldFrameTest do
+  use ExUnit.Case, async: true
+  alias NookDesktop.JarvisHost.World
 
-    test "native frame translation seeds, heartbeats and closes one coarse episode" do
-      server =
-        start_supervised!(
-          {Jarvis, sources: ["desktop"], projects: ["work"], source_ttl_ms: 15_000}
-        )
+  test "native frame translation seeds, heartbeats and closes one coarse episode" do
+    server =
+      start_supervised!({Jarvis, sources: ["desktop"], projects: ["work"], source_ttl_ms: 15_000})
 
-      active = %{state: :active, engaged: true}
-      idle = %{state: :idle, engaged: false}
-      assert {:ok, generation, 3} = World.ingest(server, "desktop", nil, 0, "work", active, nil)
+    active = %{state: :active, engaged: true}
+    idle = %{state: :idle, engaged: false}
+    assert {:ok, generation, 3} = World.ingest(server, "desktop", nil, 0, "work", active, nil)
 
-      assert {:ok, ^generation, 4} =
-               World.ingest(server, "desktop", generation, 3, "work", active, active)
+    assert {:ok, ^generation, 4} =
+             World.ingest(server, "desktop", generation, 3, "work", active, active)
 
-      assert {:ok, ^generation, 7} =
-               World.ingest(server, "desktop", generation, 4, "work", idle, active)
+    assert {:ok, ^generation, 7} =
+             World.ingest(server, "desktop", generation, 4, "work", idle, active)
 
-      assert {:ok, [%{"project_id" => "work", "reason" => reason}]} =
-               Jarvis.activity_history(server, "work")
+    assert {:ok, [%{"project_id" => "work", "reason" => reason}]} =
+             Jarvis.activity_history(server, "work")
 
-      assert reason in ["idle", "session_inactive"]
-      assert {:ok, %{"project_id" => "work"}} = World.frame(server, "work")
-      assert :ok = Jarvis.pause(server)
-      assert {:error, "paused"} = World.frame(server, "work")
-    end
+    assert reason in ["idle", "session_inactive"]
+    assert {:ok, %{"project_id" => "work"}} = World.frame(server, "work")
+    assert :ok = Jarvis.pause(server)
+    assert {:error, "paused"} = World.frame(server, "work")
   end
 end

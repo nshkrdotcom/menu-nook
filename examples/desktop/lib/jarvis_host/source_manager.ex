@@ -1,6 +1,9 @@
 defmodule NookDesktop.JarvisHost.SourceManager do
   @moduledoc "Own the configured source worker set under the current native arm binding."
   use GenServer
+
+  @impl true
+  defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
   alias NookDesktop.JarvisHost, as: H
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
@@ -70,7 +73,7 @@ defmodule NookDesktop.JarvisHost.SourceManager do
        status =
          case s.workers[key] do
            %{status: status} -> status
-           _ -> if(s.binding, do: :pending, else: :closed)
+           _ -> pending_status(s)
          end
 
        {key, status}
@@ -83,7 +86,7 @@ defmodule NookDesktop.JarvisHost.SourceManager do
       case frame do
         %{state: :armed, boot: boot, epoch: epoch} ->
           binding = {gate, boot, epoch}
-          s = if s.binding == binding, do: s, else: stop_all(s)
+          s = apply_binding(s, binding)
 
           {:noreply,
            ensure_workers(%{s | binding: binding, deadline: now() + 2_000, transport: transport})}
@@ -164,16 +167,28 @@ defmodule NookDesktop.JarvisHost.SourceManager do
           spec: grant.capture
         }
 
-        case DynamicSupervisor.start_child(H.SourceSupervisor, {H.SourceWorker, opts}) do
-          {:ok, pid} ->
-            put_in(acc.workers[key], %{pid: pid, ref: Process.monitor(pid), status: :opening})
-
-          _ ->
-            put_in(acc.retry[key], now() + 1_000)
-        end
+        start_worker(opts, acc, key)
       else
         acc
       end
     end)
+  end
+
+  defp pending_status(s) do
+    if(s.binding, do: :pending, else: :closed)
+  end
+
+  defp apply_binding(s, binding) do
+    if s.binding == binding, do: s, else: stop_all(s)
+  end
+
+  defp start_worker(opts, acc, key) do
+    case DynamicSupervisor.start_child(H.SourceSupervisor, {H.SourceWorker, opts}) do
+      {:ok, pid} ->
+        put_in(acc.workers[key], %{pid: pid, ref: Process.monitor(pid), status: :opening})
+
+      _ ->
+        put_in(acc.retry[key], now() + 1_000)
+    end
   end
 end

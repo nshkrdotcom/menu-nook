@@ -212,15 +212,7 @@ defmodule NookDesktop.JarvisHost.EditorSource do
         _ -> {:error, :invalid_request}
       end
     else
-      if method in ~w(initialized exit textDocument/didOpen textDocument/didChange textDocument/didSave textDocument/didClose) and
-           not Map.has_key?(message, "id") do
-        case GenLSP.Notifications.new(message) do
-          {:ok, note} -> notice(s, note)
-          _ -> {:error, :invalid_notification}
-        end
-      else
-        {:error, :unauthorized_or_unsupported}
-      end
+      decode_notification(method, message, s)
     end
   rescue
     _ -> {:error, :invalid_editor_message}
@@ -351,5 +343,17 @@ defmodule NookDesktop.JarvisHost.EditorSource do
   defp reply(socket, id, result) do
     bytes = JSON.encode!(%{"jsonrpc" => "2.0", "id" => id, "result" => result})
     :gen_tcp.send(socket, "Content-Length: #{byte_size(bytes)}\r\n\r\n" <> bytes)
+  end
+
+  defp decode_notification(method, message, s) do
+    if method in ~w(initialized exit textDocument/didOpen textDocument/didChange textDocument/didSave textDocument/didClose) and
+         not Map.has_key?(message, "id") do
+      case GenLSP.Notifications.new(message) do
+        {:ok, note} -> notice(s, note)
+        _ -> {:error, :invalid_notification}
+      end
+    else
+      {:error, :unauthorized_or_unsupported}
+    end
   end
 end

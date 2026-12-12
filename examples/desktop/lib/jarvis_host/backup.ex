@@ -185,8 +185,7 @@ defmodule NookDesktop.JarvisHost.Backup do
                  next,
                  floor
                ),
-             :ok <- Database.reset_jobs(db),
-             do: :ok
+             do: Database.reset_jobs(db)
       after
         Database.close(db)
       end
@@ -295,8 +294,7 @@ defmodule NookDesktop.JarvisHost.Backup do
          true <-
            Enum.sort(Map.keys(m)) == Enum.sort(@keys) and m["schema"] == 1 and m["backup"] == id,
          true <-
-           m["profile"] == p.profile and m["guard"] == p.guard and id?(m["store"]) and
-             m["config_rev"] == p.revision and m["config_digest"] == hex(p.digest),
+           matching_backup?(m, p),
          {:ok, release} <- release_id(c),
          true <- release == m["release"],
          {:ok, inputs} <- inputs(c, p),
@@ -420,9 +418,7 @@ defmodule NookDesktop.JarvisHost.Backup do
           {:cont, :ok}
 
         {:ok, %{type: :regular, links: 1}} ->
-          if File.rm(path <> suffix) == :ok,
-            do: {:cont, :ok},
-            else: {:halt, {:error, :cleanup_required}}
+          delete_file(path, suffix)
 
         _ ->
           {:halt, {:error, :cleanup_required}}
@@ -449,5 +445,16 @@ defmodule NookDesktop.JarvisHost.Backup do
         _ -> {:error, :unsafe_directory}
       end
     end
+  end
+
+  defp matching_backup?(m, p) do
+    m["profile"] == p.profile and m["guard"] == p.guard and id?(m["store"]) and
+      m["config_rev"] == p.revision and m["config_digest"] == hex(p.digest)
+  end
+
+  defp delete_file(path, suffix) do
+    if File.rm(path <> suffix) == :ok,
+      do: {:cont, :ok},
+      else: {:halt, {:error, :cleanup_required}}
   end
 end

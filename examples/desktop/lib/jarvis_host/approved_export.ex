@@ -73,10 +73,7 @@ defmodule NookDesktop.JarvisHost.ApprovedExport do
           :exhausted
 
         rows ->
-          case build(state, cursor, rows, spec) do
-            {:ok, page} -> {:ok, page, Map.put(state, :verified_count, length(records))}
-            other -> other
-          end
+          export_page(state, cursor, rows, spec, records)
       end
     else
       _ -> {:error, :invalid_export}
@@ -139,4 +136,11 @@ defmodule NookDesktop.JarvisHost.ApprovedExport do
   defp hash(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
   defp id?(s), do: is_binary(s) and Regex.match?(~r/\A[0-9a-f]{32}\z/, s)
   defp digest?(s), do: is_binary(s) and Regex.match?(~r/\A[0-9a-f]{64}\z/, s)
+
+  defp export_page(state, cursor, rows, spec, records) do
+    case build(state, cursor, rows, spec) do
+      {:ok, page} -> {:ok, page, Map.put(state, :verified_count, length(records))}
+      other -> other
+    end
+  end
 end

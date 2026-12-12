@@ -13,23 +13,17 @@ defmodule NookDesktop.JarvisEditorEvidenceTest do
     text: "timeout=3"
   }
 
-  if List.keymember?(Mix.Project.config()[:deps], :jarvis, 0) do
-    test "the paired host builds the exact admitted editor representation from source values" do
-      assert {:ok, %{item: item, identity: identity}} =
-               EditorEvidence.prepare(@secret, "A", "S", @change)
+  test "the paired host builds the exact admitted editor representation from source values" do
+    assert {:ok, %{item: item, identity: identity}} =
+             EditorEvidence.prepare(@secret, "A", "S", @change)
 
-      assert item.origins == [["d4", 41, 41, nil, 1_000_000, 1_000_001]]
+    assert item.origins == [["d4", 41, 41, nil, 1_000_000, 1_000_001]]
 
-      assert Base.encode16(identity.digest, case: :lower) ==
-               "9c89b5acb15505b324eb89b84f740431799943bec8ced01df724d1f55408e51c"
+    assert Base.encode16(identity.digest, case: :lower) ==
+             "9c89b5acb15505b324eb89b84f740431799943bec8ced01df724d1f55408e51c"
 
-      assert {:error, :invalid_text} =
-               EditorEvidence.prepare(@secret, "A", "S", %{@change | text: <<255>>})
-    end
-  else
-    test "the generic build reports the paired contract unavailable" do
-      assert {:error, :unavailable} = EditorEvidence.prepare(@secret, "A", "S", @change)
-    end
+    assert {:error, :invalid_text} =
+             EditorEvidence.prepare(@secret, "A", "S", %{@change | text: <<255>>})
   end
 
   test "the adapter rejects oversized and extra fields" do

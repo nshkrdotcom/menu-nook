@@ -1,41 +1,39 @@
 defmodule NookDesktop.JarvisAvailabilityTest do
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
   alias NookDesktop.JarvisHost.Availability
 
-  test "absence does not run a retry loop" do
+  defp availability(start) do
     parent = self()
 
-    start_supervised!(
-      {Availability,
-       start: fn ->
-         send(parent, :probe)
-         :setup_required
-       end}
-    )
+    schedule = fn owner, message, delay ->
+      send(parent, {:scheduled, owner, message, delay})
+      make_ref()
+    end
 
-    assert_receive :probe
-    assert Availability.status() == :setup_required
-    refute_receive :probe, 1_100
+    start_supervised!({Availability, name: nil, start: start, schedule: schedule})
   end
 
-  test "losing the private supervisor leaves availability alive and retries once" do
-    parent = self()
+  test "absence schedules no retry" do
+    owner = availability(fn -> :setup_required end)
+    assert Availability.status(owner) == :setup_required
+    refute_received {:scheduled, _, _, _}
+  end
 
-    owner =
-      start_supervised!(
-        {Availability,
-         start: fn ->
-           {:ok, child} = Supervisor.start_link([], strategy: :one_for_one)
-           send(parent, {:started, child})
-           {:ok, child}
-         end}
-      )
-
-    assert_receive {:started, child}
+  test "only the current retry can replace a lost supervisor" do
+    owner = availability(fn -> Supervisor.start_link([], strategy: :one_for_one) end)
+    assert_receive {:scheduled, ^owner, {:healthy, child}, 60_000}
     Supervisor.stop(child)
-    assert_receive {:started, replacement}, 2_500
-    assert replacement != child and Process.alive?(owner)
-    assert Availability.status() == :running
-    refute_receive {:started, _}
+    assert_receive {:scheduled, ^owner, restart, 1_000}
+    send(owner, {:restart, make_ref()})
+    assert Availability.status(owner) == :recovery_required
+    send(owner, restart)
+    assert_receive {:scheduled, ^owner, {:healthy, replacement}, 60_000}
+    assert replacement != child
+    Supervisor.stop(replacement)
+    assert_receive {:scheduled, ^owner, next, 2_000}
+    send(owner, restart)
+    assert Availability.status(owner) == :recovery_required
+    send(owner, next)
+    assert Availability.status(owner) == :running
   end
 end

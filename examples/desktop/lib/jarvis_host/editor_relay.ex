@@ -1,6 +1,9 @@
 defmodule NookDesktop.JarvisHost.EditorRelay do
   @moduledoc "One bounded authenticated socket per explicitly enrolled isolated editor session."
   use GenServer
+
+  @impl true
+  defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
   alias NookDesktop.JarvisHost, as: H
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
   def take(id), do: GenServer.call(__MODULE__, {:take, id})
@@ -13,7 +16,7 @@ defmodule NookDesktop.JarvisHost.EditorRelay do
     listener =
       if ids != [] do
         {:ok, socket} =
-          :gen_tcp.listen(47293, [
+          :gen_tcp.listen(47_293, [
             :binary,
             active: false,
             ip: {127, 0, 0, 1},
@@ -46,9 +49,7 @@ defmodule NookDesktop.JarvisHost.EditorRelay do
                ["JER1", id, ^nonce, proof] <- String.split(String.trim_trailing(line, "\n"), " "),
                true <- byte_size(proof) == 64,
                :ok <- :gen_tcp.controlling_process(socket, owner),
-               :ok <- GenServer.call(owner, {:attach, socket, id, nonce, proof}) do
-            :ok
-          end
+               do: GenServer.call(owner, {:attach, socket, id, nonce, proof})
 
         if result != :ok, do: :gen_tcp.close(socket)
         accept(listener, owner)

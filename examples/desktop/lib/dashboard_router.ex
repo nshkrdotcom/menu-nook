@@ -1,4 +1,5 @@
 defmodule NookDesktop.DashboardRouter do
+  @moduledoc "Routes for the in-memory Desktop Lab feed."
   use Phoenix.Router
   import Phoenix.LiveView.Router
 

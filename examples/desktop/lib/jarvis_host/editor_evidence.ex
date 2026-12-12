@@ -51,9 +51,7 @@ defmodule NookDesktop.JarvisHost.EditorEvidence do
   # Coverage metadata comes from the authorized relay, never from the model.
   defp build(%{gap: reason, count: count, start_us: start, end_us: stop} = change)
        when map_size(change) == 4 do
-    if Code.ensure_loaded?(Gap),
-      do: {:ok, struct!(Gap, reason: reason, count: count, start_us: start, end_us: stop)},
-      else: {:error, :unavailable}
+    {:ok, %Gap{reason: reason, count: count, start_us: start, end_us: stop}}
   end
 
   defp build(
@@ -69,39 +67,34 @@ defmodule NookDesktop.JarvisHost.EditorEvidence do
        )
        when map_size(change) == 7 and is_integer(time) and is_binary(text) and
               byte_size(text) <= 65_536 do
-    cond do
-      not Code.ensure_loaded?(EvidenceIdentity) ->
-        {:error, :unavailable}
+    if String.valid?(text) do
+      item =
+        %EvidenceIdentity{
+          kind: "editor.change",
+          schema: 1,
+          upstream_key: buffer,
+          upstream_rev: rev,
+          representation: "editor.text",
+          origins: [[domain, pos, pos, nil, time, time + 1]],
+          resource: resource,
+          occurred_us: time,
+          time_basis: "source_utc",
+          uncertainty_us: nil,
+          fields: %{},
+          parts: [
+            %{
+              key: "text",
+              media: "text/plain",
+              fidelity: "source_text",
+              bytes: text,
+              extent: nil
+            }
+          ]
+        }
 
-      not String.valid?(text) ->
-        {:error, :invalid_text}
-
-      true ->
-        item =
-          struct!(EvidenceIdentity,
-            kind: "editor.change",
-            schema: 1,
-            upstream_key: buffer,
-            upstream_rev: rev,
-            representation: "editor.text",
-            origins: [[domain, pos, pos, nil, time, time + 1]],
-            resource: resource,
-            occurred_us: time,
-            time_basis: "source_utc",
-            uncertainty_us: nil,
-            fields: %{},
-            parts: [
-              %{
-                key: "text",
-                media: "text/plain",
-                fidelity: "source_text",
-                bytes: text,
-                extent: nil
-              }
-            ]
-          )
-
-        {:ok, item}
+      {:ok, item}
+    else
+      {:error, :invalid_text}
     end
   end
 

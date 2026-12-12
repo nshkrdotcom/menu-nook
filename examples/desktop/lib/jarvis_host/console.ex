@@ -232,259 +232,249 @@ defmodule NookDesktop.JarvisHost.Console do
     project = params["project"]
 
     outcome =
-      if current_format?() and
-           params["action"] not in ~w(backup_create restore_preview restore_confirm clock_preview clock_confirm exact_answer semantic_answer synthesize_answer search_editor correct_task select_memory resume_task pause resume forget_preview forget_confirm timeline),
-         do: {:error, :unsupported_command},
-         else:
-           if(
-             params["action"] in [
-               "scan",
-               "brief",
-               "pin",
-               "checkpoint",
-               "reminder",
-               "draft",
-               "edit",
-               "simulate",
-               "run",
-               "forget",
-               "note",
-               "review_checkpoint",
-               "forget_session",
-               "work_permission",
-               "checkout_permission"
-             ] and project not in H.Registry.ids(),
-             do: {:error, :unknown_project},
-             else: action(params["action"], project, params, token)
-           )
+      dispatch_action(params, project, token)
 
     conn = put_private(conn, :jarvis_owner, token)
 
-    case outcome do
-      {:backup_created, snapshot} ->
-        respond(conn, 200, [
-          "<h1>Managed backup created</h1><p>ID: ",
-          e(snapshot.id),
-          " Â· recording cut ",
-          e(snapshot.cut),
-          "</p><p>Store this identifier for a stopped-profile restore. Backup validity depends on the current protected restriction guard.</p><a href='/jarvis'>Back</a>"
-        ])
+    action_response(outcome, conn, session, token, project)
+  end
 
-      {:restore_preview, preview} ->
-        respond(conn, 200, [
-          "<h1>Confirm managed restore</h1><p>Backup ",
-          e(preview.backup),
-          " Â· saved cut ",
-          e(preview.cut),
-          " Â· current cut ",
-          e(preview.current_cut),
-          "</p><p>Post-backup history will be lost; forward source frontiers and protected restrictions are preserved. The profile will reopen disarmed. Confirm the expiry clock first.</p>",
+  defp action_response({:backup_created, snapshot}, conn, _session, _token, _project) do
+    respond(conn, 200, [
+      "<h1>Managed backup created</h1><p>ID: ",
+      e(snapshot.id),
+      " · recording cut ",
+      e(snapshot.cut),
+      "</p><p>Store this identifier for a stopped-profile restore. Backup validity depends on the current protected restriction guard.</p><a href='/jarvis'>Back</a>"
+    ])
+  end
+
+  defp action_response({:restore_preview, preview}, conn, session, _token, _project) do
+    respond(conn, 200, [
+      "<h1>Confirm managed restore</h1><p>Backup ",
+      e(preview.backup),
+      " · saved cut ",
+      e(preview.cut),
+      " · current cut ",
+      e(preview.current_cut),
+      "</p><p>Post-backup history will be lost; forward source frontiers and protected restrictions are preserved. The profile will reopen disarmed. Confirm the expiry clock first.</p>",
+      ordinary_form(
+        session,
+        nil,
+        "restore_confirm",
+        hidden("restore_id", preview.id),
+        "Restore exact backup"
+      ),
+      "<a href='/jarvis'>Cancel</a>"
+    ])
+  end
+
+  defp action_response({:ok, :restart_required}, conn, _session, _token, _project) do
+    respond(conn, 200, [
+      "<h1>Restore staged</h1><p>The profile must reopen disarmed and verify the new store. Pair again to check its state.</p><a href='/jarvis'>Back</a>"
+    ])
+  end
+
+  defp action_response({:clock_preview, preview}, conn, session, _token, _project) do
+    respond(conn, 200, [
+      "<h1>Confirm expiry clock</h1><p>Candidate UTC: ",
+      e(DateTime.to_iso8601(DateTime.from_unix!(preview.candidate, :microsecond))),
+      " · previous protected floor: ",
+      e(preview.floor),
+      " µs</p>",
+      Enum.map(preview.due, fn [scope, class, count, bytes] ->
+        [
+          "<p>Due in ",
+          e(scope),
+          "/",
+          e(class),
+          ": ",
+          e(count),
+          " originals, ",
+          e(bytes),
+          " bytes (dependent records also withdrawn).</p>"
+        ]
+      end),
+      ordinary_form(
+        session,
+        nil,
+        "clock_confirm",
+        hidden("clock_id", preview.id),
+        "Confirm this UTC time"
+      ),
+      "<p><a href='/jarvis'>Cancel</a></p>"
+    ])
+  end
+
+  defp action_response({:forget_preview, preview}, conn, session, _token, _project) do
+    respond(conn, 200, [
+      "<h1>Confirm local restriction</h1><p>Original ID: ",
+      e(preview.original),
+      " · overlapping originals: ",
+      e(preview.originals),
+      " · total affected artifacts: ",
+      e(preview.affected),
+      ". This withdraws local evidence and dependent results; it does not certify external or physical erasure.</p>",
+      ordinary_form(
+        session,
+        nil,
+        "forget_confirm",
+        hidden("forget_id", preview.id),
+        "Confirm exact restriction"
+      ),
+      "<p><a href='/jarvis'>Cancel</a></p>"
+    ])
+  end
+
+  defp action_response({:timeline, timeline}, conn, session, _token, _project) do
+    respond(conn, 200, [
+      "<h1>Recent authorized timeline</h1><p>Cut ",
+      e(timeline.cut),
+      " · omitted ",
+      e(timeline.omitted),
+      "</p>",
+      Enum.map(timeline.entries, fn row ->
+        ["<p>", e(row.id), " · ", e(row.kind), " · ", e(row.occurred_us), " µs</p>"]
+      end),
+      if(timeline.next,
+        do:
           ordinary_form(
             session,
             nil,
-            "restore_confirm",
-            hidden("restore_id", preview.id),
-            "Restore exact backup"
+            "timeline",
+            hidden("from_us", Integer.to_string(timeline.from_us)) <>
+              hidden("until_us", Integer.to_string(timeline.until_us)) <>
+              hidden("cursor", timeline.next),
+            "Next page"
           ),
-          "<a href='/jarvis'>Cancel</a>"
-        ])
+        else: ""
+      ),
+      "<a href='/jarvis'>Back</a>"
+    ])
+  end
 
-      {:ok, :restart_required} ->
-        respond(conn, 200, [
-          "<h1>Restore staged</h1><p>The profile must reopen disarmed and verify the new store. Pair again to check its state.</p><a href='/jarvis'>Back</a>"
-        ])
+  defp action_response({:task_resume, view}, conn, _session, _token, _project) do
+    respond(conn, 200, [
+      "<h1>Resumption evidence</h1><p>",
+      e(view.basis),
+      " · cut ",
+      e(view.cut),
+      "</p>",
+      Enum.map(view.claims, fn c ->
+        ["<p>", e(c.field), ": ", e(JSON.encode!(c.value)), "</p>"]
+      end),
+      "<h2>Original support</h2>",
+      Enum.map(view.originals, fn o ->
+        ["<p>", e(o.id), " · ", e(o.kind), " · ", e(o.occurred_us), "</p>"]
+      end),
+      "<p><a href='/jarvis'>Back to current work</a></p>"
+    ])
+  end
 
-      {:clock_preview, preview} ->
-        respond(conn, 200, [
-          "<h1>Confirm expiry clock</h1><p>Candidate UTC: ",
-          e(DateTime.to_iso8601(DateTime.from_unix!(preview.candidate, :microsecond))),
-          " Â· previous protected floor: ",
-          e(preview.floor),
-          " Âµs</p>",
-          Enum.map(preview.due, fn [scope, class, count, bytes] ->
+  defp action_response({:exact_answer, answer}, conn, _session, _token, _project) do
+    respond(conn, 200, [
+      "<h1>Authorized evidence</h1><p>",
+      e(answer.basis),
+      " · ",
+      e(answer.status),
+      " · memory ",
+      e(answer.memory),
+      " · cut ",
+      e(answer.cut),
+      "</p>",
+      Enum.map(Map.get(answer, :claims, []), fn claim ->
+        [
+          "<p><strong>",
+          e(claim.basis),
+          ":</strong> ",
+          e(claim.text),
+          "</p>",
+          Enum.map(claim.citations, fn c ->
             [
-              "<p>Due in ",
-              e(scope),
+              "<p>Evidence ",
+              e(c.id),
               "/",
-              e(class),
-              ": ",
-              e(count),
-              " originals, ",
-              e(bytes),
-              " bytes (dependent records also withdrawn).</p>"
+              e(c.part),
+              " bytes ",
+              e(hd(c.extent)),
+              "–",
+              e(List.last(c.extent)),
+              "</p>"
             ]
-          end),
-          ordinary_form(
-            session,
-            nil,
-            "clock_confirm",
-            hidden("clock_id", preview.id),
-            "Confirm this UTC time"
-          ),
-          "<p><a href='/jarvis'>Cancel</a></p>"
-        ])
+          end)
+        ]
+      end),
+      Enum.map(Map.get(answer, :unresolved, []), fn question ->
+        ["<p>Unresolved: ", e(question), "</p>"]
+      end),
+      if(Map.has_key?(answer, :synthesis),
+        do: ["<p>Synthesis: ", e(answer.synthesis), "</p>"],
+        else: ""
+      ),
+      Enum.map(answer.entries, fn row ->
+        [
+          "<details open><summary>",
+          e(row.id),
+          " / ",
+          e(row.part),
+          " · bytes ",
+          e(hd(row.extent)),
+          "–",
+          e(List.last(row.extent)),
+          " · ",
+          e(row.kind),
+          " · ",
+          e(Map.get(row, :fidelity, "unknown")),
+          " · ",
+          e(row.discovery),
+          "</summary><pre>",
+          e(row.bytes),
+          "</pre></details>"
+        ]
+      end),
+      "<p><a href='/jarvis'>Back to current work</a></p>"
+    ])
+  end
 
-      {:forget_preview, preview} ->
-        respond(conn, 200, [
-          "<h1>Confirm local restriction</h1><p>Original ID: ",
-          e(preview.original),
-          " Â· overlapping originals: ",
-          e(preview.originals),
-          " Â· total affected artifacts: ",
-          e(preview.affected),
-          ". This withdraws local evidence and dependent results; it does not certify external or physical erasure.</p>",
-          ordinary_form(
-            session,
-            nil,
-            "forget_confirm",
-            hidden("forget_id", preview.id),
-            "Confirm exact restriction"
-          ),
-          "<p><a href='/jarvis'>Cancel</a></p>"
-        ])
+  defp action_response({:originals, rows}, conn, session, _token, _project) do
+    conn
+    |> put_private(:jarvis_owner, session.token)
+    |> respond(200, [editor_rows(rows), "<a href='/jarvis'>Back to current work</a>"])
+  end
 
-      {:timeline, timeline} ->
-        respond(conn, 200, [
-          "<h1>Recent authorized timeline</h1><p>Cut ",
-          e(timeline.cut),
-          " Â· omitted ",
-          e(timeline.omitted),
-          "</p>",
-          Enum.map(timeline.entries, fn row ->
-            ["<p>", e(row.id), " Â· ", e(row.kind), " Â· ", e(row.occurred_us), " Âµs</p>"]
-          end),
-          if(timeline.next,
-            do:
-              ordinary_form(
-                session,
-                nil,
-                "timeline",
-                hidden("from_us", Integer.to_string(timeline.from_us)) <>
-                  hidden("until_us", Integer.to_string(timeline.until_us)) <>
-                  hidden("cursor", timeline.next),
-                "Next page"
-              ),
-            else: ""
-          ),
-          "<a href='/jarvis'>Back</a>"
-        ])
+  defp action_response({:work_answer, id}, conn, _session, _token, _project) do
+    conn
+    |> put_resp_header("location", "/jarvis?answer=" <> id)
+    |> send_resp(303, "")
+    |> halt()
+  end
 
-      {:task_resume, view} ->
-        respond(conn, 200, [
-          "<h1>Resumption evidence</h1><p>",
-          e(view.basis),
-          " Â· cut ",
-          e(view.cut),
-          "</p>",
-          Enum.map(view.claims, fn c ->
-            ["<p>", e(c.field), ": ", e(JSON.encode!(c.value)), "</p>"]
-          end),
-          "<h2>Original support</h2>",
-          Enum.map(view.originals, fn o ->
-            ["<p>", e(o.id), " Â· ", e(o.kind), " Â· ", e(o.occurred_us), "</p>"]
-          end),
-          "<p><a href='/jarvis'>Back to current work</a></p>"
-        ])
+  defp action_response({:ok, selected, notice}, conn, session, token, _project) do
+    page(conn, session, previews(token), selected, notice)
+  end
 
-      {:exact_answer, answer} ->
-        respond(conn, 200, [
-          "<h1>Authorized evidence</h1><p>",
-          e(answer.basis),
-          " Â· ",
-          e(answer.status),
-          " Â· memory ",
-          e(answer.memory),
-          " Â· cut ",
-          e(answer.cut),
-          "</p>",
-          Enum.map(Map.get(answer, :claims, []), fn claim ->
-            [
-              "<p><strong>",
-              e(claim.basis),
-              ":</strong> ",
-              e(claim.text),
-              "</p>",
-              Enum.map(claim.citations, fn c ->
-                [
-                  "<p>Evidence ",
-                  e(c.id),
-                  "/",
-                  e(c.part),
-                  " bytes ",
-                  e(hd(c.extent)),
-                  "â€“",
-                  e(List.last(c.extent)),
-                  "</p>"
-                ]
-              end)
-            ]
-          end),
-          Enum.map(Map.get(answer, :unresolved, []), fn question ->
-            ["<p>Unresolved: ", e(question), "</p>"]
-          end),
-          if(Map.has_key?(answer, :synthesis),
-            do: ["<p>Synthesis: ", e(answer.synthesis), "</p>"],
-            else: ""
-          ),
-          Enum.map(answer.entries, fn row ->
-            [
-              "<details open><summary>",
-              e(row.id),
-              " / ",
-              e(row.part),
-              " Â· bytes ",
-              e(hd(row.extent)),
-              "â€“",
-              e(List.last(row.extent)),
-              " Â· ",
-              e(row.kind),
-              " Â· ",
-              e(Map.get(row, :fidelity, "unknown")),
-              " Â· ",
-              e(row.discovery),
-              "</summary><pre>",
-              e(row.bytes),
-              "</pre></details>"
-            ]
-          end),
-          "<p><a href='/jarvis'>Back to current work</a></p>"
-        ])
+  defp action_response(:ok, conn, session, token, project) do
+    page(
+      conn,
+      session,
+      previews(token),
+      project,
+      "Operation accepted. Review the correlated receipt or preview below."
+    )
+  end
 
-      {:originals, rows} ->
-        conn
-        |> put_private(:jarvis_owner, session.token)
-        |> respond(200, [editor_rows(rows), "<a href='/jarvis'>Back to current work</a>"])
+  defp action_response({:error, reason}, conn, session, token, project) do
+    page(conn, session, previews(token), project, "Rejected: #{reason_label(reason)}")
+  end
 
-      {:work_answer, id} ->
-        conn
-        |> put_resp_header("location", "/jarvis?answer=" <> id)
-        |> send_resp(303, "")
-        |> halt()
-
-      {:ok, selected, notice} ->
-        page(conn, session, previews(token), selected, notice)
-
-      :ok ->
-        page(
-          conn,
-          session,
-          previews(token),
-          project,
-          "Operation accepted. Review the correlated receipt or preview below."
-        )
-
-      {:error, reason} ->
-        page(conn, session, previews(token), project, "Rejected: #{reason_label(reason)}")
-
-      _ ->
-        page(
-          conn,
-          session,
-          previews(token),
-          project,
-          "Operation unavailable. Review receipts before retrying."
-        )
-    end
+  defp action_response(_, conn, session, token, project) do
+    page(
+      conn,
+      session,
+      previews(token),
+      project,
+      "Operation unavailable. Review receipts before retrying."
+    )
   end
 
   defp previews(token) do
@@ -505,7 +495,7 @@ defmodule NookDesktop.JarvisHost.Console do
           {:ok, id, "Checkout enrolled. Standing content authorization is separate."}
 
         error ->
-          if disposition == :new, do: H.Registry.remove(id)
+          discard_new_project(disposition, id)
           error
       end
     end
@@ -689,13 +679,6 @@ defmodule NookDesktop.JarvisHost.Console do
       else: {:error, :invalid_request}
   end
 
-  defp action("work_permission", id, %{"enabled" => enabled} = params, _)
-       when enabled in ["0", "1"] do
-    if Enum.sort(Map.keys(params)) == Enum.sort(~w(csrf action project enabled)),
-      do: H.Activity.work_permission(id, enabled == "1"),
-      else: {:error, :invalid_request}
-  end
-
   defp action("note", id, %{"note" => note}, _), do: H.Activity.note(id, note)
 
   defp action("brief", id, params, _) do
@@ -760,17 +743,13 @@ defmodule NookDesktop.JarvisHost.Console do
 
       case action do
         "simulate" ->
-          with {:ok, result} <- Jarvis.simulate_workflow(@server, id, recipe),
-               do: {:ok, id, "SIMULATION ONLY (no effects): " <> inspect(result, limit: 100)}
+          simulate_recipe(id, recipe)
 
         "draft" ->
           prepare(token, "workflow.draft", %{"project_id" => id, "recipe" => recipe})
 
         "edit" ->
-          with {revision, ""} <- Integer.parse(params["revision"] || ""),
-               {:ok, preview} <-
-                 Jarvis.prepare_edit(@server, H.id(), params["workflow"], revision, recipe),
-               do: H.Session.remember(token, preview)
+          prepare_edit(params, recipe, token)
       end
     else
       _ -> {:error, :invalid_recipe}
@@ -862,7 +841,7 @@ defmodule NookDesktop.JarvisHost.Console do
       "</p>",
       "<p>Gate: ",
       e(status.phase),
-      " Â· ",
+      " · ",
       if(status.persistence_pending, do: "disarm persistence pending", else: "no pending disarm"),
       "</p>",
       if(status.phase == :armed,
@@ -903,16 +882,7 @@ defmodule NookDesktop.JarvisHost.Console do
     body = Enum.map(entries, &product_entry(&1, session, status))
 
     description =
-      cond do
-        status.paused ->
-          "Jarvis is paused. No automatic checkout learning."
-
-        entries == [] ->
-          "No checkout has authorized automatic content learning."
-
-        true ->
-          "Jarvis learns from authorized committed and working changes independently of desktop activity."
-      end
+      product_message(status, entries)
 
     controls =
       if session do
@@ -1049,7 +1019,7 @@ defmodule NookDesktop.JarvisHost.Console do
                 label,
                 "</p><small>Local model ",
                 e(row.model),
-                " Â· ",
+                " · ",
                 e(Enum.join(row.refs ++ row.frame_refs, ", ")),
                 "</small>"
               ]
@@ -1085,19 +1055,19 @@ defmodule NookDesktop.JarvisHost.Console do
     case H.Session.working(session.token, "desktop") do
       {:ok, view} ->
         [
-          "<h2>Current work Â· retained context</h2>",
+          "<h2>Current work · retained context</h2>",
           "<p>Measured through ",
           e(view.measured_through),
-          " Â· interpreted through ",
+          " · interpreted through ",
           e(view.interpreted_through),
           "</p>",
           if(is_map(view.measured),
             do: [
               "<p>Latest measured observation: ",
               e(view.measured["kind"]),
-              " Â· ",
+              " · ",
               e(view.measured["occurred_us"]),
-              " UTC Âµs</p>"
+              " UTC µs</p>"
             ],
             else: "<p>No eligible measured context.</p>"
           ),
@@ -1110,9 +1080,9 @@ defmodule NookDesktop.JarvisHost.Console do
                   e(claim["field"]),
                   ": ",
                   e(claim["value"]),
-                  " Â· ",
+                  " · ",
                   e(claim["confidence"]),
-                  " Â· ",
+                  " · ",
                   e(Enum.join(claim["refs"], ", ")),
                   "</p>"
                 ]
@@ -1126,7 +1096,7 @@ defmodule NookDesktop.JarvisHost.Console do
             [
               "<details><summary>",
               e(task.id),
-              " Â· ",
+              " · ",
               e(task.status),
               "</summary><pre>",
               e(JSON.encode!(task.body)),
@@ -1221,7 +1191,7 @@ defmodule NookDesktop.JarvisHost.Console do
               e(count),
               " originals; ",
               e(mode),
-              if(ttl, do: " Â· finite retention", else: " Â· until deleted"),
+              if(ttl, do: " · finite retention", else: " · until deleted"),
               "</p>"
             ]
           end),
@@ -1232,15 +1202,15 @@ defmodule NookDesktop.JarvisHost.Console do
               e(source),
               "/",
               e(stream),
-              " Â· next ",
+              " · next ",
               e(next),
-              " Â· retired through ",
+              " · retired through ",
               e(retired),
               "</p>"
             ]
           end),
           Enum.map(view.gaps, fn [source, stream, _, _, _, reason, _] ->
-            ["<p>Gap: ", e(source), "/", e(stream), " Â· ", e(reason), "</p>"]
+            ["<p>Gap: ", e(source), "/", e(stream), " · ", e(reason), "</p>"]
           end)
         ]
 
@@ -1261,11 +1231,11 @@ defmodule NookDesktop.JarvisHost.Console do
         [
           "<details><summary>",
           e(row.id),
-          " Â· observed ",
+          " · observed ",
           e(row.occurred_us),
-          " Â· recorded ",
+          " · recorded ",
           e(row.recorded_us),
-          " (UTC Âµs)</summary><pre>",
+          " (UTC µs)</summary><pre>",
           e(row.text),
           "</pre></details>"
         ]
@@ -1317,7 +1287,7 @@ defmodule NookDesktop.JarvisHost.Console do
                     e(row["id"]),
                     "\">",
                     e(row["label"]),
-                    " â€” ",
+                    " — ",
                     e(row["representation"]),
                     "</a></p>"
                   ]
@@ -1379,61 +1349,14 @@ defmodule NookDesktop.JarvisHost.Console do
     kind = if conn.query_params["kind"] == "interpretation", do: "interpretation", else: "work"
 
     before =
-      case {conn.query_params["before"], conn.query_params["before_id"]} do
-        {at, id} when is_binary(at) and is_binary(id) ->
-          case Integer.parse(at) do
-            {ms, ""} -> {ms, id}
-            _ -> :invalid
-          end
-
-        _ ->
-          nil
-      end
+      history_cursor(conn)
 
     with {:ok, page} <-
            Jarvis.memory_page(@server, project, kind: kind, term: term, before: before, limit: 20),
          {:ok, threads} <- Jarvis.work_threads(@server, project) do
       rows =
         Enum.map(page["records"], fn row ->
-          if kind == "work" do
-            [
-              "<section><p><a href=\"/jarvis?project=",
-              e(project),
-              "&amp;evidence=",
-              e(row["id"]),
-              "\">",
-              e(row["data"]["label"]),
-              "</a> â€” ",
-              e(row["data"]["representation"]),
-              "</p><p>",
-              e(row["data"]["commit"] || "working observation"),
-              "</p></section>"
-            ]
-          else
-            summary = get_in(row, ["result", "summary", "text"]) || row["reason"] || row["status"]
-
-            [
-              "<section><p>",
-              e(summary),
-              "</p><p>",
-              e(row["status"]),
-              "</p>",
-              if(row["user_correction"],
-                do: ["<p>User correction: ", e(row["user_correction"]["text"]), "</p>"],
-                else: []
-              ),
-              "<p><a href=\"/jarvis?project=",
-              e(project),
-              "&amp;evidence=",
-              e(row["context"]["anchor_id"]),
-              "\">Original anchor</a></p>",
-              if(row["status"] == "accepted",
-                do: correction_form(session, project, row["id"]),
-                else: []
-              ),
-              "</section>"
-            ]
-          end
+          memory_details(kind, project, row, session)
         end)
 
       more =
@@ -1473,7 +1396,7 @@ defmodule NookDesktop.JarvisHost.Console do
             e(URI.encode_query(%{"memory" => project, "q" => thread["label"]})),
             "\">",
             e(thread["label"]),
-            "</a> â€” ",
+            "</a> — ",
             e(thread["state"]),
             " (",
             e(thread["observations"]),
@@ -1487,7 +1410,7 @@ defmodule NookDesktop.JarvisHost.Console do
             e(question["label"]),
             ": ",
             e(question["question"]),
-            " â€” ",
+            " — ",
             e(question["status"]),
             "</p><p>",
             e(question["reason"] || ""),
@@ -1634,10 +1557,7 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp review_panel(session, id, status, expected) do
     card =
-      case Jarvis.review_card(@server, id) do
-        {:ok, value} -> value
-        _ -> %{}
-      end
+      review_card(id)
 
     rows =
       case Jarvis.review_history(@server, id) do
@@ -1646,7 +1566,7 @@ defmodule NookDesktop.JarvisHost.Console do
       end
 
     armed =
-      status.pin == id and status.live and not status.host_paused and not status.transport_paused
+      live_project?(status, id)
 
     changed = is_binary(expected) and expected != card["revision"]
 
@@ -1695,7 +1615,7 @@ defmodule NookDesktop.JarvisHost.Console do
     ]
   end
 
-  defp work_permission_panel(session, id) do
+  defp checkout_permission_panel(session, id) do
     allowed = id in H.Registry.checkout_policy().projects
 
     [
@@ -1756,10 +1676,7 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp project_view(session, id, status, expected) do
     recall =
-      case Jarvis.recall(@server, id) do
-        {:ok, value} -> value
-        _ -> %{}
-      end
+      recall_project(id)
 
     jobs =
       case Jarvis.list(@server, "jobs", id) do
@@ -1814,7 +1731,7 @@ defmodule NookDesktop.JarvisHost.Console do
       form(session, id, "pin", "", "Pin project"),
       form(session, id, "clear_pin", "", "Clear pin"),
       form(session, id, "scan", "", "Scan actual checkout"),
-      work_permission_panel(session, id),
+      checkout_permission_panel(session, id),
       world_panel(id, status),
       review_panel(session, id, status, expected),
       "<h3>Authoritative facts / focus / checkpoint</h3><p>Absent scan facts are not zero. Stale facts are marked by the runtime.</p>",
@@ -1885,5 +1802,134 @@ defmodule NookDesktop.JarvisHost.Console do
       "</main></html>"
     ])
     |> halt()
+  end
+
+  defp dispatch_action(params, project, token) do
+    if current_format?() and
+         params["action"] not in ~w(backup_create restore_preview restore_confirm clock_preview clock_confirm exact_answer semantic_answer synthesize_answer search_editor correct_task select_memory resume_task pause resume forget_preview forget_confirm timeline),
+       do: {:error, :unsupported_command},
+       else:
+         if(
+           params["action"] in [
+             "scan",
+             "brief",
+             "pin",
+             "checkpoint",
+             "reminder",
+             "draft",
+             "edit",
+             "simulate",
+             "run",
+             "forget",
+             "note",
+             "review_checkpoint",
+             "forget_session",
+             "checkout_permission"
+           ] and project not in H.Registry.ids(),
+           do: {:error, :unknown_project},
+           else: action(params["action"], project, params, token)
+         )
+  end
+
+  defp discard_new_project(disposition, id) do
+    if disposition == :new, do: H.Registry.remove(id)
+  end
+
+  defp prepare_edit(params, recipe, token) do
+    with {revision, ""} <- Integer.parse(params["revision"] || ""),
+         {:ok, preview} <-
+           Jarvis.prepare_edit(@server, H.id(), params["workflow"], revision, recipe),
+         do: H.Session.remember(token, preview)
+  end
+
+  defp product_message(status, entries) do
+    cond do
+      status.paused ->
+        "Jarvis is paused. No automatic checkout learning."
+
+      entries == [] ->
+        "No checkout has authorized automatic content learning."
+
+      true ->
+        "Jarvis learns from authorized committed and working changes independently of desktop activity."
+    end
+  end
+
+  defp memory_details(kind, project, row, session) do
+    if kind == "work" do
+      [
+        "<section><p><a href=\"/jarvis?project=",
+        e(project),
+        "&amp;evidence=",
+        e(row["id"]),
+        "\">",
+        e(row["data"]["label"]),
+        "</a> — ",
+        e(row["data"]["representation"]),
+        "</p><p>",
+        e(row["data"]["commit"] || "working observation"),
+        "</p></section>"
+      ]
+    else
+      summary = get_in(row, ["result", "summary", "text"]) || row["reason"] || row["status"]
+
+      [
+        "<section><p>",
+        e(summary),
+        "</p><p>",
+        e(row["status"]),
+        "</p>",
+        if(row["user_correction"],
+          do: ["<p>User correction: ", e(row["user_correction"]["text"]), "</p>"],
+          else: []
+        ),
+        "<p><a href=\"/jarvis?project=",
+        e(project),
+        "&amp;evidence=",
+        e(row["context"]["anchor_id"]),
+        "\">Original anchor</a></p>",
+        if(row["status"] == "accepted",
+          do: correction_form(session, project, row["id"]),
+          else: []
+        ),
+        "</section>"
+      ]
+    end
+  end
+
+  defp live_project?(status, id) do
+    status.pin == id and status.live and not status.host_paused and not status.transport_paused
+  end
+
+  defp recall_project(id) do
+    case Jarvis.recall(@server, id) do
+      {:ok, value} -> value
+      _ -> %{}
+    end
+  end
+
+  defp simulate_recipe(id, recipe) do
+    with {:ok, result} <- Jarvis.simulate_workflow(@server, id, recipe),
+         do: {:ok, id, "SIMULATION ONLY (no effects): " <> inspect(result, limit: 100)}
+  end
+
+  defp history_cursor(conn) do
+    case {conn.query_params["before"], conn.query_params["before_id"]} do
+      {at, id} when is_binary(at) and is_binary(id) ->
+        case Integer.parse(at) do
+          {ms, ""} -> {ms, id}
+          _ -> :invalid
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp review_card(id) do
+    case Jarvis.review_card(@server, id) do
+      {:ok, value} -> value
+      _ -> %{}
+    end
   end
 end

@@ -44,6 +44,7 @@ defmodule NookDesktop.MixProject do
       :host ->
         [
           {:jarvis, path: "vendor/jarvis"},
+          {:telemetry, "1.4.3"},
           {:exqlite, "0.40.0"},
           {:ollixir, "0.2.1"},
           {:req, "0.7.5"},

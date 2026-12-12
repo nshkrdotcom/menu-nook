@@ -3,10 +3,12 @@ defmodule NookDesktop.JarvisHost.Hindsight do
   alias NookDesktop.JarvisHost, as: H
 
   def execute(config, job) do
-    with {:ok, key} <- H.PrivateFiles.read(config, config.dir, "memory-key") do
-      Jarvis.Cognition.Hindsight.execute(key, config, job)
-    else
-      _ -> :unavailable
+    case H.PrivateFiles.read(config, config.dir, "memory-key") do
+      {:ok, key} ->
+        Jarvis.Cognition.Hindsight.execute(key, config, job)
+
+      _ ->
+        :unavailable
     end
   end
 end

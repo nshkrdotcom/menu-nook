@@ -253,35 +253,13 @@ defmodule NookDesktop.JarvisHost.Scanner do
   def parse_history(raw, previous, head \\ nil, classify_off_chain \\ false)
       when is_binary(raw) do
     rows =
-      if String.valid?(raw) and (raw == "" or String.ends_with?(raw, "\n")) do
-        raw
-        |> String.split("\n", trim: true)
-        |> Enum.map(fn line -> String.split(String.trim(line), " ", trim: true) end)
-      else
-        :invalid
-      end
+      parse_chain(raw)
 
-    if is_list(rows) and Enum.all?(rows, fn row -> row != [] and Enum.all?(row, &revision?/1) end) do
+    if is_list(rows) and Enum.all?(rows, &valid_row?/1) do
       chain = Enum.map(rows, fn [commit | parents] -> {commit, List.first(parents)} end)
       chain = if is_nil(previous), do: Enum.reverse(chain), else: chain
 
-      first_parent =
-        case chain do
-          [{_, parent} | _] -> parent
-          [] -> previous
-        end
-
-      first_commit =
-        case List.first(chain) do
-          {commit, _} -> commit
-          nil -> nil
-        end
-
-      last_commit =
-        case List.last(chain) do
-          {commit, _} -> commit
-          nil -> previous
-        end
+      {first_commit, first_parent, last_commit} = chain_bounds(chain, previous)
 
       broken =
         Enum.find(Enum.chunk_every(chain, 2, 1, :discard), fn [{commit, _}, {_, parent}] ->
@@ -289,12 +267,7 @@ defmodule NookDesktop.JarvisHost.Scanner do
         end)
 
       check =
-        cond do
-          not is_nil(previous) and first_parent != previous -> :frontier_not_first_parent
-          not is_nil(broken) -> :noncontiguous_chain
-          length(Enum.uniq_by(chain, &elem(&1, 0))) != length(chain) -> :duplicate_commit
-          true -> :ok
-        end
+        validate_chain(previous, first_parent, broken, chain)
 
       Trace.emit(:history_chain, %{
         component: :scanner,
@@ -324,20 +297,7 @@ defmodule NookDesktop.JarvisHost.Scanner do
         })
       end
 
-      cond do
-        check == :ok ->
-          {:ok, chain}
-
-        # Classify only a complete, internally consistent range ending at
-        # the expected HEAD. A malformed or moving chain remains a failure.
-        classify_off_chain and check == :frontier_not_first_parent and
-          is_binary(head) and chain != [] and is_nil(broken) and
-          length(Enum.uniq_by(chain, &elem(&1, 0))) == length(chain) and last_commit == head ->
-          {:error, :history_not_current_first_parent}
-
-        true ->
-          {:error, :history_discontinuity}
-      end
+      history_result(check, chain, classify_off_chain, head, broken, last_commit)
     else
       Trace.emit(:history_chain, %{
         component: :scanner,
@@ -428,36 +388,7 @@ defmodule NookDesktop.JarvisHost.Scanner do
         raw
         |> :binary.split(<<0>>, [:global])
         |> Enum.flat_map(fn record ->
-          if String.valid?(record) do
-            case String.split(record, " ", parts: 9) do
-              ["1", _, _, _, _, mode, _, _, path] when mode in ["100644", "100755"] ->
-                [{path, :tracked}]
-
-              ["1", _, _, _, _, "000000", _, _, path] ->
-                [{path, :deleted}]
-
-              _ ->
-                case String.split(record, " ", parts: 2) do
-                  ["?", path] ->
-                    [{path, :untracked}]
-
-                  _ ->
-                    case String.split(record, " ", parts: 11) do
-                      ["u", _, _, _, _, _, mode, _, _, _, path]
-                      when mode in ["100644", "100755"] ->
-                        [{path, :tracked}]
-
-                      ["u", _, _, _, _, _, "000000", _, _, _, path] ->
-                        [{path, :deleted}]
-
-                      _ ->
-                        []
-                    end
-                end
-            end
-          else
-            []
-          end
+          work_path(record)
         end)
         |> Enum.uniq()
         |> Enum.sort()
@@ -576,43 +507,7 @@ defmodule NookDesktop.JarvisHost.Scanner do
     case :os.type() do
       {:win32, _} ->
         {flag, extra} =
-          case kind do
-            :config ->
-              {"--jarvis-config", []}
-
-            :status ->
-              {"--jarvis-scan", []}
-
-            :work_status ->
-              {"--jarvis-work-status", []}
-
-            {:work_diff, relative} ->
-              {"--jarvis-work-diff", [relative]}
-
-            {:history, previous} ->
-              {"--jarvis-history", [previous || "-"]}
-
-            {:history_one, revision} ->
-              {"--jarvis-history-one", [revision]}
-
-            {:history_distance, frontier, ancestor} ->
-              {"--jarvis-history-distance", [frontier, ancestor]}
-
-            {:history_ancestor, frontier, distance} ->
-              {"--jarvis-history-ancestor", [frontier, distance]}
-
-            {:index_diff, relative} ->
-              {"--jarvis-index-diff", [relative]}
-
-            {:unstaged_diff, relative} ->
-              {"--jarvis-unstaged-diff", [relative]}
-
-            {:commit_paths, revision} ->
-              {"--jarvis-commit-paths", [revision]}
-
-            {:commit_diff, revision, relative} ->
-              {"--jarvis-commit-diff", [revision, relative]}
-          end
+          native_command(kind)
 
         Runner.run(helper, [flag, git || "", path] ++ extra,
           env: env(),
@@ -622,54 +517,7 @@ defmodule NookDesktop.JarvisHost.Scanner do
 
       _ ->
         tail =
-          case kind do
-            :config ->
-              ~w(config --local --null --list --no-includes)
-
-            :status ->
-              @status
-
-            :work_status ->
-              Enum.map(
-                @status,
-                &if(&1 == "--untracked-files=normal", do: "--untracked-files=all", else: &1)
-              )
-
-            {:work_diff, relative} ->
-              ~w(diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --unified=3 HEAD --) ++
-                [relative]
-
-            {:history, nil} ->
-              ~w(rev-list --first-parent --parents --max-count=12 HEAD --)
-
-            {:history_one, revision} ->
-              ~w(rev-list --first-parent --parents --max-count=1) ++ [revision, "--"]
-
-            {:history_distance, frontier, ancestor} ->
-              ~w(rev-list --first-parent --count) ++ [ancestor <> ".." <> frontier, "--"]
-
-            {:history_ancestor, frontier, distance} ->
-              ~w(rev-parse --verify) ++ [frontier <> "~" <> distance <> "^{commit}"]
-
-            {:index_diff, relative} ->
-              ~w(diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --unified=3 --cached HEAD --) ++
-                [relative]
-
-            {:unstaged_diff, relative} ->
-              ~w(diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --unified=3 --) ++
-                [relative]
-
-            {:history, previous} ->
-              ~w(rev-list --first-parent --parents --reverse) ++ [previous <> "..HEAD", "--"]
-
-            {:commit_paths, revision} ->
-              ~w(diff-tree --root --no-commit-id -r --name-only --no-renames --diff-merges=first-parent -z) ++
-                [revision, "--"]
-
-            {:commit_diff, revision, relative} ->
-              ~w(show --format= --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --diff-merges=first-parent --unified=3) ++
-                [revision, "--", relative]
-          end
+          git_arguments(kind)
 
         Runner.run(
           git,
@@ -733,13 +581,7 @@ defmodule NookDesktop.JarvisHost.Scanner do
       Enum.reduce_while(records, {:ok, initial, false}, fn record, {:ok, acc, head?} ->
         case record do
           <<"# branch.head ", branch::binary>> when not head? ->
-            if String.valid?(branch) and byte_size(branch) in 1..256 do
-              {:cont,
-               {:ok, Map.put(acc, "branch", if(branch == "(detached)", do: nil, else: branch)),
-                true}}
-            else
-              {:halt, {:error, :invalid_branch}}
-            end
+            parse_branch(branch, acc)
 
           <<"# branch.head ", _::binary>> ->
             {:halt, {:error, :invalid_git_status}}
@@ -748,9 +590,7 @@ defmodule NookDesktop.JarvisHost.Scanner do
             {:cont, {:ok, acc, head?}}
 
           <<"1 ", x, y, " ", _::binary>> ->
-            acc = if x != ?., do: Map.update!(acc, "staged", &(&1 + 1)), else: acc
-            acc = if y != ?., do: Map.update!(acc, "modified", &(&1 + 1)), else: acc
-            {:cont, {:ok, acc, head?}}
+            count_changes(x, acc, y, head?)
 
           <<"u ", _::binary>> ->
             {:cont, {:ok, Map.update!(acc, "conflicted", &(&1 + 1)), head?}}
@@ -766,6 +606,210 @@ defmodule NookDesktop.JarvisHost.Scanner do
         end
       end)
 
+    finish_status(result)
+  end
+
+  defp history_result(check, chain, classify_off_chain, head, broken, last_commit) do
+    cond do
+      check == :ok ->
+        {:ok, chain}
+
+      # Classify only a complete, internally consistent range ending at
+      # the expected HEAD. A malformed or moving chain remains a failure.
+      off_chain?(classify_off_chain, check, head) and chain != [] and is_nil(broken) and
+        length(Enum.uniq_by(chain, &elem(&1, 0))) == length(chain) and last_commit == head ->
+        {:error, :history_not_current_first_parent}
+
+      true ->
+        {:error, :history_discontinuity}
+    end
+  end
+
+  defp parse_work_path(record) do
+    case String.split(record, " ", parts: 2) do
+      ["?", path] ->
+        [{path, :untracked}]
+
+      _ ->
+        case String.split(record, " ", parts: 11) do
+          ["u", _, _, _, _, _, mode, _, _, _, path]
+          when mode in ["100644", "100755"] ->
+            [{path, :tracked}]
+
+          ["u", _, _, _, _, _, "000000", _, _, _, path] ->
+            [{path, :deleted}]
+
+          _ ->
+            []
+        end
+    end
+  end
+
+  defp git_arguments(:config) do
+    ~w(config --local --null --list --no-includes)
+  end
+
+  defp git_arguments(:status) do
+    @status
+  end
+
+  defp git_arguments(:work_status) do
+    Enum.map(
+      @status,
+      &if(&1 == "--untracked-files=normal", do: "--untracked-files=all", else: &1)
+    )
+  end
+
+  defp git_arguments({:work_diff, relative}) do
+    ~w(diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --unified=3 HEAD --) ++
+      [relative]
+  end
+
+  defp git_arguments({:history, nil}) do
+    ~w(rev-list --first-parent --parents --max-count=12 HEAD --)
+  end
+
+  defp git_arguments({:history_one, revision}) do
+    ~w(rev-list --first-parent --parents --max-count=1) ++ [revision, "--"]
+  end
+
+  defp git_arguments({:history_distance, frontier, ancestor}) do
+    ~w(rev-list --first-parent --count) ++ [ancestor <> ".." <> frontier, "--"]
+  end
+
+  defp git_arguments({:history_ancestor, frontier, distance}) do
+    ~w(rev-parse --verify) ++ [frontier <> "~" <> distance <> "^{commit}"]
+  end
+
+  defp git_arguments({:index_diff, relative}) do
+    ~w(diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --unified=3 --cached HEAD --) ++
+      [relative]
+  end
+
+  defp git_arguments({:unstaged_diff, relative}) do
+    ~w(diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --unified=3 --) ++
+      [relative]
+  end
+
+  defp git_arguments({:history, previous}) do
+    ~w(rev-list --first-parent --parents --reverse) ++ [previous <> "..HEAD", "--"]
+  end
+
+  defp git_arguments({:commit_paths, revision}) do
+    ~w(diff-tree --root --no-commit-id -r --name-only --no-renames --diff-merges=first-parent -z) ++
+      [revision, "--"]
+  end
+
+  defp git_arguments({:commit_diff, revision, relative}) do
+    ~w(show --format= --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --diff-merges=first-parent --unified=3) ++
+      [revision, "--", relative]
+  end
+
+  defp count_changes(x, acc, y, head?) do
+    acc = if x != ?., do: Map.update!(acc, "staged", &(&1 + 1)), else: acc
+    acc = if y != ?., do: Map.update!(acc, "modified", &(&1 + 1)), else: acc
+    {:cont, {:ok, acc, head?}}
+  end
+
+  defp validate_chain(previous, first_parent, broken, chain) do
+    cond do
+      not is_nil(previous) and first_parent != previous -> :frontier_not_first_parent
+      not is_nil(broken) -> :noncontiguous_chain
+      length(Enum.uniq_by(chain, &elem(&1, 0))) != length(chain) -> :duplicate_commit
+      true -> :ok
+    end
+  end
+
+  defp work_path(record) do
+    if String.valid?(record) do
+      case String.split(record, " ", parts: 9) do
+        ["1", _, _, _, _, mode, _, _, path] when mode in ["100644", "100755"] ->
+          [{path, :tracked}]
+
+        ["1", _, _, _, _, "000000", _, _, path] ->
+          [{path, :deleted}]
+
+        _ ->
+          parse_work_path(record)
+      end
+    else
+      []
+    end
+  end
+
+  defp native_command(:config) do
+    {"--jarvis-config", []}
+  end
+
+  defp native_command(:status) do
+    {"--jarvis-scan", []}
+  end
+
+  defp native_command(:work_status) do
+    {"--jarvis-work-status", []}
+  end
+
+  defp native_command({:work_diff, relative}) do
+    {"--jarvis-work-diff", [relative]}
+  end
+
+  defp native_command({:history, previous}) do
+    {"--jarvis-history", [previous || "-"]}
+  end
+
+  defp native_command({:history_one, revision}) do
+    {"--jarvis-history-one", [revision]}
+  end
+
+  defp native_command({:history_distance, frontier, ancestor}) do
+    {"--jarvis-history-distance", [frontier, ancestor]}
+  end
+
+  defp native_command({:history_ancestor, frontier, distance}) do
+    {"--jarvis-history-ancestor", [frontier, distance]}
+  end
+
+  defp native_command({:index_diff, relative}) do
+    {"--jarvis-index-diff", [relative]}
+  end
+
+  defp native_command({:unstaged_diff, relative}) do
+    {"--jarvis-unstaged-diff", [relative]}
+  end
+
+  defp native_command({:commit_paths, revision}) do
+    {"--jarvis-commit-paths", [revision]}
+  end
+
+  defp native_command({:commit_diff, revision, relative}) do
+    {"--jarvis-commit-diff", [revision, relative]}
+  end
+
+  defp parse_branch(branch, acc) do
+    if String.valid?(branch) and byte_size(branch) in 1..256 do
+      {:cont,
+       {:ok, Map.put(acc, "branch", if(branch == "(detached)", do: nil, else: branch)), true}}
+    else
+      {:halt, {:error, :invalid_branch}}
+    end
+  end
+
+  defp off_chain?(classify_off_chain, check, head) do
+    classify_off_chain and check == :frontier_not_first_parent and
+      is_binary(head)
+  end
+
+  defp parse_chain(raw) do
+    if String.valid?(raw) and (raw == "" or String.ends_with?(raw, "\n")) do
+      raw
+      |> String.split("\n", trim: true)
+      |> Enum.map(fn line -> String.split(String.trim(line), " ", trim: true) end)
+    else
+      :invalid
+    end
+  end
+
+  defp finish_status(result) do
     case result do
       {:ok, facts, true} ->
         if valid_facts?(facts), do: {:ok, facts}, else: {:error, :invalid_facts}
@@ -773,5 +817,15 @@ defmodule NookDesktop.JarvisHost.Scanner do
       _ ->
         {:error, :invalid_git_status}
     end
+  end
+
+  defp valid_row?(row) do
+    row != [] and Enum.all?(row, &revision?/1)
+  end
+
+  defp chain_bounds([], previous), do: {nil, previous, previous}
+
+  defp chain_bounds([{first, parent} | _] = chain, _) do
+    {first, parent, elem(List.last(chain), 0)}
   end
 end

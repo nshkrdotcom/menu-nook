@@ -218,52 +218,25 @@ defmodule NookDesktop.JarvisHost.Work do
       else: trim_utf8_start(binary_part(text, 1, byte_size(text) - 1))
   end
 
-  def acquire_project(grant, registry, cursor, scope \\ :legacy) do
+  def acquire_project(grant, registry, cursor) do
     Process.flag(:sensitive, true)
 
     with true <- project_grant?(grant),
          project = grant["project_id"],
-         :ok <- permitted(registry, project, scope),
+         :ok <- permitted(registry, project),
          {:ok, root, config, facts, paths, head} <-
            H.Scanner.work_changes(project, registry, true),
          true <- is_binary(Map.get(config, :helper)),
          {selected, next_cursor} = select_paths(paths, cursor),
          results =
-           Enum.map(selected, fn {relative, kind} ->
-             result =
-               Trace.with_context(%{resource: resource_id(project, relative)}, fn ->
-                 with :ok <- permitted(registry, project, scope) do
-                   project_read(project, root, config, relative, kind, facts)
-                 end
-               end)
-
-             Trace.emit(
-               :history_page,
-               Map.merge(Trace.outcome(result), %{
-                 component: :work,
-                 stage: :working_resource,
-                 project: project,
-                 resource: resource_id(project, relative),
-                 kind: kind
-               })
-             )
-
-             result
-           end),
-         :ok <- permitted(registry, project, scope),
+           read_selected_paths(selected, project, registry, root, config, facts),
+         :ok <- permitted(registry, project),
          :ok <- unchanged_scope(registry, project, root, config) do
       samples = for {:ok, sample} <- results, do: sample
       errors = for {:error, reason} <- results, do: reason
 
       status =
-        cond do
-          samples != [] and errors == [] -> :sample_admitted
-          samples != [] -> {:partial_samples, length(samples), Enum.frequencies(errors)}
-          paths == [] -> :no_changed_files
-          errors != [] and Enum.all?(errors, &(&1 == :resource_withheld)) -> :resource_withheld
-          errors != [] -> {:resource_unavailable, Enum.frequencies(errors)}
-          true -> :resource_withheld
-        end
+        selection_status(samples, errors, paths)
 
       active = for {path, _} <- paths, safe_project_path?(path), do: resource_id(project, path)
 
@@ -279,28 +252,24 @@ defmodule NookDesktop.JarvisHost.Work do
         remaining: max(0, length(active) - length(selected))
       })
 
-      if scope == :checkout do
-        # A second status confirms the identity and membership after reads.
-        # Individual diff samples remain observations, not an atomic tree.
-        case H.Scanner.work_changes(project, registry, true) do
-          {:ok, ^root, ^config, ^facts, ^paths, ^head} ->
-            manifest = %{
-              project_id: project,
-              head: head,
-              resources: active |> Enum.uniq() |> Enum.sort() |> Enum.take(2048),
-              complete:
-                length(active) == length(paths) and length(active) <= 2048 and
-                  (active != [] or
-                     Enum.all?(~w(staged modified untracked conflicted), &(facts[&1] == 0)))
-            }
+      # A second status confirms the identity and membership after reads.
+      # Individual diff samples remain observations, not an atomic tree.
+      case H.Scanner.work_changes(project, registry, true) do
+        {:ok, ^root, ^config, ^facts, ^paths, ^head} ->
+          manifest = %{
+            project_id: project,
+            head: head,
+            resources: active |> Enum.uniq() |> Enum.sort() |> Enum.take(2048),
+            complete:
+              length(active) == length(paths) and length(active) <= 2048 and
+                (active != [] or
+                   Enum.all?(~w(staged modified untracked conflicted), &(facts[&1] == 0)))
+          }
 
-            {:ok, samples, next_cursor, status, facts, manifest}
+          {:ok, samples, next_cursor, status, facts, manifest}
 
-          _ ->
-            {:error, :working_snapshot_changed}
-        end
-      else
-        {:ok, samples, next_cursor, status, facts, active}
+        _ ->
+          {:error, :working_snapshot_changed}
       end
     else
       false -> {:error, :invalid_grant_or_helper}
@@ -318,10 +287,8 @@ defmodule NookDesktop.JarvisHost.Work do
     :exit, _ -> {:error, :work_registry_unavailable}
   end
 
-  defp permitted(registry, project, scope) do
-    request = if scope == :checkout, do: :checkout_permission, else: :work_permission
-
-    case GenServer.call(registry, {request, project}, 2_000) do
+  defp permitted(registry, project) do
+    case GenServer.call(registry, {:checkout_permission, project}, 2_000) do
       :allowed -> :ok
       _ -> {:error, :work_permission_denied}
     end
@@ -332,59 +299,10 @@ defmodule NookDesktop.JarvisHost.Work do
   def acquire_history(project, previous, registry, progress \\ nil, recovery_bases \\ []) do
     Process.flag(:sensitive, true)
 
-    with :ok <- permitted(registry, project, :checkout),
+    with :ok <- permitted(registry, project),
          {:ok, root, config, facts, chain, remaining} <-
            history_target(project, previous, registry, progress, recovery_bases) do
-      case chain do
-        [] ->
-          {:ok, nil, 0}
-
-        [{commit, parent} | rest] ->
-          with {:ok, paths} <-
-                 H.Scanner.history_step(
-                   :commit_paths,
-                   H.Scanner.commit_paths(root, config, commit)
-                 ),
-               {:ok, offset} <-
-                 H.Scanner.history_step(:page_position, page_offset(paths, progress)),
-               :ok <- permitted(registry, project, :checkout),
-               {:ok, sample} <-
-                 H.Scanner.history_step(
-                   :commit_patch,
-                   commit_sample(
-                     project,
-                     root,
-                     config,
-                     commit,
-                     parent,
-                     paths,
-                     facts,
-                     registry,
-                     offset
-                   )
-                 ),
-               :ok <- permitted(registry, project, :checkout),
-               :ok <- unchanged_scope(registry, project, root, config) do
-            coverage = sample["coverage"]
-
-            Trace.emit(:history_page, %{
-              component: :work,
-              project: project,
-              commit: commit,
-              parent: parent,
-              offset: offset,
-              paths: coverage["paths"],
-              examined: coverage["examined"],
-              included: coverage["included"],
-              withheld: coverage["withheld"],
-              remaining: coverage["remaining"],
-              partial: coverage["partial"],
-              status: :acquired
-            })
-
-            {:ok, sample, remaining + length(rest)}
-          end
-      end
+      read_history_page(chain, project, registry, root, config, facts, progress, remaining)
     end
   rescue
     error ->
@@ -407,7 +325,7 @@ defmodule NookDesktop.JarvisHost.Work do
       }) do
     Process.flag(:sensitive, true)
 
-    with :ok <- permitted(registry, project, :checkout),
+    with :ok <- permitted(registry, project),
          {:ok, root, config, facts} <- retained_history_scope(project, frontier, registry, commit),
          {:ok, ^parent} <- H.Scanner.parent_at(root, config, commit),
          {:ok, paths} <-
@@ -415,13 +333,22 @@ defmodule NookDesktop.JarvisHost.Work do
          true <-
            (length(paths) == count and offset >= 0 and offset < count) ||
              {:error, :history_page_changed},
-         :ok <- permitted(registry, project, :checkout),
+         :ok <- permitted(registry, project),
          {:ok, sample} <-
            H.Scanner.history_step(
              :commit_patch,
-             commit_sample(project, root, config, commit, parent, paths, facts, registry, offset)
+             commit_sample(
+               project,
+               root,
+               config,
+               {commit, parent},
+               paths,
+               facts,
+               registry,
+               offset
+             )
            ),
-         :ok <- permitted(registry, project, :checkout),
+         :ok <- permitted(registry, project),
          :ok <- unchanged_scope(registry, project, root, config) do
       coverage = sample["coverage"]
 
@@ -465,7 +392,7 @@ defmodule NookDesktop.JarvisHost.Work do
       }) do
     Process.flag(:sensitive, true)
 
-    with :ok <- permitted(registry, project, :checkout),
+    with :ok <- permitted(registry, project),
          {:ok, root, config, facts, []} <-
            H.Scanner.history(project, frontier, registry, frontier),
          {:ok, _distance} <- H.Scanner.first_parent_distance(root, config, frontier, child),
@@ -473,10 +400,10 @@ defmodule NookDesktop.JarvisHost.Work do
          {:ok, parent} <- H.Scanner.parent_at(root, config, commit),
          {:ok, paths} <- H.Scanner.commit_paths(root, config, commit),
          true <- (is_nil(count) or count == length(paths)) and offset <= length(paths),
-         :ok <- permitted(registry, project, :checkout),
+         :ok <- permitted(registry, project),
          {:ok, sample} <-
-           commit_sample(project, root, config, commit, parent, paths, facts, registry, offset),
-         :ok <- permitted(registry, project, :checkout),
+           commit_sample(project, root, config, {commit, parent}, paths, facts, registry, offset),
+         :ok <- permitted(registry, project),
          :ok <- unchanged_scope(registry, project, root, config) do
       {:ok, sample}
     else
@@ -556,12 +483,7 @@ defmodule NookDesktop.JarvisHost.Work do
       if distance == 0 do
         {:ok, root, config, facts, [], 0}
       else
-        with {:ok, next} <- H.Scanner.ancestor_at(root, config, head, distance - 1),
-             {:ok, ^previous} <- H.Scanner.parent_at(root, config, next) do
-          {:ok, root, config, facts, [{next, previous}], distance - 1}
-        else
-          _ -> original_error
-        end
+        recover_history_target(root, config, head, distance, previous, facts, original_error)
       end
     else
       _ -> reconcile_history(project, previous, registry, recovery_bases, original_error)
@@ -572,11 +494,11 @@ defmodule NookDesktop.JarvisHost.Work do
   # window contains a fully admitted retained base. Never drop the old
   # frontier on an unknown gap, a moved HEAD, or a partial historical page.
   defp reconcile_history(project, previous, registry, bases, original_error) do
-    with :ok <- permitted(registry, project, :checkout),
+    with :ok <- permitted(registry, project),
          {:ok, root, config, _facts, chain} <- H.Scanner.history(project, nil, registry),
          {:ok, base, head} <- verified_recovery_base(root, config, chain, previous, bases),
          {:ok, ^root, ^config, _facts, []} <- H.Scanner.history(project, head, registry, head),
-         :ok <- permitted(registry, project, :checkout),
+         :ok <- permitted(registry, project),
          :ok <- unchanged_scope(registry, project, root, config) do
       Trace.emit(:history_chain, %{
         component: :work,
@@ -621,10 +543,7 @@ defmodule NookDesktop.JarvisHost.Work do
         {:error, :frontier_still_reachable}
 
       true ->
-        case Enum.find(Enum.reverse(chain), fn {commit, _} -> commit in bases end) do
-          {base, _} -> {:ok, base, elem(List.last(chain), 0)}
-          nil -> {:error, :no_verified_retained_base}
-        end
+        select_base(chain, bases)
     end
   end
 
@@ -640,10 +559,7 @@ defmodule NookDesktop.JarvisHost.Work do
         result =
           Enum.take(bases, 64)
           |> Enum.reduce([], fn base, acc ->
-            case H.Scanner.first_parent_distance(root, config, head, base) do
-              {:ok, distance} -> [{distance, base} | acc]
-              _ -> acc
-            end
+            verify_distance(root, config, head, base, acc)
           end)
           |> Enum.min(fn -> nil end)
 
@@ -665,7 +581,7 @@ defmodule NookDesktop.JarvisHost.Work do
       else: {:error, :history_page_changed}
   end
 
-  defp commit_sample(project, root, config, commit, parent, paths, facts, registry, offset) do
+  defp commit_sample(project, root, config, {commit, parent}, paths, facts, registry, offset) do
     selected = paths |> Enum.sort() |> Enum.slice(offset, @commit_page_size)
 
     with {:ok, included} <- commit_patches(selected, project, root, config, commit, registry) do
@@ -674,11 +590,7 @@ defmodule NookDesktop.JarvisHost.Work do
       budget = max(1, div(3400, max(1, length(included))))
 
       parts =
-        Enum.map(included, fn {relative, raw} ->
-          limit = max(1, budget - byte_size(relative) - 40)
-          text = if byte_size(raw) <= limit, do: raw, else: clip_commit(raw, limit)
-          {"Resource: " <> relative <> "\n" <> text <> "\n", text != raw}
-        end)
+        clip_patches(included, budget)
 
       examined = length(selected)
       remaining = length(paths) - offset - examined
@@ -738,60 +650,9 @@ defmodule NookDesktop.JarvisHost.Work do
   defp commit_patches(paths, project, root, config, commit, registry) do
     result =
       Enum.reduce_while(paths, {:ok, []}, fn relative, {:ok, included} ->
-        case permitted(registry, project, :checkout) do
+        case permitted(registry, project) do
           :ok ->
-            if safe_project_path?(relative) do
-              result =
-                Trace.with_context(%{resource: resource_id(project, relative)}, fn ->
-                  H.Scanner.commit_diff(root, config, commit, relative)
-                end)
-
-              case result do
-                {:ok, raw} ->
-                  if safe_acquired?(raw) and String.contains?(raw, "\n@@") do
-                    {:cont, {:ok, [{relative, raw} | included]}}
-                  else
-                    Trace.emit(:history_page, %{
-                      component: :work,
-                      stage: :patch,
-                      project: project,
-                      commit: commit,
-                      resource: resource_id(project, relative),
-                      status: :withheld,
-                      reason: :text_policy_or_no_hunk
-                    })
-
-                    {:cont, {:ok, included}}
-                  end
-
-                {:error, :output_limit} ->
-                  Trace.emit(:history_page, %{
-                    component: :work,
-                    stage: :patch,
-                    project: project,
-                    commit: commit,
-                    resource: resource_id(project, relative),
-                    status: :withheld,
-                    reason: :output_limit
-                  })
-
-                  {:cont, {:ok, included}}
-
-                {:error, reason} ->
-                  {:halt, {:error, reason}}
-              end
-            else
-              Trace.emit(:history_page, %{
-                component: :work,
-                stage: :patch,
-                project: project,
-                commit: commit,
-                status: :withheld,
-                reason: :resource_path_policy
-              })
-
-              {:cont, {:ok, included}}
-            end
+            read_patch(relative, project, root, config, commit, included)
 
           {:error, _} = error ->
             {:halt, error}
@@ -821,12 +682,7 @@ defmodule NookDesktop.JarvisHost.Work do
   defp tracked_diff(root, config, relative, facts) do
     if facts["staged"] > 0 do
       with {:ok, {staged, unstaged}} <- H.Scanner.split_diff(root, config, relative) do
-        if staged == "",
-          do: {:ok, unstaged},
-          else:
-            {:ok,
-             "Staged (HEAD to index):\n" <>
-               staged <> "\nUnstaged (index to worktree):\n" <> unstaged}
+        combine_diffs(staged, unstaged)
       end
     else
       H.Scanner.work_diff(root, config, relative)
@@ -889,7 +745,7 @@ defmodule NookDesktop.JarvisHost.Work do
     path = request["label"]
 
     with true <- safe_project_path?(path) || {:error, :resource_withheld},
-         :ok <- permitted(registry, project, :checkout),
+         :ok <- permitted(registry, project),
          {:ok, root, config, facts, []} <-
            H.Scanner.history(project, frontier, registry, frontier),
          {:ok, raw} <- investigation_read(root, config, facts, frontier, request),
@@ -903,14 +759,13 @@ defmodule NookDesktop.JarvisHost.Work do
              {:error, :resource_changed},
          offset = request["offset"],
          true <-
-           (is_integer(offset) and offset >= 0 and offset < byte_size(raw)) ||
-             {:error, :invalid_chunk},
+           valid_offset?(offset, raw),
          text =
            raw
            |> binary_part(offset, min(@project_excerpt_bytes, byte_size(raw) - offset))
            |> trim_utf8_end(),
          true <- byte_size(text) > 0 || {:error, :invalid_chunk},
-         :ok <- permitted(registry, project, :checkout),
+         :ok <- permitted(registry, project),
          :ok <- unchanged_scope(registry, project, root, config),
          {:ok, ^root, ^config, _, []} <- H.Scanner.history(project, frontier, registry, frontier) do
       {:ok,
@@ -969,4 +824,202 @@ defmodule NookDesktop.JarvisHost.Work do
     do: H.Process.run(helper, ["--jarvis-work-read", root, relative], timeout: 3_000)
 
   defp hash(text), do: Base.encode16(:crypto.hash(:sha256, text), case: :lower)
+
+  defp read_selected_paths(selected, project, registry, root, config, facts) do
+    Enum.map(selected, &read_selected_path(&1, project, registry, root, config, facts))
+  end
+
+  defp recover_history_target(root, config, head, distance, previous, facts, original_error) do
+    with {:ok, next} <- H.Scanner.ancestor_at(root, config, head, distance - 1),
+         {:ok, ^previous} <- H.Scanner.parent_at(root, config, next) do
+      {:ok, root, config, facts, [{next, previous}], distance - 1}
+    else
+      _ -> original_error
+    end
+  end
+
+  defp select_base(chain, bases) do
+    case Enum.find(Enum.reverse(chain), fn {commit, _} -> commit in bases end) do
+      {base, _} -> {:ok, base, elem(List.last(chain), 0)}
+      nil -> {:error, :no_verified_retained_base}
+    end
+  end
+
+  defp verify_distance(root, config, head, base, acc) do
+    case H.Scanner.first_parent_distance(root, config, head, base) do
+      {:ok, distance} -> [{distance, base} | acc]
+      _ -> acc
+    end
+  end
+
+  defp clip_patches(included, budget) do
+    Enum.map(included, fn {relative, raw} ->
+      limit = max(1, budget - byte_size(relative) - 40)
+      text = if byte_size(raw) <= limit, do: raw, else: clip_commit(raw, limit)
+      {"Resource: " <> relative <> "\n" <> text <> "\n", text != raw}
+    end)
+  end
+
+  defp collect_patch(result, relative, included, project, commit) do
+    case result do
+      {:ok, raw} ->
+        if safe_acquired?(raw) and String.contains?(raw, "\n@@") do
+          {:cont, {:ok, [{relative, raw} | included]}}
+        else
+          Trace.emit(:history_page, %{
+            component: :work,
+            stage: :patch,
+            project: project,
+            commit: commit,
+            resource: resource_id(project, relative),
+            status: :withheld,
+            reason: :text_policy_or_no_hunk
+          })
+
+          {:cont, {:ok, included}}
+        end
+
+      {:error, :output_limit} ->
+        Trace.emit(:history_page, %{
+          component: :work,
+          stage: :patch,
+          project: project,
+          commit: commit,
+          resource: resource_id(project, relative),
+          status: :withheld,
+          reason: :output_limit
+        })
+
+        {:cont, {:ok, included}}
+
+      {:error, reason} ->
+        {:halt, {:error, reason}}
+    end
+  end
+
+  defp combine_diffs(staged, unstaged) do
+    if staged == "",
+      do: {:ok, unstaged},
+      else:
+        {:ok,
+         "Staged (HEAD to index):\n" <>
+           staged <> "\nUnstaged (index to worktree):\n" <> unstaged}
+  end
+
+  defp valid_offset?(offset, raw) do
+    (is_integer(offset) and offset >= 0 and offset < byte_size(raw)) ||
+      {:error, :invalid_chunk}
+  end
+
+  defp read_patch(relative, project, root, config, commit, included) do
+    if safe_project_path?(relative) do
+      result =
+        Trace.with_context(%{resource: resource_id(project, relative)}, fn ->
+          H.Scanner.commit_diff(root, config, commit, relative)
+        end)
+
+      collect_patch(result, relative, included, project, commit)
+    else
+      Trace.emit(:history_page, %{
+        component: :work,
+        stage: :patch,
+        project: project,
+        commit: commit,
+        status: :withheld,
+        reason: :resource_path_policy
+      })
+
+      {:cont, {:ok, included}}
+    end
+  end
+
+  defp selection_status(samples, errors, paths) do
+    cond do
+      samples != [] and errors == [] -> :sample_admitted
+      samples != [] -> {:partial_samples, length(samples), Enum.frequencies(errors)}
+      paths == [] -> :no_changed_files
+      errors != [] and Enum.all?(errors, &(&1 == :resource_withheld)) -> :resource_withheld
+      errors != [] -> {:resource_unavailable, Enum.frequencies(errors)}
+      true -> :resource_withheld
+    end
+  end
+
+  defp read_history_page([], _, _, _, _, _, _, _), do: {:ok, nil, 0}
+
+  defp read_history_page(
+         [{commit, parent} | rest],
+         project,
+         registry,
+         root,
+         config,
+         facts,
+         progress,
+         remaining
+       ) do
+    with {:ok, paths} <-
+           H.Scanner.history_step(
+             :commit_paths,
+             H.Scanner.commit_paths(root, config, commit)
+           ),
+         {:ok, offset} <-
+           H.Scanner.history_step(:page_position, page_offset(paths, progress)),
+         :ok <- permitted(registry, project),
+         {:ok, sample} <-
+           H.Scanner.history_step(
+             :commit_patch,
+             commit_sample(
+               project,
+               root,
+               config,
+               {commit, parent},
+               paths,
+               facts,
+               registry,
+               offset
+             )
+           ),
+         :ok <- permitted(registry, project),
+         :ok <- unchanged_scope(registry, project, root, config) do
+      coverage = sample["coverage"]
+
+      Trace.emit(:history_page, %{
+        component: :work,
+        project: project,
+        commit: commit,
+        parent: parent,
+        offset: offset,
+        paths: coverage["paths"],
+        examined: coverage["examined"],
+        included: coverage["included"],
+        withheld: coverage["withheld"],
+        remaining: coverage["remaining"],
+        partial: coverage["partial"],
+        status: :acquired
+      })
+
+      {:ok, sample, remaining + length(rest)}
+    end
+  end
+
+  defp read_selected_path({relative, kind}, project, registry, root, config, facts) do
+    result =
+      Trace.with_context(%{resource: resource_id(project, relative)}, fn ->
+        with :ok <- permitted(registry, project) do
+          project_read(project, root, config, relative, kind, facts)
+        end
+      end)
+
+    Trace.emit(
+      :history_page,
+      Map.merge(Trace.outcome(result), %{
+        component: :work,
+        stage: :working_resource,
+        project: project,
+        resource: resource_id(project, relative),
+        kind: kind
+      })
+    )
+
+    result
+  end
 end

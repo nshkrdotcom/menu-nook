@@ -172,16 +172,14 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
     manifest_path = Path.join(config.dir, "journal-profile.json")
     db_path = Path.join(config.dir, "journal.sqlite3")
 
-    cond do
-      F.absent?(guard_path) and F.absent?(manifest_path) and F.absent?(db_path) and
-          F.absent?(Path.join(config.dir, "identity.key")) ->
-        create(config, db_path)
-
-      true ->
-        case object(config, config.guard_dir, "guard") do
-          {:ok, %{"phase" => "creating"} = guard} -> resume_creation(config, db_path, guard)
-          _ -> reopen(config, db_path)
-        end
+    if F.absent?(guard_path) and F.absent?(manifest_path) and F.absent?(db_path) and
+         F.absent?(Path.join(config.dir, "identity.key")) do
+      create(config, db_path)
+    else
+      case object(config, config.guard_dir, "guard") do
+        {:ok, %{"phase" => "creating"} = guard} -> resume_creation(config, db_path, guard)
+        _ -> reopen(config, db_path)
+      end
     end
   rescue
     _ -> {:error, :recovery_required}
@@ -285,9 +283,7 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
           identity = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
           guard = put_in(guard["pending"]["identity"], hash(identity))
 
-          with :ok <- F.write(c, c.guard_dir, "guard", JSON.encode!(guard)),
-               :ok <- F.write(c, c.dir, "identity", identity),
-               do: {:ok, identity, guard}
+          persist_identity(c, guard, identity)
         else
           {:error, :recovery_required}
         end
@@ -298,11 +294,7 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
     with {:ok, path} <- F.path(c.dir, selector) do
       if F.absent?(path),
         do: F.write(c, c.dir, selector, bytes),
-        else:
-          if(F.read(c, c.dir, selector) == {:ok, bytes},
-            do: :ok,
-            else: {:error, :recovery_required}
-          )
+        else: verify_existing(c, selector, bytes)
     end
   end
 
@@ -329,12 +321,10 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
            :ok <- Database.seal(stage),
            :ok <- inspect.(stage),
            true <- F.absent?(active),
-           :ok <- File.rename(stage, active),
-           do: :ok
+           do: File.rename(stage, active)
     else
       with true <- Enum.all?(["", "-wal", "-shm", "-journal"], &F.absent?(stage <> &1)),
-           :ok <- inspect.(active),
-           do: :ok
+           do: inspect.(active)
     end
   end
 
@@ -344,18 +334,7 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
     else
       result =
         Enum.reduce_while(["-shm", "-wal", "-journal", ""], :ok, fn suffix, :ok ->
-          case File.lstat(stage <> suffix) do
-            {:error, :enoent} ->
-              {:cont, :ok}
-
-            {:ok, %{type: :regular, links: 1}} ->
-              if File.rm(stage <> suffix) == :ok,
-                do: {:cont, :ok},
-                else: {:halt, {:error, :recovery_required}}
-
-            _ ->
-              {:halt, {:error, :recovery_required}}
-          end
+          remove_stage_file(stage, suffix)
         end)
 
       with :ok <- result, do: Database.create(stage, p)
@@ -412,9 +391,10 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
              expected.revision
            ),
          {:ok, db} <- Database.open(db_path) do
+      p = %{expected | db: db, guard: guard["token"]}
+
       result =
-        with p = %{expected | db: db, guard: guard["token"]},
-             {:ok, p} <- recover_guard(c, p, guard),
+        with {:ok, p} <- recover_guard(c, p, guard),
              {:ok, %{revision: 1, digest: digest}} <- Jarvis.Journal.selection(p),
              true <- digest == p.digest do
           {:ok, p}
@@ -479,9 +459,7 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
   defp matching?(guard, manifest) do
     keys = ~w(format profile create_id)
 
-    map_size(manifest) == 7 and guard["format"] == @format and
-      is_integer(guard["floor_us"]) and guard["floor_us"] >= 0 and
-      Enum.all?(~w(profile store token create_id), &id?(guard[&1])) and id?(manifest["token"]) and
+    valid_manifest?(manifest, guard) and
       id?(manifest["store"]) and
       Map.take(guard, keys) == Map.take(manifest, keys) and
       Enum.all?(~w(snapshot identity), &digest?(manifest[&1])) and valid_phase?(guard, manifest)
@@ -571,4 +549,38 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
   defp hash(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
   defp id?(s), do: is_binary(s) and Regex.match?(~r/\A[0-9a-f]{32}\z/, s)
   defp digest?(s), do: is_binary(s) and Regex.match?(~r/\A[0-9a-f]{64}\z/, s)
+
+  defp persist_identity(c, guard, identity) do
+    with :ok <- F.write(c, c.guard_dir, "guard", JSON.encode!(guard)),
+         :ok <- F.write(c, c.dir, "identity", identity),
+         do: {:ok, identity, guard}
+  end
+
+  defp verify_existing(c, selector, bytes) do
+    if(F.read(c, c.dir, selector) == {:ok, bytes},
+      do: :ok,
+      else: {:error, :recovery_required}
+    )
+  end
+
+  defp remove_stage_file(stage, suffix) do
+    case File.lstat(stage <> suffix) do
+      {:error, :enoent} ->
+        {:cont, :ok}
+
+      {:ok, %{type: :regular, links: 1}} ->
+        if File.rm(stage <> suffix) == :ok,
+          do: {:cont, :ok},
+          else: {:halt, {:error, :recovery_required}}
+
+      _ ->
+        {:halt, {:error, :recovery_required}}
+    end
+  end
+
+  defp valid_manifest?(manifest, guard) do
+    map_size(manifest) == 7 and guard["format"] == @format and
+      is_integer(guard["floor_us"]) and guard["floor_us"] >= 0 and
+      Enum.all?(~w(profile store token create_id), &id?(guard[&1])) and id?(manifest["token"])
+  end
 end

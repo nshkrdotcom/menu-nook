@@ -4,10 +4,7 @@ defmodule NookDesktop.JarvisHost.World do
   @doc "No background route without an armed pin, explicit opt-in and a qualified local model."
   def background_route(routes, model, automatic?, armed?) do
     if automatic? and armed? and is_binary(model) do
-      Enum.find_value(routes, fn route ->
-        if route["model"] == model and route["mode"] == "local" and route["structured"] == true,
-          do: route["id"]
-      end)
+      find_route(routes, model)
     end
   end
 
@@ -167,5 +164,12 @@ defmodule NookDesktop.JarvisHost.World do
     work = Enum.filter(rows, &(get_in(&1, ["context", "purpose"]) == "interpret_work"))
     chosen = if work == [], do: rows, else: work
     %{latest: List.first(chosen), accepted: Enum.find(chosen, &(&1["status"] == "accepted"))}
+  end
+
+  defp find_route(routes, model) do
+    Enum.find_value(routes, fn route ->
+      if route["model"] == model and route["mode"] == "local" and route["structured"] == true,
+        do: route["id"]
+    end)
   end
 end

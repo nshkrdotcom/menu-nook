@@ -1,4 +1,5 @@
 defmodule NookDesktop.CaptureEvent do
+  @moduledoc "Presentation of generic dashboard capture events."
   import Bitwise
 
   @keys %{

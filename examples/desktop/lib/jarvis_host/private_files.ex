@@ -22,13 +22,7 @@ defmodule NookDesktop.JarvisHost.PrivateFiles do
     with {:ok, path} <- path(root, selector) do
       case :os.type() do
         {:win32, _} ->
-          case H.Process.run(config.helper, ["--jarvis-private-write", root, selector],
-                 input: Integer.to_string(byte_size(bytes)) <> "\n" <> bytes,
-                 timeout: 3_000
-               ) do
-            {:ok, ^bytes} -> :ok
-            _ -> {:error, :publication_uncertain}
-          end
+          publish_windows(config, root, selector, bytes)
 
         _ ->
           local_write(path, selector, bytes)
@@ -37,46 +31,51 @@ defmodule NookDesktop.JarvisHost.PrivateFiles do
   end
 
   def path(root, selector) do
-    name =
-      case selector do
-        "manifest" ->
-          "journal-profile.json"
+    resolve_path(file_name(selector), root)
+  end
 
-        "backup-manifest" ->
-          "backup.json"
+  defp file_name("manifest") do
+    "journal-profile.json"
+  end
 
-        "backup-settings" ->
-          "settings.json"
+  defp file_name("backup-manifest") do
+    "backup.json"
+  end
 
-        "backup-locators" ->
-          "locators.json"
+  defp file_name("backup-settings") do
+    "settings.json"
+  end
 
-        "identity" ->
-          "identity.key"
+  defp file_name("backup-locators") do
+    "locators.json"
+  end
 
-        "guard" ->
-          "guard.json"
+  defp file_name("identity") do
+    "identity.key"
+  end
 
-        "profile" ->
-          "profile.json"
+  defp file_name("guard") do
+    "guard.json"
+  end
 
-        "memory-key" ->
-          "hindsight.key"
+  defp file_name("profile") do
+    "profile.json"
+  end
 
-        "editor-" <> id ->
-          if Regex.match?(~r/\A[0-9a-f]{32}\z/, id), do: "delivery/editor-" <> id <> ".page"
+  defp file_name("memory-key") do
+    "hindsight.key"
+  end
 
-        "export-" <> id ->
-          if Regex.match?(~r/\A[0-9a-f]{32}\z/, id), do: "imports/" <> id <> ".json"
+  defp file_name("editor-" <> id) do
+    if Regex.match?(~r/\A[0-9a-f]{32}\z/, id), do: "delivery/editor-" <> id <> ".page"
+  end
 
-        digest ->
-          if is_binary(digest) and Regex.match?(~r/\A[0-9a-f]{64}\z/, digest),
-            do: "settings/" <> digest <> ".json"
-      end
+  defp file_name("export-" <> id) do
+    if Regex.match?(~r/\A[0-9a-f]{32}\z/, id), do: "imports/" <> id <> ".json"
+  end
 
-    if name && Path.type(root) == :absolute,
-      do: {:ok, Path.join(root, name)},
-      else: {:error, :unsafe_file}
+  defp file_name(digest) do
+    settings_name(digest)
   end
 
   defp local_read(path) do
@@ -121,5 +120,26 @@ defmodule NookDesktop.JarvisHost.PrivateFiles do
 
   defp private_directory?(path) do
     match?({:ok, %{type: :directory, mode: mode}} when band(mode, 0o077) == 0, File.lstat(path))
+  end
+
+  defp publish_windows(config, root, selector, bytes) do
+    case H.Process.run(config.helper, ["--jarvis-private-write", root, selector],
+           input: Integer.to_string(byte_size(bytes)) <> "\n" <> bytes,
+           timeout: 3_000
+         ) do
+      {:ok, ^bytes} -> :ok
+      _ -> {:error, :publication_uncertain}
+    end
+  end
+
+  defp settings_name(digest) do
+    if is_binary(digest) and Regex.match?(~r/\A[0-9a-f]{64}\z/, digest),
+      do: "settings/" <> digest <> ".json"
+  end
+
+  defp resolve_path(name, root) do
+    if name && Path.type(root) == :absolute,
+      do: {:ok, Path.join(root, name)},
+      else: {:error, :unsafe_file}
   end
 end

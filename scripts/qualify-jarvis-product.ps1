@@ -18,7 +18,7 @@ $vars = @('Path','MIX_HOME','MIX_ENV','MIX_TARGET',
     'NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED','NOOK_JARVIS_AUTO_BRIEF',
     'NOOK_JARVIS_SMOKE_CHECKOUT','NOOK_JARVIS_SMOKE_PRIVATE_PARENT',
     'NOOK_JARVIS_PREVIOUS_FIXTURE',
-    'NOOK_JARVIS_TEST_GIT','NOOK_JARVIS_TEST_NATIVE',
+    'NOOK_TEST_HELPER',
     'NOOK_JARVIS_PRODUCT_SCOPES','NOOK_JARVIS_PRODUCT_AUTHORITY','NOOK_JARVIS_QUALIFICATION_RECEIPTS')
 $saved = @{}
 foreach ($v in $vars) { $saved[$v] = [Environment]::GetEnvironmentVariable($v, 'Process') }
@@ -204,8 +204,7 @@ try {
     $env:NOOK_JARVIS_DB = Join-Path $smokeProfile 'jarvis.sqlite3'
     $env:NOOK_JARVIS_NATIVE = $native
     $env:NOOK_JARVIS_GIT = $git
-    $env:NOOK_JARVIS_TEST_GIT = $git
-    $env:NOOK_JARVIS_TEST_NATIVE = $native
+    $env:NOOK_TEST_HELPER = $native
     $env:NOOK_JARVIS_SMOKE_CHECKOUT = $fixture
     $env:NOOK_JARVIS_SMOKE_PRIVATE_PARENT = $private
     $env:NOOK_JARVIS_OLLAMA_MODEL = $model
@@ -218,7 +217,7 @@ try {
         Check-Exit 'Staged dependencies'
         & $mix compile --warnings-as-errors
         Check-Exit 'Host test compilation'
-        & $mix test --include real_checkout --warnings-as-errors
+        & $mix test --include live --include slow --warnings-as-errors
         Check-Exit 'Host and native checkout regressions'
         Gate $stage
         if ($PreviousFixture) {

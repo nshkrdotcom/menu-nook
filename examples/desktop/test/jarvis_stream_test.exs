@@ -43,33 +43,31 @@ defmodule NookDesktop.JarvisStreamTest do
   end
 end
 
-if Code.ensure_loaded?(Jarvis) do
-  defmodule NookDesktop.JarvisBridgeTest do
-    use ExUnit.Case, async: false
-    alias NookDesktop.JarvisBridge, as: Bridge
+defmodule NookDesktop.JarvisBridgeTest do
+  use ExUnit.Case, async: true
+  alias NookDesktop.JarvisBridge, as: Bridge
 
-    test "serialized owner, pause epoch and reconnect maintain bounded history" do
-      server = start_supervised!({Jarvis, sources: ["desktop"], projects: ["work"]})
-      start_supervised!({Bridge, server: server, project: "work"})
-      assert :ok = Bridge.open(self())
+  test "serialized owner, pause epoch and reconnect maintain bounded history" do
+    server = start_supervised!({Jarvis, sources: ["desktop"], projects: ["work"]})
+    bridge = start_supervised!({Bridge, server: server, project: "work"})
+    assert :ok = Bridge.open(bridge)
 
-      assert {:ok, %{state: "active", brief: "none", commentary: ""}} =
-               Bridge.sample(self(), 1, "active")
+    assert {:ok, %{state: "active", brief: "none", commentary: ""}} =
+             Bridge.sample(bridge, 1, "active")
 
-      assert {:error, :not_owner} =
-               Task.await(Task.async(fn -> Bridge.sample(self(), 1, "active") end))
+    assert {:error, :not_owner} =
+             Task.await(Task.async(fn -> Bridge.sample(bridge, 1, "active") end))
 
-      assert {:ok, %{state: "paused"}} = Bridge.sample(self(), 2, "paused")
+    assert {:ok, %{state: "paused"}} = Bridge.sample(bridge, 2, "paused")
 
-      assert {:ok, [%{"project_id" => "work", "reason" => "disconnect"}]} =
-               Jarvis.activity_history(server, "work")
+    assert {:ok, [%{"project_id" => "work", "reason" => "disconnect"}]} =
+             Jarvis.activity_history(server, "work")
 
-      assert {:ok, %{state: "active"}} = Bridge.sample(self(), 3, "active")
-      assert {:ok, %{state: "idle"}} = Bridge.sample(self(), 3, "idle")
-      assert :ok = Bridge.close(self())
-      assert {:error, :not_owner} = Bridge.sample(self(), 3, "active")
-      assert :ok = Bridge.open(self())
-      assert {:ok, %{state: "paused"}} = Bridge.sample(self(), 0, "paused")
-    end
+    assert {:ok, %{state: "active"}} = Bridge.sample(bridge, 3, "active")
+    assert {:ok, %{state: "idle"}} = Bridge.sample(bridge, 3, "idle")
+    assert :ok = Bridge.close(bridge)
+    assert {:error, :not_owner} = Bridge.sample(bridge, 3, "active")
+    assert :ok = Bridge.open(bridge)
+    assert {:ok, %{state: "paused"}} = Bridge.sample(bridge, 0, "paused")
   end
 end

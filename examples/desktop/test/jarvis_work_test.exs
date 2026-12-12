@@ -141,159 +141,171 @@ defmodule NookDesktop.JarvisWorkTest do
   end
 end
 
-if Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
-  defmodule NookDesktop.JarvisCheckoutWorkTest do
-    use ExUnit.Case, async: false
-    alias NookDesktop.JarvisHost, as: H
-    alias Exqlite.Sqlite3, as: SQL
+defmodule NookDesktop.JarvisCheckoutWorkTest do
+  use ExUnit.Case, async: true
+  alias NookDesktop.JarvisHost, as: H
+  alias Exqlite.Sqlite3, as: SQL
 
-    test "project permission is separate, persists, and cannot authorize an unknown project" do
-      dir = Path.join(System.tmp_dir!(), "nook-work-permission-" <> H.id())
-      File.mkdir!(dir)
-      on_exit(fn -> File.rm_rf!(dir) end)
-      {:ok, db} = SQL.open(Path.join(dir, "projects.sqlite3"))
+  test "checkout permission persists, and cannot authorize an unknown project" do
+    dir = Path.join(System.tmp_dir!(), "nook-work-permission-" <> H.id())
+    File.mkdir!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    {:ok, db} = SQL.open(Path.join(dir, "projects.sqlite3"))
 
-      :ok =
-        SQL.execute(
-          db,
-          "CREATE TABLE projects(id TEXT PRIMARY KEY,path TEXT UNIQUE NOT NULL,forgetting INTEGER NOT NULL DEFAULT 0); INSERT INTO projects(id,path) VALUES ('work','fixture');"
+    :ok =
+      SQL.execute(
+        db,
+        "CREATE TABLE projects(id TEXT PRIMARY KEY,path TEXT UNIQUE NOT NULL,forgetting INTEGER NOT NULL DEFAULT 0); INSERT INTO projects(id,path) VALUES ('work','fixture');"
+      )
+
+    :ok = SQL.close(db)
+    config = %{dir: dir, git: nil, model: nil, helper: nil}
+    config = Map.merge(config, %{registry_name: nil, checkout_owner: self()})
+    registry = start_supervised!({H.Registry, config})
+    assert H.Registry.checkout_policy(registry).projects == []
+
+    {ids, logs} =
+      ExUnit.CaptureLog.with_log(fn ->
+        send(registry, {:unexpected, "fixture-private-payload"})
+        H.Registry.ids(registry)
+      end)
+
+    assert ids == ["work"]
+    assert logs =~ "Jarvis registry received unexpected message in handle_info/2"
+    refute logs =~ "fixture-private-payload"
+    grant = H.Work.project_grant("work")
+    assert {:error, :work_permission_denied} = H.Work.acquire_project(grant, registry, nil)
+    refute "unknown" in H.Registry.checkout_policy(registry).projects
+    assert {:error, :checkout_grant_denied} = H.Registry.checkout_grant(registry, "unknown", true)
+
+    assert {:error, :checkout_grant_denied} =
+             Task.await(Task.async(fn -> H.Registry.checkout_grant(registry, "work", true) end))
+
+    assert :ok = H.Registry.checkout_grant(registry, "work", true)
+    assert "work" in H.Registry.checkout_policy(registry).projects
+    # Permission alone is not a valid checkout. The diagnostic is specific,
+    # and does not contain the registry's private path.
+    assert {:error, {:work_discovery, :checkout, :invalid_checkout}} =
+             H.Work.acquire_project(grant, registry, nil)
+
+    stop_supervised!(H.Registry)
+
+    registry = start_supervised!({H.Registry, config})
+    assert "work" in H.Registry.checkout_policy(registry).projects
+    assert :ok = H.Registry.checkout_grant(registry, "work", false)
+    refute "work" in H.Registry.checkout_policy(registry).projects
+    assert :ok = H.Registry.remove(registry, "work")
+    refute "work" in H.Registry.checkout_policy(registry).projects
+    # Supervisor shutdown must release SQLite before the directory is reused.
+    stop_supervised!(H.Registry)
+    assert {:ok, _} = File.rm_rf(dir)
+    refute File.exists?(dir)
+  end
+
+  @tag :live
+  @tag :slow
+  @tag reason:
+         "Only the Windows helper and a real Git checkout exercise native path validation and process delivery."
+  test "actual Windows helper discovers a changed large tracked file and new file" do
+    assert match?({:win32, _}, :os.type())
+    git = System.fetch_env!("NOOK_JARVIS_GIT")
+    helper = System.fetch_env!("NOOK_TEST_HELPER")
+    dir = Path.join(System.tmp_dir!(), "nook-work-native-" <> H.id())
+    repo = Path.join(dir, "repo")
+    profile = Path.join(dir, "profile")
+    hooks = Path.join(dir, "hooks")
+    Enum.each([repo, profile, hooks], &File.mkdir_p!/1)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    run = fn args ->
+      {_, 0} =
+        System.cmd(
+          git,
+          ["-C", repo, "-c", "core.hooksPath=" <> hooks, "-c", "commit.gpgsign=false" | args],
+          stderr_to_stdout: true,
+          env: [{"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_CONFIG_GLOBAL", "NUL"}]
         )
-
-      :ok = SQL.close(db)
-      config = %{dir: dir, git: nil, model: nil, helper: nil}
-      start_supervised!({H.Registry, config})
-      assert H.Registry.work_permission("work") == :unset
-
-      {ids, logs} =
-        ExUnit.CaptureLog.with_log(fn ->
-          send(H.Registry, {:unexpected, "fixture-private-payload"})
-          H.Registry.ids()
-        end)
-
-      assert ids == ["work"]
-      assert logs =~ "Jarvis registry received unexpected message in handle_info/2"
-      refute logs =~ "fixture-private-payload"
-      grant = H.Work.project_grant("work")
-      assert {:error, :work_permission_denied} = H.Work.acquire_project(grant, H.Registry, nil)
-      assert H.Registry.work_permission("unknown") == :denied
-      assert {:error, :unknown_project} = H.Registry.work_permission("unknown", true)
-      assert :ok = H.Registry.work_permission("work", true)
-      assert H.Registry.work_permission("work") == :allowed
-      # Permission alone is not a valid checkout. The diagnostic is specific,
-      # and does not contain the registry's private path.
-      assert {:error, {:work_discovery, :checkout, :invalid_checkout}} =
-               H.Work.acquire_project(grant, H.Registry, nil)
-
-      stop_supervised!(H.Registry)
-      start_supervised!({H.Registry, config})
-      assert H.Registry.work_permission("work") == :allowed
-      assert :ok = H.Registry.work_permission("work", false)
-      assert H.Registry.work_permission("work") == :denied
-      assert :ok = H.Registry.remove("work")
-      assert H.Registry.work_permission("work") == :denied
-      # Supervisor shutdown must release SQLite before the directory is reused.
-      stop_supervised!(H.Registry)
-      assert {:ok, _} = File.rm_rf(dir)
-      refute File.exists?(dir)
     end
 
-    @tag :real_checkout
-    test "actual Windows helper discovers a changed large tracked file and new file" do
-      assert match?({:win32, _}, :os.type())
-      git = System.fetch_env!("NOOK_JARVIS_TEST_GIT")
-      helper = System.fetch_env!("NOOK_JARVIS_TEST_NATIVE")
-      dir = Path.join(System.tmp_dir!(), "nook-work-native-" <> H.id())
-      repo = Path.join(dir, "repo")
-      profile = Path.join(dir, "profile")
-      hooks = Path.join(dir, "hooks")
-      Enum.each([repo, profile, hooks], &File.mkdir_p!/1)
-      on_exit(fn -> File.rm_rf!(dir) end)
+    run.(["init"])
+    source = String.duplicate("// existing source line\n", 300)
+    File.write!(Path.join(repo, "large.rs"), source <> "fn value() -> i32 { 1 }\n")
+    run.(["add", "large.rs"])
 
-      run = fn args ->
-        {_, 0} =
-          System.cmd(
-            git,
-            ["-C", repo, "-c", "core.hooksPath=" <> hooks, "-c", "commit.gpgsign=false" | args],
-            stderr_to_stdout: true,
-            env: [{"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_CONFIG_GLOBAL", "NUL"}]
-          )
-      end
+    run.([
+      "-c",
+      "user.name=Jarvis Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-m",
+      "fixture"
+    ])
 
-      run.(["init"])
-      source = String.duplicate("// existing source line\n", 300)
-      File.write!(Path.join(repo, "large.rs"), source <> "fn value() -> i32 { 1 }\n")
-      run.(["add", "large.rs"])
+    File.write!(Path.join(repo, "large.rs"), source <> "fn value() -> i32 { 2 }\n")
+    File.write!(Path.join(repo, "new file.md"), String.duplicate("new document line\n", 300))
+    config = %{dir: profile, git: git, model: nil, helper: helper}
+    config = Map.merge(config, %{registry_name: nil, checkout_owner: self()})
+    registry = start_supervised!({H.Registry, config})
+    # The registry traps exits to close SQLite on supervisor shutdown. Its
+    # synchronous scanner must not report normal helper exits as errors.
+    {{:ok, project, :new}, logs} =
+      ExUnit.CaptureLog.with_log(fn ->
+        result = H.Registry.enroll(registry, repo)
+        _ = H.Registry.ids(registry)
+        result
+      end)
 
-      run.([
-        "-c",
-        "user.name=Jarvis Fixture",
-        "-c",
-        "user.email=fixture@example.invalid",
-        "commit",
-        "-m",
-        "fixture"
-      ])
+    refute logs =~ "received unexpected message in handle_info/2"
+    assert {:error, :work_permission_denied} = H.Work.acquire_history(project, nil, registry)
+    assert :ok = H.Registry.checkout_grant(registry, project, true)
+    assert {:ok, historical, 0} = H.Work.acquire_history(project, nil, registry)
+    assert historical["representation"] == "git_commit"
+    assert historical["coverage"]["included"] == 1
+    assert historical["text"] =~ "large.rs"
+    assert Jarvis.Observation.work_sample?(historical)
+    assert {:ok, nil, 0} = H.Work.acquire_history(project, historical["commit"], registry)
+    assert :ok = H.Registry.checkout_grant(registry, project, false)
+    grant = H.Work.project_grant(project)
+    assert {:error, :work_permission_denied} = H.Work.acquire_project(grant, registry, nil)
+    assert :ok = H.Registry.checkout_grant(registry, project, true)
+    assert project in H.Registry.checkout_policy(registry).projects
 
-      File.write!(Path.join(repo, "large.rs"), source <> "fn value() -> i32 { 2 }\n")
-      File.write!(Path.join(repo, "new file.md"), String.duplicate("new document line\n", 300))
-      config = %{dir: profile, git: git, model: nil, helper: helper}
-      start_supervised!({H.Registry, config})
-      # The registry traps exits to close SQLite on supervisor shutdown. Its
-      # synchronous scanner must not report normal helper exits as errors.
-      {{:ok, project, :new}, logs} =
-        ExUnit.CaptureLog.with_log(fn ->
-          result = H.Registry.enroll(repo)
-          _ = H.Registry.ids()
-          result
-        end)
+    # Exercise the actual native status, detailed discovery and diff
+    # boundaries before the integrated worker. A failure identifies the
+    # exact acquisition stage, without exposing private Git output.
+    assert {:ok, root, ^config, facts, paths} = H.Scanner.work_changes(project, registry)
+    assert facts["modified"] == 1
+    assert {"large.rs", :tracked} in paths
+    assert {"new file.md", :untracked} in paths
+    assert {:ok, diff} = H.Scanner.work_diff(root, config, "large.rs")
+    assert diff =~ "+fn value() -> i32 { 2 }"
 
-      refute logs =~ "received unexpected message in handle_info/2"
-      assert {:error, :work_permission_denied} = H.Work.acquire_history(project, nil, H.Registry)
-      assert :ok = H.Registry.checkout_grant(project, true)
-      assert {:ok, historical, 0} = H.Work.acquire_history(project, nil, H.Registry)
-      assert historical["representation"] == "git_commit"
-      assert historical["coverage"]["included"] == 1
-      assert historical["text"] =~ "large.rs"
-      assert Jarvis.Observation.work_sample?(historical)
-      assert {:ok, nil, 0} = H.Work.acquire_history(project, historical["commit"], H.Registry)
-      assert :ok = H.Registry.checkout_grant(project, false)
-      grant = H.Work.project_grant(project)
-      assert {:error, :work_permission_denied} = H.Work.acquire_project(grant, H.Registry, nil)
-      assert :ok = H.Registry.work_permission(project, true)
-      assert H.Registry.work_permission(project) == :allowed
+    assert {:error, {:exit_status, 10}} =
+             H.Process.run(
+               helper,
+               ["--jarvis-work-status", Path.join(dir, "missing-git.exe"), root],
+               report_exit: true
+             )
 
-      # Exercise the actual native status, detailed discovery and diff
-      # boundaries before the integrated worker. A failure identifies the
-      # exact acquisition stage, without exposing private Git output.
-      assert {:ok, root, ^config, facts, paths} = H.Scanner.work_changes(project, H.Registry)
-      assert facts["modified"] == 1
-      assert {"large.rs", :tracked} in paths
-      assert {"new file.md", :untracked} in paths
-      assert {:ok, diff} = H.Scanner.work_diff(root, config, "large.rs")
-      assert diff =~ "+fn value() -> i32 { 2 }"
+    assert {:ok, samples, _, :sample_admitted, _, manifest} =
+             H.Work.acquire_project(grant, registry, nil)
 
-      assert {:error, {:exit_status, 10}} =
-               H.Process.run(
-                 helper,
-                 ["--jarvis-work-status", Path.join(dir, "missing-git.exe"), root],
-                 report_exit: true
-               )
+    assert manifest.project_id == project
+    assert manifest.complete
+    assert manifest.resources == Enum.sort(Enum.map(samples, & &1["resource_id"]))
 
-      assert {:ok, samples, _, :sample_admitted, _, _} =
-               H.Work.acquire_project(grant, H.Registry, nil)
-
-      tracked = Enum.find(samples, &(&1["label"] == "large.rs"))
-      new = Enum.find(samples, &(&1["label"] == "new file.md"))
-      assert tracked["representation"] == "git_diff"
-      assert tracked["text"] =~ "+fn value() -> i32 { 2 }"
-      assert new["representation"] == "file_excerpt"
-      assert new["complete"] == false
-      assert Enum.all?(samples, &is_nil(&1["application"]))
-      assert :ok = H.Registry.work_permission(project, false)
-      assert {:error, :work_permission_denied} = H.Work.acquire_project(grant, H.Registry, nil)
-      stop_supervised!(H.Registry)
-      assert {:ok, _} = File.rm_rf(dir)
-      refute File.exists?(dir)
-    end
+    tracked = Enum.find(samples, &(&1["label"] == "large.rs"))
+    new = Enum.find(samples, &(&1["label"] == "new file.md"))
+    assert tracked["representation"] == "git_diff"
+    assert tracked["text"] =~ "+fn value() -> i32 { 2 }"
+    assert new["representation"] == "file_excerpt"
+    assert new["complete"] == false
+    assert Enum.all?(samples, &is_nil(&1["application"]))
+    assert :ok = H.Registry.checkout_grant(registry, project, false)
+    assert {:error, :work_permission_denied} = H.Work.acquire_project(grant, registry, nil)
+    stop_supervised!(H.Registry)
+    assert {:ok, _} = File.rm_rf(dir)
+    refute File.exists?(dir)
   end
 end

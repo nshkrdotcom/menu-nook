@@ -1,6 +1,9 @@
 defmodule NookDesktop.JarvisHost.Checkout do
   @moduledoc "Independent, authorized checkout observation. No desktop or browser dependency."
   use GenServer
+
+  @impl true
+  defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
   alias NookDesktop.JarvisHost, as: H
   alias H.Trace
   @server NookDesktop.Jarvis
@@ -20,7 +23,6 @@ defmodule NookDesktop.JarvisHost.Checkout do
   def init(_config) do
     Process.flag(:sensitive, true)
     Process.flag(:trap_exit, true)
-    Process.send_after(self(), :poll, 0)
 
     {:ok,
      %{
@@ -37,7 +39,12 @@ defmodule NookDesktop.JarvisHost.Checkout do
        next: nil,
        index: 0,
        results: %{}
-     }}
+     }, {:continue, :start}}
+  end
+
+  @impl true
+  def handle_continue(:start, s) do
+    handle_info(:poll, s)
   end
 
   @impl true
@@ -269,180 +276,8 @@ defmodule NookDesktop.JarvisHost.Checkout do
       project = Enum.at(s.projects, rem(s.index, length(s.projects)))
 
       case Jarvis.checkout_position(@server, project) do
-        {:ok, %{"frontier" => previous, "progress" => progress} = position} ->
-          owner = self()
-          token = make_ref()
-          cursor = s.cursor[project]
-          candidates = get_in(position, ["backfill", "candidates"]) || []
-          deferred = s.deferred_backfill[project]
-          {eligible, off_chain} = partition_backfills(candidates, previous, deferred, now)
-          deferred_until = if off_chain != [], do: deferred.expires_at, else: nil
-          repair = next_backfill(eligible, s.backfill_cursor[project])
-          trace = Trace.id()
-
-          fields = %{
-            component: :checkout,
-            project: project,
-            trace: trace,
-            generation: generation,
-            frontier: previous,
-            commit: get_in(progress, ["commit"]),
-            offset: get_in(progress, ["next"]),
-            paths: get_in(progress, ["paths"]),
-            timeout_ms: @worker_timeout
-          }
-
-          Trace.emit(:checkout_started, fields)
-
-          if reconciliation = position["reconciliation"] do
-            Trace.emit(:history_reconciled, %{
-              component: :checkout,
-              project: project,
-              trace: trace,
-              stage: :retained_position,
-              frontier: reconciliation["previous"],
-              base: reconciliation["base"],
-              head: reconciliation["head"],
-              count: reconciliation["count"],
-              retained: true
-            })
-          end
-
-          {pid, monitor} =
-            :erlang.spawn_opt(
-              fn ->
-                Process.flag(:sensitive, true)
-
-                Trace.with_context(fields, fn ->
-                  try do
-                    history =
-                      H.Work.acquire_history(
-                        project,
-                        previous,
-                        H.Registry,
-                        progress,
-                        position["recovery_bases"] || []
-                      )
-
-                    history =
-                      case {history, repair} do
-                        {{:ok, nil, 0}, %{} = candidate} ->
-                          result =
-                            Trace.with_context(
-                              %{
-                                commit: candidate["commit"],
-                                offset: candidate["next"],
-                                paths: candidate["paths"]
-                              },
-                              fn ->
-                                Trace.emit(:history_page, %{
-                                  component: :checkout,
-                                  stage: :backfill,
-                                  status: :started,
-                                  parent: candidate["parent"]
-                                })
-
-                                result =
-                                  H.Work.acquire_backfill(
-                                    project,
-                                    previous,
-                                    H.Registry,
-                                    candidate
-                                  )
-
-                                Trace.emit(
-                                  :history_page,
-                                  Map.merge(Trace.outcome(result), %{
-                                    component: :checkout,
-                                    stage: :backfill
-                                  })
-                                )
-
-                                result
-                              end
-                            )
-
-                          {:backfill, candidate["commit"], result}
-
-                        {{:ok, nil, 0}, nil} ->
-                          case position["older"] do
-                            %{"state" => "pending", "child" => child} = older
-                            when is_binary(previous) ->
-                              {:older, child,
-                               H.Work.acquire_older(project, previous, H.Registry, older)}
-
-                            _ ->
-                              history
-                          end
-
-                        _ ->
-                          history
-                      end
-
-                    work =
-                      H.Work.acquire_project(
-                        H.Work.project_grant(project),
-                        H.Registry,
-                        cursor,
-                        :checkout
-                      )
-
-                    investigation =
-                      case {history, position["investigation"]} do
-                        {{:ok, nil, 0}, %{} = request} ->
-                          {request["id"],
-                           H.Work.acquire_investigation(project, previous, H.Registry, request)}
-
-                        {{kind, _, _}, %{} = request} when kind in [:older, :backfill] ->
-                          {request["id"],
-                           H.Work.acquire_investigation(project, previous, H.Registry, request)}
-
-                        _ ->
-                          nil
-                      end
-
-                    send(owner, {:checkout_result, token, history, work, investigation})
-                  rescue
-                    error ->
-                      Trace.exception(:worker_exception, error, __STACKTRACE__, %{
-                        stage: :checkout_acquisition
-                      })
-
-                      send(
-                        owner,
-                        {:checkout_result, token, {:error, :history_acquisition_failed},
-                         {:error, :work_acquisition_failed}, nil}
-                      )
-                  catch
-                    kind, _ ->
-                      Trace.emit(:worker_exception, %{stage: :checkout_acquisition, reason: kind})
-
-                      send(
-                        owner,
-                        {:checkout_result, token, {:error, :history_acquisition_failed},
-                         {:error, :work_acquisition_failed}, nil}
-                      )
-                  end
-                end)
-              end,
-              [:link, :monitor]
-            )
-
-          worker = %{
-            token: token,
-            pid: pid,
-            monitor: monitor,
-            project: project,
-            trace: trace,
-            started: now,
-            generation: generation,
-            previous: previous,
-            off_chain: off_chain,
-            deferred_until: deferred_until,
-            deadline: now + @worker_timeout
-          }
-
-          %{s | worker: worker, next: now + H.Work.interval_ms(), index: s.index + 1}
+        {:ok, position} ->
+          launch(s, project, position, generation, now)
 
         error ->
           Trace.emit(
@@ -458,6 +293,113 @@ defmodule NookDesktop.JarvisHost.Checkout do
   end
 
   defp maybe_launch(s), do: s
+
+  defp acquire(
+         owner,
+         token,
+         project,
+         %{"frontier" => previous, "progress" => progress} = position,
+         cursor,
+         repair
+       ) do
+    history =
+      H.Work.acquire_history(
+        project,
+        previous,
+        H.Registry,
+        progress,
+        position["recovery_bases"] || []
+      )
+
+    history = complete_history(history, repair, position, project, previous)
+    work = H.Work.acquire_project(H.Work.project_grant(project), H.Registry, cursor)
+
+    investigation =
+      case {history, position["investigation"]} do
+        {{:ok, nil, 0}, %{} = request} ->
+          {request["id"], H.Work.acquire_investigation(project, previous, H.Registry, request)}
+
+        {{kind, _, _}, %{} = request} when kind in [:older, :backfill] ->
+          {request["id"], H.Work.acquire_investigation(project, previous, H.Registry, request)}
+
+        _ ->
+          nil
+      end
+
+    send(owner, {:checkout_result, token, history, work, investigation})
+  rescue
+    error ->
+      Trace.exception(:worker_exception, error, __STACKTRACE__, %{
+        stage: :checkout_acquisition
+      })
+
+      send(
+        owner,
+        {:checkout_result, token, {:error, :history_acquisition_failed},
+         {:error, :work_acquisition_failed}, nil}
+      )
+  catch
+    kind, _ ->
+      Trace.emit(:worker_exception, %{stage: :checkout_acquisition, reason: kind})
+
+      send(
+        owner,
+        {:checkout_result, token, {:error, :history_acquisition_failed},
+         {:error, :work_acquisition_failed}, nil}
+      )
+  end
+
+  defp complete_history({:ok, nil, 0}, %{} = candidate, _, project, previous) do
+    result =
+      Trace.with_context(
+        %{
+          commit: candidate["commit"],
+          offset: candidate["next"],
+          paths: candidate["paths"]
+        },
+        fn ->
+          Trace.emit(:history_page, %{
+            component: :checkout,
+            stage: :backfill,
+            status: :started,
+            parent: candidate["parent"]
+          })
+
+          result =
+            H.Work.acquire_backfill(
+              project,
+              previous,
+              H.Registry,
+              candidate
+            )
+
+          Trace.emit(
+            :history_page,
+            Map.merge(Trace.outcome(result), %{
+              component: :checkout,
+              stage: :backfill
+            })
+          )
+
+          result
+        end
+      )
+
+    {:backfill, candidate["commit"], result}
+  end
+
+  defp complete_history(
+         {:ok, nil, 0},
+         nil,
+         %{"older" => %{"state" => "pending", "child" => child} = older},
+         project,
+         previous
+       )
+       when is_binary(previous) do
+    {:older, child, H.Work.acquire_older(project, previous, H.Registry, older)}
+  end
+
+  defp complete_history(history, _, _, _, _), do: history
 
   @doc false
   def partition_backfills(candidates, frontier, deferred, now) do
@@ -486,96 +428,20 @@ defmodule NookDesktop.JarvisHost.Checkout do
   defp settle(s, worker, history, work) do
     project = worker.project
 
-    s =
+    {s, backfill_commit} =
       case history do
         {:backfill, commit, _} ->
-          %{s | backfill_cursor: Map.put(s.backfill_cursor, project, commit)}
+          {%{s | backfill_cursor: Map.put(s.backfill_cursor, project, commit)}, commit}
 
         _ ->
-          s
+          {s, nil}
       end
 
     {s, history_status, backfill_status} =
-      case history do
-        {:ok, nil, 0} ->
-          {s, :current, :not_scheduled}
-
-        {:older, child, {:ok, sample}} ->
-          data = %{project_id: project, sample: sample, previous: worker.previous, child: child}
-
-          case send_batch(s, [{:checkout_older, data}]) do
-            {:ok, next} -> {next, :current, {:older, sample["coverage"]}}
-            {:error, reason} -> {s, :current, {:admission_failed, reason}}
-          end
-
-        {:older, _child, {:error, reason}} ->
-          {s, :current, {:history_unavailable, reason}}
-
-        {:backfill, _commit, {:ok, sample}} ->
-          data = %{project_id: project, sample: sample, previous: worker.previous}
-
-          case send_batch(s, [{:checkout_backfill, data}]) do
-            {:ok, next} ->
-              {next, :current, {:committed, 0, sample["coverage"]}}
-
-            {:error, :checkout_frontier_changed} ->
-              {s, {:history_unavailable, :checkout_frontier_changed},
-               {:admission_failed, :checkout_frontier_changed}}
-
-            {:error, reason} ->
-              {s, :current, {:admission_failed, reason}}
-          end
-
-        {:backfill, _commit,
-         {:error, {:history_stage, :chain, :history_not_current_first_parent}}} ->
-          {s, :current, :off_current_chain}
-
-        {:backfill, _commit, {:error, :checkout_frontier_changed}} ->
-          {s, {:history_unavailable, :checkout_frontier_changed},
-           {:history_unavailable, :checkout_frontier_changed}}
-
-        {:backfill, _commit, {:error, reason}} ->
-          {s, :current, {:history_unavailable, reason}}
-
-        {:reconcile, base, head} ->
-          data = %{project_id: project, previous: worker.previous, base: base, head: head}
-
-          case send_batch(s, [{:checkout_reconcile, data}]) do
-            {:ok, next} -> {next, {:reconciled, base, head}, :not_scheduled}
-            {:error, reason} -> {s, {:admission_failed, reason}, :not_scheduled}
-          end
-
-        {:ok, sample, remaining} ->
-          data = %{project_id: project, sample: sample, previous: worker.previous}
-
-          case send_batch(s, [{:checkout_commit, data}]) do
-            {:ok, next} -> {next, {:committed, remaining, sample["coverage"]}, :not_scheduled}
-            {:error, reason} -> {s, {:admission_failed, reason}, :not_scheduled}
-          end
-
-        {:error, reason} ->
-          {s, {:history_unavailable, reason}, :not_scheduled}
-      end
+      settle_history(history, s, project, worker)
 
     {s, work_status} =
-      case work do
-        {:ok, samples, cursor, status, facts, manifest} ->
-          entries = [
-            {:project_status, %{project_id: project, facts: facts}},
-            {:checkout_manifest, manifest}
-            | Enum.map(samples, fn sample ->
-                {:work_sample, %{project_id: project, sample: sample}}
-              end)
-          ]
-
-          case send_batch(s, entries) do
-            {:ok, next} -> {%{next | cursor: Map.put(next.cursor, project, cursor)}, status}
-            {:error, reason} -> {s, {:admission_failed, reason}}
-          end
-
-        {:error, reason} ->
-          {s, {:working_tree_unavailable, reason}}
-      end
+      settle_work(work, project, s)
 
     Trace.emit(
       :checkout_finished,
@@ -587,12 +453,6 @@ defmodule NookDesktop.JarvisHost.Checkout do
       Map.merge(worker_fields(worker), status_fields(work_status, :working))
     )
 
-    backfill_commit =
-      case history do
-        {:backfill, commit, _} -> commit
-        _ -> nil
-      end
-
     if backfill_status != :not_scheduled do
       Trace.emit(
         :checkout_finished,
@@ -603,16 +463,7 @@ defmodule NookDesktop.JarvisHost.Checkout do
     end
 
     off_chain =
-      cond do
-        history_status != :current ->
-          []
-
-        backfill_status == :off_current_chain ->
-          Enum.uniq([backfill_commit | worker.off_chain]) |> Enum.sort()
-
-        true ->
-          worker.off_chain
-      end
+      repair_queue(history_status, backfill_status, backfill_commit, worker)
 
     expires_at = worker.deferred_until || System.monotonic_time(:millisecond) + @backfill_recheck
 
@@ -821,5 +672,200 @@ defmodule NookDesktop.JarvisHost.Checkout do
   def terminate(_, s) do
     cancel(s, :shutdown)
     :ok
+  end
+
+  defp settle_history({:ok, nil, 0}, s, _project, _worker) do
+    {s, :current, :not_scheduled}
+  end
+
+  defp settle_history({:older, child, {:ok, sample}}, s, project, worker) do
+    data = %{project_id: project, sample: sample, previous: worker.previous, child: child}
+
+    deliver_older(s, data, sample)
+  end
+
+  defp settle_history({:older, _child, {:error, reason}}, s, _project, _worker) do
+    {s, :current, {:history_unavailable, reason}}
+  end
+
+  defp settle_history({:backfill, _commit, {:ok, sample}}, s, project, worker) do
+    data = %{project_id: project, sample: sample, previous: worker.previous}
+
+    deliver_backfill(s, data, sample)
+  end
+
+  defp settle_history(
+         {:backfill, _commit,
+          {:error, {:history_stage, :chain, :history_not_current_first_parent}}},
+         s,
+         _project,
+         _worker
+       ) do
+    {s, :current, :off_current_chain}
+  end
+
+  defp settle_history(
+         {:backfill, _commit, {:error, :checkout_frontier_changed}},
+         s,
+         _project,
+         _worker
+       ) do
+    {s, {:history_unavailable, :checkout_frontier_changed},
+     {:history_unavailable, :checkout_frontier_changed}}
+  end
+
+  defp settle_history({:backfill, _commit, {:error, reason}}, s, _project, _worker) do
+    {s, :current, {:history_unavailable, reason}}
+  end
+
+  defp settle_history({:reconcile, base, head}, s, project, worker) do
+    data = %{project_id: project, previous: worker.previous, base: base, head: head}
+
+    case send_batch(s, [{:checkout_reconcile, data}]) do
+      {:ok, next} -> {next, {:reconciled, base, head}, :not_scheduled}
+      {:error, reason} -> {s, {:admission_failed, reason}, :not_scheduled}
+    end
+  end
+
+  defp settle_history({:ok, sample, remaining}, s, project, worker) do
+    data = %{project_id: project, sample: sample, previous: worker.previous}
+
+    case send_batch(s, [{:checkout_commit, data}]) do
+      {:ok, next} -> {next, {:committed, remaining, sample["coverage"]}, :not_scheduled}
+      {:error, reason} -> {s, {:admission_failed, reason}, :not_scheduled}
+    end
+  end
+
+  defp settle_history({:error, reason}, s, _project, _worker) do
+    {s, {:history_unavailable, reason}, :not_scheduled}
+  end
+
+  defp settle_work(work, project, s) do
+    case work do
+      {:ok, samples, cursor, status, facts, manifest} ->
+        entries = [
+          {:project_status, %{project_id: project, facts: facts}},
+          {:checkout_manifest, manifest}
+          | Enum.map(samples, fn sample ->
+              {:work_sample, %{project_id: project, sample: sample}}
+            end)
+        ]
+
+        case send_batch(s, entries) do
+          {:ok, next} -> {%{next | cursor: Map.put(next.cursor, project, cursor)}, status}
+          {:error, reason} -> {s, {:admission_failed, reason}}
+        end
+
+      {:error, reason} ->
+        {s, {:working_tree_unavailable, reason}}
+    end
+  end
+
+  defp deliver_backfill(s, data, sample) do
+    case send_batch(s, [{:checkout_backfill, data}]) do
+      {:ok, next} ->
+        {next, :current, {:committed, 0, sample["coverage"]}}
+
+      {:error, :checkout_frontier_changed} ->
+        {s, {:history_unavailable, :checkout_frontier_changed},
+         {:admission_failed, :checkout_frontier_changed}}
+
+      {:error, reason} ->
+        {s, :current, {:admission_failed, reason}}
+    end
+  end
+
+  defp repair_queue(history_status, backfill_status, backfill_commit, worker) do
+    cond do
+      history_status != :current ->
+        []
+
+      backfill_status == :off_current_chain ->
+        Enum.uniq([backfill_commit | worker.off_chain]) |> Enum.sort()
+
+      true ->
+        worker.off_chain
+    end
+  end
+
+  defp deliver_older(s, data, sample) do
+    case send_batch(s, [{:checkout_older, data}]) do
+      {:ok, next} -> {next, :current, {:older, sample["coverage"]}}
+      {:error, reason} -> {s, :current, {:admission_failed, reason}}
+    end
+  end
+
+  defp launch(
+         s,
+         project,
+         %{"frontier" => previous, "progress" => progress} = position,
+         generation,
+         now
+       ) do
+    owner = self()
+    token = make_ref()
+    cursor = s.cursor[project]
+    candidates = get_in(position, ["backfill", "candidates"]) || []
+    deferred = s.deferred_backfill[project]
+    {eligible, off_chain} = partition_backfills(candidates, previous, deferred, now)
+    deferred_until = if off_chain != [], do: deferred.expires_at, else: nil
+    repair = next_backfill(eligible, s.backfill_cursor[project])
+    trace = Trace.id()
+
+    fields = %{
+      component: :checkout,
+      project: project,
+      trace: trace,
+      generation: generation,
+      frontier: previous,
+      commit: get_in(progress, ["commit"]),
+      offset: get_in(progress, ["next"]),
+      paths: get_in(progress, ["paths"]),
+      timeout_ms: @worker_timeout
+    }
+
+    Trace.emit(:checkout_started, fields)
+
+    if reconciliation = position["reconciliation"] do
+      Trace.emit(:history_reconciled, %{
+        component: :checkout,
+        project: project,
+        trace: trace,
+        stage: :retained_position,
+        frontier: reconciliation["previous"],
+        base: reconciliation["base"],
+        head: reconciliation["head"],
+        count: reconciliation["count"],
+        retained: true
+      })
+    end
+
+    {pid, monitor} =
+      :erlang.spawn_opt(
+        fn ->
+          Process.flag(:sensitive, true)
+
+          Trace.with_context(fields, fn ->
+            acquire(owner, token, project, position, cursor, repair)
+          end)
+        end,
+        [:link, :monitor]
+      )
+
+    worker = %{
+      token: token,
+      pid: pid,
+      monitor: monitor,
+      project: project,
+      trace: trace,
+      started: now,
+      generation: generation,
+      previous: previous,
+      off_chain: off_chain,
+      deferred_until: deferred_until,
+      deadline: now + @worker_timeout
+    }
+
+    %{s | worker: worker, next: now + H.Work.interval_ms(), index: s.index + 1}
   end
 end

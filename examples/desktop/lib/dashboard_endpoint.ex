@@ -1,4 +1,5 @@
 defmodule NookDesktop.DashboardEndpoint do
+  @moduledoc "Loopback HTTP endpoint for Desktop Lab."
   use Phoenix.Endpoint, otp_app: :nook_desktop
 
   @session [

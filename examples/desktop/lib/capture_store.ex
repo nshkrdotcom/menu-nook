@@ -1,29 +1,35 @@
 defmodule NookDesktop.CaptureStore do
+  @moduledoc "Bounded in-memory dashboard events and subscriptions."
   use GenServer
   alias NookDesktop.CaptureEvent
 
   @limit 2_000
   @topic "capture:live"
 
-  def start_link(_opts), do: GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
+  def start_link(opts),
+    do:
+      GenServer.start_link(__MODULE__, Keyword.get(opts, :pubsub, NookDesktop.PubSub),
+        name: Keyword.get(opts, :name, __MODULE__)
+      )
 
-  def ingest(events) when is_list(events), do: ingest(%{"events" => events})
+  def ingest(store \\ __MODULE__, batch)
+  def ingest(store, events) when is_list(events), do: ingest(store, %{"events" => events})
 
-  def ingest(%{"events" => events} = batch) when is_list(events) do
+  def ingest(store, %{"events" => events} = batch) when is_list(events) do
     rows = Enum.flat_map(events, &CaptureEvent.normalize/1)
     position = source_position(batch)
 
     if position || rows != [],
-      do: GenServer.call(__MODULE__, {:ingest, position, rows}),
+      do: GenServer.call(store, {:ingest, position, rows}),
       else: :ok
   end
 
-  def snapshot, do: GenServer.call(__MODULE__, :snapshot)
-  def clear, do: GenServer.call(__MODULE__, :clear)
-  def subscribe, do: Phoenix.PubSub.subscribe(NookDesktop.PubSub, @topic)
+  def snapshot(store \\ __MODULE__), do: GenServer.call(store, :snapshot)
+  def clear(store \\ __MODULE__), do: GenServer.call(store, :clear)
+  def subscribe(pubsub \\ NookDesktop.PubSub), do: Phoenix.PubSub.subscribe(pubsub, @topic)
 
   @impl true
-  def init(:ok) do
+  def init(pubsub) do
     generation = revision()
 
     stats = %{
@@ -39,8 +45,8 @@ defmodule NookDesktop.CaptureStore do
       revision: generation
     }
 
-    broadcast({:capture_clear, stats})
-    {:ok, %{rows: :queue.new(), size: 0, stats: stats, position: nil}}
+    broadcast(pubsub, {:capture_clear, stats})
+    {:ok, %{pubsub: pubsub, rows: :queue.new(), size: 0, stats: stats, position: nil}}
   end
 
   @impl true
@@ -49,7 +55,7 @@ defmodule NookDesktop.CaptureStore do
 
   def handle_call(:clear, _from, state) do
     stats = %{state.stats | revision: revision()}
-    broadcast({:capture_clear, stats})
+    broadcast(state.pubsub, {:capture_clear, stats})
     {:reply, :ok, %{state | rows: :queue.new(), size: 0, stats: stats}}
   end
 
@@ -67,7 +73,7 @@ defmodule NookDesktop.CaptureStore do
       end)
 
     stats = %{state.stats | revision: revision()}
-    broadcast({:capture_batch, rows, stats})
+    broadcast(state.pubsub, {:capture_batch, rows, stats})
     {:reply, :ok, %{state | stats: stats}}
   end
 
@@ -155,5 +161,5 @@ defmodule NookDesktop.CaptureStore do
 
   defp increment(counts, type), do: Map.update(counts, type, 1, &(&1 + 1))
   defp revision, do: System.unique_integer([:monotonic, :positive])
-  defp broadcast(message), do: Phoenix.PubSub.broadcast(NookDesktop.PubSub, @topic, message)
+  defp broadcast(pubsub, message), do: Phoenix.PubSub.broadcast(pubsub, @topic, message)
 end

@@ -85,24 +85,10 @@ defmodule NookDesktop.JarvisHost.Product do
       end
 
     tip =
-      cond do
-        not is_map(position["coverage"]) -> "unavailable"
-        coverage["retained_pages"] in [nil, 0] -> "no-evidence"
-        coverage["semantic_pages"] == 0 -> "no-evidence"
-        coverage["accepted_pages"] == coverage["semantic_pages"] -> "accepted"
-        not entry.model_available -> "unavailable"
-        terminal_pages?(coverage) -> "blocked"
-        true -> "pending"
-      end
+      coverage_status(position, coverage, entry)
 
     working =
-      case status do
-        %{working: :no_changed_files} -> "clean"
-        %{working: :sample_admitted} -> "sampled"
-        %{working: {:partial_samples, _, _}} -> "partial"
-        nil -> "pending"
-        _ -> "blocked"
-      end
+      working_status(status)
 
     %{history: history, tip: tip, working: working}
   end
@@ -127,35 +113,7 @@ defmodule NookDesktop.JarvisHost.Product do
       ""
     else
       details =
-        Enum.map_join(outstanding, " | ", fn page ->
-          attempts =
-            Enum.map_join(page["attempts"], ", ", fn row ->
-              "#{row["context"]} #{row["status"]} attempt #{row["attempts"]} (#{row["evidence_count"]} evidence rows)" <>
-                if(row["reason"], do: " (#{row["reason"]})", else: "") <>
-                if(row["created_at_ms"],
-                  do: " started #{scan_time(row["created_at_ms"])}",
-                  else: ""
-                ) <>
-                if(row["settled_at_ms"],
-                  do: " settled #{scan_time(row["settled_at_ms"])}",
-                  else: ""
-                )
-            end)
-
-          state =
-            if page["recovered"] == true,
-              do: "accepted via page-local recovery",
-              else: page["status"]
-
-          "offset #{page["offset"] || "legacy"}, anchor #{page["anchor"]}: " <>
-            "#{state}, queued=#{page["queued"] == true}, active=#{page["active"] == true}" <>
-            if(page["candidate"], do: "; candidate #{page["candidate"]}", else: "") <>
-            if(page["retry_due_at_ms"],
-              do: "; retry due #{scan_time(page["retry_due_at_ms"])}",
-              else: ""
-            ) <>
-            if(attempts == "", do: "; no durable attempts", else: "; " <> attempts)
-        end)
+        Enum.map_join(outstanding, " | ", fn page -> format_attempts(page) end)
 
       "Target interpretation: scheduler=#{coverage["scheduler"] || "unknown"}, " <>
         "queue=#{coverage["queue_depth"] || 0}, active=#{coverage["active_count"] || 0}, " <>
@@ -173,17 +131,7 @@ defmodule NookDesktop.JarvisHost.Product do
     target = short_revision(coverage["target"])
 
     examined =
-      case coverage do
-        %{"contiguous_examined" => n, "paths" => total}
-        when is_integer(n) and is_integer(total) ->
-          "#{n}/#{total} contiguous paths examined in retained evidence (#{coverage["included_in_prefix"] || 0} sampled, #{coverage["withheld_in_prefix"] || 0} withheld)"
-
-        %{"legacy_sampling" => true} ->
-          "legacy path sampling; exact examined coverage unknown"
-
-        _ ->
-          "retained path coverage unknown"
-      end
+      position_coverage(coverage)
 
     "History: #{progress.history}; frontier #{frontier}; target #{target}. " <>
       "#{examined}; #{coverage["accepted_pages"] || 0}/#{coverage["semantic_pages"] || 0} retained semantic pages accepted. " <>
@@ -199,43 +147,13 @@ defmodule NookDesktop.JarvisHost.Product do
     inv = position["investigations"] || %{}
 
     history =
-      case older["state"] do
-        "complete" ->
-          "Older first-parent traversal reached a root; withheld or clipped text remains explicitly separate."
-
-        "pending" ->
-          "Older traversal pending at #{short_revision(older["next"])} (offset #{older["offset"]})."
-
-        "forgotten" ->
-          "Earlier traversal stopped at the forgetting boundary."
-
-        _ ->
-          "Older traversal not established."
-      end
+      older_message(older)
 
     attention =
-      cond do
-        (inv["failed"] || 0) > 0 ->
-          "Some follow-up reads could not be verified; do not treat missing content as understood."
-
-        inv["next"] == true ->
-          "Jarvis has an evidence-bound follow-up read queued."
-
-        true ->
-          "No additional clipped-resource read currently selected."
-      end
+      investigation_message(inv)
 
     verification =
-      case position["verification"] do
-        %{"data" => %{"outcome" => "passed"}} ->
-          " Executed qualification passed for this exact commit."
-
-        %{"data" => %{"outcome" => "failed"}} ->
-          " Executed qualification failed for this exact commit."
-
-        _ ->
-          " No executed qualification receipt for this exact revision."
-      end
+      verification_message(position)
 
     "#{history} Cold memory: #{archive["work"] || 0} work and #{archive["interpretation"] || 0} interpretation records. " <>
       "Follow-up reads: #{inv["complete"] || 0} complete, #{inv["pending"] || 0} in progress, #{inv["failed"] || 0} failed. #{attention}#{verification}"
@@ -253,13 +171,7 @@ defmodule NookDesktop.JarvisHost.Product do
     # Only use a classification from a scan of this exact durable frontier.
     # Retained off-chain gaps remain counted and visible, not "complete".
     outside =
-      case Map.get(entry, :status) do
-        %{history: :current, observed_frontier: frontier, off_chain: commits} ->
-          if frontier == entry.position["frontier"], do: commits, else: []
-
-        _ ->
-          []
-      end
+      repair_status(entry)
 
     candidates = repair["candidates"] || []
     {off_chain, eligible} = Enum.split_with(candidates, &(&1["commit"] in outside))
@@ -270,26 +182,10 @@ defmodule NookDesktop.JarvisHost.Product do
         else: status
 
     candidate =
-      case List.first(eligible) do
-        %{"commit" => commit, "paths" => paths, "next" => offset} ->
-          "; first retained gap #{short_revision(commit)} at #{offset}/#{paths} paths"
-
-        _ ->
-          ""
-      end
+      first_gap(eligible)
 
     failure =
-      case Map.get(entry, :status) do
-        %{backfill: {:history_unavailable, reason}, backfill_commit: commit} ->
-          "; last repair #{short_revision(commit)} blocked (" <> history_category(reason) <> ")"
-
-        %{backfill: {:admission_failed, reason}, backfill_commit: commit} ->
-          "; last repair #{short_revision(commit)} admission blocked (" <>
-            history_category(reason) <> ")"
-
-        _ ->
-          ""
-      end
+      backfill_status(entry)
 
     deferred =
       if off_chain == [],
@@ -397,35 +293,181 @@ defmodule NookDesktop.JarvisHost.Product do
         else: ""
 
     description =
-      case data["coverage"] do
-        %{
-          "offset" => offset,
-          "examined" => examined,
-          "remaining" => remaining,
-          "included" => included,
-          "paths" => paths,
-          "partial" => partial
-        }
-        when offset > 0 or remaining > 0 ->
-          "Historical commit page: #{included} of #{examined} examined paths sampled; " <>
-            "#{offset + examined} of #{paths} paths examined, #{remaining} remaining" <>
-            if(partial, do: "; incomplete content coverage.", else: ".")
-
-        %{"included" => included, "paths" => paths, "partial" => partial} ->
-          "Historical commit change: #{included} of #{paths} paths sampled" <>
-            if(partial, do: "; incomplete content coverage.", else: ".")
-
-        _ ->
-          completeness =
-            if data["complete"],
-              do: "Working change evidence",
-              else: "Partial working change evidence"
-
-          completeness <>
-            " for " <>
-            (data["label"] || "resource") <> "; retained observation, not verified current."
-      end
+      path_coverage(data)
 
     prefix <> description
+  end
+
+  defp coverage_status(position, coverage, entry) do
+    cond do
+      not is_map(position["coverage"]) -> "unavailable"
+      coverage["retained_pages"] in [nil, 0] -> "no-evidence"
+      coverage["semantic_pages"] == 0 -> "no-evidence"
+      coverage["accepted_pages"] == coverage["semantic_pages"] -> "accepted"
+      not entry.model_available -> "unavailable"
+      terminal_pages?(coverage) -> "blocked"
+      true -> "pending"
+    end
+  end
+
+  defp format_attempts(page) do
+    attempts =
+      Enum.map_join(page["attempts"], ", ", fn row ->
+        "#{row["context"]} #{row["status"]} attempt #{row["attempts"]} (#{row["evidence_count"]} evidence rows)" <>
+          if(row["reason"], do: " (#{row["reason"]})", else: "") <>
+          if(row["created_at_ms"],
+            do: " started #{scan_time(row["created_at_ms"])}",
+            else: ""
+          ) <>
+          if(row["settled_at_ms"],
+            do: " settled #{scan_time(row["settled_at_ms"])}",
+            else: ""
+          )
+      end)
+
+    state =
+      if page["recovered"] == true,
+        do: "accepted via page-local recovery",
+        else: page["status"]
+
+    "offset #{page["offset"] || "legacy"}, anchor #{page["anchor"]}: " <>
+      "#{state}, queued=#{page["queued"] == true}, active=#{page["active"] == true}" <>
+      if(page["candidate"], do: "; candidate #{page["candidate"]}", else: "") <>
+      if(page["retry_due_at_ms"],
+        do: "; retry due #{scan_time(page["retry_due_at_ms"])}",
+        else: ""
+      ) <>
+      if(attempts == "", do: "; no durable attempts", else: "; " <> attempts)
+  end
+
+  defp position_coverage(coverage) do
+    case coverage do
+      %{"contiguous_examined" => n, "paths" => total}
+      when is_integer(n) and is_integer(total) ->
+        "#{n}/#{total} contiguous paths examined in retained evidence (#{coverage["included_in_prefix"] || 0} sampled, #{coverage["withheld_in_prefix"] || 0} withheld)"
+
+      %{"legacy_sampling" => true} ->
+        "legacy path sampling; exact examined coverage unknown"
+
+      _ ->
+        "retained path coverage unknown"
+    end
+  end
+
+  defp investigation_message(inv) do
+    cond do
+      (inv["failed"] || 0) > 0 ->
+        "Some follow-up reads could not be verified; do not treat missing content as understood."
+
+      inv["next"] == true ->
+        "Jarvis has an evidence-bound follow-up read queued."
+
+      true ->
+        "No additional clipped-resource read currently selected."
+    end
+  end
+
+  defp repair_status(entry) do
+    case Map.get(entry, :status) do
+      %{history: :current, observed_frontier: frontier, off_chain: commits} ->
+        if frontier == entry.position["frontier"], do: commits, else: []
+
+      _ ->
+        []
+    end
+  end
+
+  defp path_coverage(data) do
+    case data["coverage"] do
+      %{
+        "offset" => offset,
+        "examined" => examined,
+        "remaining" => remaining,
+        "included" => included,
+        "paths" => paths,
+        "partial" => partial
+      }
+      when offset > 0 or remaining > 0 ->
+        "Historical commit page: #{included} of #{examined} examined paths sampled; " <>
+          "#{offset + examined} of #{paths} paths examined, #{remaining} remaining" <>
+          if(partial, do: "; incomplete content coverage.", else: ".")
+
+      %{"included" => included, "paths" => paths, "partial" => partial} ->
+        "Historical commit change: #{included} of #{paths} paths sampled" <>
+          if(partial, do: "; incomplete content coverage.", else: ".")
+
+      _ ->
+        completeness =
+          if data["complete"],
+            do: "Working change evidence",
+            else: "Partial working change evidence"
+
+        completeness <>
+          " for " <>
+          (data["label"] || "resource") <> "; retained observation, not verified current."
+    end
+  end
+
+  defp working_status(status) do
+    case status do
+      %{working: :no_changed_files} -> "clean"
+      %{working: :sample_admitted} -> "sampled"
+      %{working: {:partial_samples, _, _}} -> "partial"
+      nil -> "pending"
+      _ -> "blocked"
+    end
+  end
+
+  defp older_message(older) do
+    case older["state"] do
+      "complete" ->
+        "Older first-parent traversal reached a root; withheld or clipped text remains explicitly separate."
+
+      "pending" ->
+        "Older traversal pending at #{short_revision(older["next"])} (offset #{older["offset"]})."
+
+      "forgotten" ->
+        "Earlier traversal stopped at the forgetting boundary."
+
+      _ ->
+        "Older traversal not established."
+    end
+  end
+
+  defp backfill_status(entry) do
+    case Map.get(entry, :status) do
+      %{backfill: {:history_unavailable, reason}, backfill_commit: commit} ->
+        "; last repair #{short_revision(commit)} blocked (" <> history_category(reason) <> ")"
+
+      %{backfill: {:admission_failed, reason}, backfill_commit: commit} ->
+        "; last repair #{short_revision(commit)} admission blocked (" <>
+          history_category(reason) <> ")"
+
+      _ ->
+        ""
+    end
+  end
+
+  defp verification_message(position) do
+    case position["verification"] do
+      %{"data" => %{"outcome" => "passed"}} ->
+        " Executed qualification passed for this exact commit."
+
+      %{"data" => %{"outcome" => "failed"}} ->
+        " Executed qualification failed for this exact commit."
+
+      _ ->
+        " No executed qualification receipt for this exact revision."
+    end
+  end
+
+  defp first_gap(eligible) do
+    case List.first(eligible) do
+      %{"commit" => commit, "paths" => paths, "next" => offset} ->
+        "; first retained gap #{short_revision(commit)} at #{offset}/#{paths} paths"
+
+      _ ->
+        ""
+    end
   end
 end

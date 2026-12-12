@@ -1,4 +1,5 @@
 defmodule NookDesktop.DashboardLayout do
+  @moduledoc "Root HTML layout for the dashboard."
   use Phoenix.Component
 
   def root(assigns) do

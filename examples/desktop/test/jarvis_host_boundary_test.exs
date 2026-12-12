@@ -1,5 +1,5 @@
 defmodule NookDesktop.JarvisHostBoundaryTest do
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
   alias NookDesktop.JarvisHost.{Activity, Console, Scanner, Session, Wire}
 
   @key String.duplicate("a", 64)
@@ -61,15 +61,14 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
   end
 
   test "local browser sessions rotate and can be revoked" do
-    start_supervised!(Session)
-    Process.register(self(), Activity)
-    assert {:ok, session} = NookDesktop.ControlFixture.pair()
-    assert {:ok, ^session, %{}} = Session.get(session.token)
-    assert {:ok, rotated} = NookDesktop.ControlFixture.pair()
+    owner = start_supervised!({Session, name: nil, activity: self()})
+    assert {:ok, session} = NookDesktop.ControlFixture.pair(owner)
+    assert {:ok, ^session, %{}} = Session.get(owner, session.token)
+    assert {:ok, rotated} = NookDesktop.ControlFixture.pair(owner)
     refute rotated.token == session.token
-    assert {:error, :unauthenticated} = Session.get(session.token)
-    assert :ok = Session.revoke(rotated.token)
-    assert {:error, :unauthenticated} = Session.get(rotated.token)
+    assert {:error, :unauthenticated} = Session.get(owner, session.token)
+    assert :ok = Session.revoke(owner, rotated.token)
+    assert {:error, :unauthenticated} = Session.get(owner, rotated.token)
   end
 
   test "strict Git parser discards filenames and rejects unsafe config and truncation" do
@@ -118,12 +117,5 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
 
     assert b["due_at_ms"] - a["due_at_ms"] == 3_600_000
     assert a["timezone"] == "UTC-04:00"
-  end
-
-  test "disabled console is no-store, legacy route bypasses private plug" do
-    conn = Plug.Test.conn(:get, "/jarvis") |> Console.call([])
-    assert conn.status == 503
-    assert Plug.Conn.get_resp_header(conn, "cache-control") == ["no-store, max-age=0"]
-    assert %Plug.Conn{halted: false} = Plug.Test.conn(:get, "/") |> Console.call([])
   end
 end

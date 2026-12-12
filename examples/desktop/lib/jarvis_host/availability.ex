@@ -1,12 +1,16 @@
 defmodule NookDesktop.JarvisHost.Availability do
   @moduledoc "Isolate private recovery and restart pressure from the public provider."
   use GenServer
+
+  @impl true
+  defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
   alias NookDesktop.JarvisHost, as: H
 
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+  def start_link(opts),
+    do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
 
-  def status do
-    GenServer.call(__MODULE__, :status, 100)
+  def status(server \\ __MODULE__) do
+    GenServer.call(server, :status, 100)
   catch
     :exit, _ -> :unavailable
   end
@@ -21,6 +25,7 @@ defmodule NookDesktop.JarvisHost.Availability do
        child: nil,
        status: :starting,
        timer: nil,
+       schedule: Keyword.get(opts, :schedule, &Process.send_after/3),
        delay: 1_000,
        start: Keyword.get(opts, :start, &start_private/0)
      }, {:continue, :start}}
@@ -34,7 +39,7 @@ defmodule NookDesktop.JarvisHost.Availability do
   def handle_continue(:start, s) do
     case s.start.() do
       {:ok, pid} when is_pid(pid) ->
-        timer = Process.send_after(self(), {:healthy, pid}, 60_000)
+        timer = s.schedule.(self(), {:healthy, pid}, 60_000)
         {:noreply, %{s | child: pid, status: :running, timer: timer}}
 
       :setup_required ->
@@ -58,14 +63,19 @@ defmodule NookDesktop.JarvisHost.Availability do
   def handle_info({:healthy, pid}, %{child: pid} = s),
     do: {:noreply, %{s | delay: 1_000, timer: nil}}
 
-  def handle_info(:restart, %{child: nil} = s),
+  def handle_info({:restart, token}, %{child: nil, timer: {token, _}} = s),
     do: {:noreply, %{s | timer: nil, status: :starting}, {:continue, :start}}
 
   def handle_info(_, s), do: {:noreply, s}
 
+  defp cancel_timer(nil), do: :ok
+  defp cancel_timer({_, ref}), do: Process.cancel_timer(ref)
+  defp cancel_timer(ref), do: Process.cancel_timer(ref)
+
   defp retry(s) do
-    if s.timer, do: Process.cancel_timer(s.timer)
-    timer = Process.send_after(self(), :restart, s.delay)
+    cancel_timer(s.timer)
+    token = make_ref()
+    timer = {token, s.schedule.(self(), {:restart, token}, s.delay)}
 
     {:noreply,
      %{s | status: :recovery_required, child: nil, timer: timer, delay: min(s.delay * 2, 30_000)}}
@@ -73,7 +83,7 @@ defmodule NookDesktop.JarvisHost.Availability do
 
   @impl true
   def terminate(_, s) do
-    if s.timer, do: Process.cancel_timer(s.timer)
+    cancel_timer(s.timer)
     if s.child && Process.alive?(s.child), do: Supervisor.stop(s.child, :shutdown, 4_000)
     :ok
   catch

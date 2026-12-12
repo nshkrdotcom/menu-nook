@@ -88,16 +88,7 @@ defmodule NookDesktop.JarvisHost.ExportRecords do
         }
 
         fields =
-          case Map.fetch(c, "duration_us") do
-            {:ok, n} when is_integer(n) and n >= 0 and n <= @max_time ->
-              Map.put(fields, "duration_us", n)
-
-            :error ->
-              fields
-
-            _ ->
-              throw(:invalid_export)
-          end
+          add_duration(c, fields)
 
         native = [run, suite, key]
         row(native, time, fields, [], domain(native), 0, 0) |> Map.put(:resource, [suite, key])
@@ -179,11 +170,7 @@ defmodule NookDesktop.JarvisHost.ExportRecords do
     time =
       case node["date_added"] do
         value when is_binary(value) ->
-          case Integer.parse(value) do
-            {n, ""} when n > @chrome_epoch and n - @chrome_epoch <= @max_time -> n - @chrome_epoch
-            {0, ""} -> nil
-            _ -> throw(:invalid_export)
-          end
+          chrome_time(value)
 
         nil ->
           nil
@@ -256,4 +243,25 @@ defmodule NookDesktop.JarvisHost.ExportRecords do
   end
 
   defp url?(_), do: false
+
+  defp add_duration(c, fields) do
+    case Map.fetch(c, "duration_us") do
+      {:ok, n} when is_integer(n) and n >= 0 and n <= @max_time ->
+        Map.put(fields, "duration_us", n)
+
+      :error ->
+        fields
+
+      _ ->
+        throw(:invalid_export)
+    end
+  end
+
+  defp chrome_time(value) do
+    case Integer.parse(value) do
+      {n, ""} when n > @chrome_epoch and n - @chrome_epoch <= @max_time -> n - @chrome_epoch
+      {0, ""} -> nil
+      _ -> throw(:invalid_export)
+    end
+  end
 end

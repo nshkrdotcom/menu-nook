@@ -77,71 +77,35 @@ defmodule Nook.CapturePipe do
   end
 
   defp read_stream(fd, handler) do
-    case :file.read(fd, byte_size(@frame_marker)) do
-      {:ok, @frame_marker} -> read_frame(fd, handler)
-      {:ok, prefix} when prefix != "" -> read_legacy(fd, prefix, handler)
-      result -> result
+    case read_batch(fd) do
+      {:ok, batch} ->
+        dispatch(handler, batch)
+        read_stream(fd, handler)
+
+      result ->
+        result
     end
   end
 
-  # A raw Windows pipe read can wait for every requested byte. Reading the
-  # advertised length delivers short batches even when the desktop goes idle.
-  defp read_frame(fd, handler) do
-    with {:ok, <<"\"", digits::binary-size(5), "\",">>} <- :file.read(fd, 8),
+  defp dispatch(handler, batch) do
+    handler.handle_capture(batch)
+  rescue
+    _ -> :ok
+  end
+
+  @doc "Read one bounded, length-prefixed batch without waiting for a subsequent batch."
+  def read_batch(fd) do
+    with {:ok, @frame_marker} <- :file.read(fd, byte_size(@frame_marker)),
+         {:ok, <<"\"", digits::binary-size(5), "\",">>} <- :file.read(fd, 8),
+         <<first, _::binary>> when first in ?0..?9 <- digits,
          {size, ""} when size > 0 and size <= @max_frame <- Integer.parse(digits),
          {:ok, payload} when byte_size(payload) == size <- :file.read(fd, size),
-         true <- :binary.last(payload) == ?\n do
-      dispatch_line("{" <> payload, handler)
-
-      case :file.read(fd, byte_size(@frame_marker)) do
-        {:ok, @frame_marker} -> read_frame(fd, handler)
-        result -> result
-      end
+         true <- :binary.last(payload) == ?\n,
+         {:ok, %{"type" => "capture_batch", "events" => events} = batch} when is_list(events) <-
+           JSON.decode("{" <> payload) do
+      {:ok, batch}
     else
       _ -> {:error, :invalid_frame}
-    end
-  end
-
-  defp read_legacy(fd, acc, handler) do
-    case :file.read(fd, 8_192) do
-      {:ok, chunk} when chunk != "" ->
-        acc = process_lines(acc <> chunk, handler)
-        read_legacy(fd, acc, handler)
-
-      eof when eof in [:eof, {:ok, ""}] ->
-        :eof
-
-      {:error, reason} ->
-        reason
-    end
-  end
-
-  defp process_lines(data, handler) do
-    case :binary.split(data, "\n") do
-      [line, rest] ->
-        dispatch_line(line, handler)
-        process_lines(rest, handler)
-
-      [incomplete] ->
-        incomplete
-    end
-  end
-
-  defp dispatch_line("", _handler), do: :ok
-
-  defp dispatch_line(line, handler) do
-    case JSON.decode(line) do
-      {:ok, %{"type" => "capture_batch"} = batch} ->
-        if function_exported?(handler, :handle_capture, 1) do
-          try do
-            handler.handle_capture(batch)
-          rescue
-            _ -> :ok
-          end
-        end
-
-      _ ->
-        :ok
     end
   end
 end

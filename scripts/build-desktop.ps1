@@ -30,6 +30,10 @@ try {
             & mix compile --warnings-as-errors
             if ($LASTEXITCODE) { throw 'Desktop compilation failed.' }
             & mix test --warnings-as-errors
+            if ($LASTEXITCODE) { throw 'Desktop tests failed.' }
+            if (!$Generic) {
+                & mix test test/jarvis_profile_creation_test.exs --include live --warnings-as-errors
+            }
         } else {
             & mix release --overwrite --path (Join-Path $root 'out\desktop-provider')
         }

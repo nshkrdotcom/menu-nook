@@ -79,9 +79,7 @@ defmodule NookDesktop.JarvisHost.NativeSource do
          true <- byte_size(body) == length,
          true <-
            if(status == "page",
-             do:
-               first > 0 and count > 0 and first + count <= @max_seq and length > 0 and
-                 :erlang.crc32(body) == checksum,
+             do: valid_page?(first, count, length, body, checksum),
              else: first == 0 and count == 0 and length == 0 and checksum == 0
            ) do
       {:ok, %{status: status, first: first, count: count, body: body}}
@@ -97,5 +95,10 @@ defmodule NookDesktop.JarvisHost.NativeSource do
       {n, ""} when n in 0..max//1 -> if Integer.to_string(n) == value, do: {:ok, n}, else: :error
       _ -> :error
     end
+  end
+
+  defp valid_page?(first, count, length, body, checksum) do
+    first > 0 and count > 0 and first + count <= @max_seq and length > 0 and
+      :erlang.crc32(body) == checksum
   end
 end

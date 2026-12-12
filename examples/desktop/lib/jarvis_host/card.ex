@@ -7,20 +7,7 @@ defmodule NookDesktop.JarvisHost.Card do
     %{latest: latest, accepted: accepted} = World.latest(world)
 
     state =
-      cond do
-        not recording? ->
-          "paused"
-
-        card["status"] in ["pending", "running"] or
-            (is_map(latest) and latest["status"] == "running") ->
-          "pending"
-
-        accepted || card["scope"] || card["checkpoint"] ->
-          "ready"
-
-        true ->
-          "recording"
-      end
+      card_status(recording?, card, latest, accepted)
 
     semantic = NookDesktop.JarvisHost.Product.records(world)
 
@@ -128,10 +115,7 @@ defmodule NookDesktop.JarvisHost.Card do
               Enum.find(card["evidence"] || [], &(&1["id"] == List.first(f["evidence_ids"])))
 
             origin =
-              if metadata,
-                do:
-                  " (#{metadata["source"]}, #{metadata["freshness"]}, UTC #{DateTime.from_unix!(metadata["observed_at_ms"], :millisecond) |> DateTime.to_iso8601()})",
-                else: ""
+              metadata_label(metadata)
 
             "[" <> Enum.join(f["evidence_ids"], ", ") <> "] " <> f["text"] <> origin
           end)
@@ -187,4 +171,28 @@ defmodule NookDesktop.JarvisHost.Card do
     do:
       :crypto.hash(:sha256, :erlang.term_to_binary(value, [:deterministic]))
       |> Base.encode16(case: :lower)
+
+  defp card_status(recording?, card, latest, accepted) do
+    cond do
+      not recording? ->
+        "paused"
+
+      card["status"] in ["pending", "running"] or
+          (is_map(latest) and latest["status"] == "running") ->
+        "pending"
+
+      accepted || card["scope"] || card["checkpoint"] ->
+        "ready"
+
+      true ->
+        "recording"
+    end
+  end
+
+  defp metadata_label(metadata) do
+    if metadata,
+      do:
+        " (#{metadata["source"]}, #{metadata["freshness"]}, UTC #{DateTime.from_unix!(metadata["observed_at_ms"], :millisecond) |> DateTime.to_iso8601()})",
+      else: ""
+  end
 end

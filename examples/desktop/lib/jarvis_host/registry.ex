@@ -1,27 +1,32 @@
 defmodule NookDesktop.JarvisHost.Registry do
   @moduledoc "Private profile-only opaque ID to checkout mapping; never used as prompt context."
   use GenServer
+
+  @impl true
+  defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
   require Logger
   alias NookDesktop.JarvisHost, as: H
   alias Exqlite.Sqlite3, as: SQL
 
-  def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
-  def ids, do: GenServer.call(__MODULE__, :ids)
+  def start_link(config),
+    do:
+      GenServer.start_link(__MODULE__, config, name: Map.get(config, :registry_name, __MODULE__))
+
+  def ids(registry \\ __MODULE__), do: GenServer.call(registry, :ids)
   def startup_ids, do: GenServer.call(__MODULE__, :startup_ids)
   def pending_forgets, do: GenServer.call(__MODULE__, :pending_forgets)
   def mark_forget(id), do: GenServer.call(__MODULE__, {:mark_forget, id})
   def projects, do: GenServer.call(__MODULE__, :projects)
-  def enroll(path), do: GenServer.call(__MODULE__, {:enroll, path}, 30_000)
+  def enroll(registry \\ __MODULE__, path), do: GenServer.call(registry, {:enroll, path}, 30_000)
   def preferences, do: GenServer.call(__MODULE__, :preferences)
   def preferences(value), do: GenServer.call(__MODULE__, {:preferences, value})
-  def work_permission(id), do: GenServer.call(__MODULE__, {:work_permission, id})
 
-  def work_permission(id, allowed),
-    do: GenServer.call(__MODULE__, {:work_permission, id, allowed})
+  def remove(registry \\ __MODULE__, id), do: GenServer.call(registry, {:remove, id})
+  def checkout_policy(registry \\ __MODULE__), do: GenServer.call(registry, :checkout_policy)
 
-  def remove(id), do: GenServer.call(__MODULE__, {:remove, id})
-  def checkout_policy, do: GenServer.call(__MODULE__, :checkout_policy)
-  def checkout_grant(id, allowed), do: GenServer.call(__MODULE__, {:checkout_grant, id, allowed})
+  def checkout_grant(registry \\ __MODULE__, id, allowed),
+    do: GenServer.call(registry, {:checkout_grant, id, allowed})
+
   def checkout_pause(paused), do: GenServer.call(__MODULE__, {:checkout_pause, paused})
 
   @impl true
@@ -36,7 +41,7 @@ defmodule NookDesktop.JarvisHost.Registry do
              :schema,
              SQL.execute(
                db,
-               "PRAGMA busy_timeout=100; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, forgetting INTEGER NOT NULL DEFAULT 0 CHECK(forgetting IN (0,1))); CREATE TABLE IF NOT EXISTS desktop_preferences(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS work_permissions(project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, allowed INTEGER NOT NULL CHECK(allowed IN (0,1))); CREATE TABLE IF NOT EXISTS checkout_grants(project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, allowed INTEGER NOT NULL CHECK(allowed IN (0,1))); CREATE TABLE IF NOT EXISTS checkout_control(id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL CHECK(paused IN (0,1)));"
+               "PRAGMA busy_timeout=100; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, forgetting INTEGER NOT NULL DEFAULT 0 CHECK(forgetting IN (0,1))); CREATE TABLE IF NOT EXISTS desktop_preferences(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS checkout_grants(project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, allowed INTEGER NOT NULL CHECK(allowed IN (0,1))); CREATE TABLE IF NOT EXISTS checkout_control(id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL CHECK(paused IN (0,1)));"
              )
            ),
          {:ok, stmt} <-
@@ -110,34 +115,25 @@ defmodule NookDesktop.JarvisHost.Registry do
       auto_review: Map.get(s.config, :auto_review, false)
     }
 
-    with {:ok, stmt} <- SQL.prepare(s.db, "SELECT payload FROM desktop_preferences WHERE id=1") do
-      try do
-        case SQL.step(s.db, stmt) do
-          {:row, [raw]} when is_binary(raw) and byte_size(raw) <= 1024 ->
-            case JSON.decode(raw) do
-              {:ok, %{"pin" => pin, "model" => model, "auto_review" => auto} = data}
-              when map_size(data) == 3 and is_boolean(auto) ->
-                %{
-                  pin: if(Map.has_key?(active(s), pin), do: pin, else: nil),
-                  model: if(model in models(s), do: model, else: nil),
-                  auto_review: auto
-                }
+    case SQL.prepare(s.db, "SELECT payload FROM desktop_preferences WHERE id=1") do
+      {:ok, stmt} ->
+        try do
+          case SQL.step(s.db, stmt) do
+            {:row, [raw]} when is_binary(raw) and byte_size(raw) <= 1024 ->
+              decode_preferences(raw, s, default)
 
-              _ ->
-                %{default | auto_review: false, model: nil}
-            end
+            :done ->
+              default
 
-          :done ->
-            default
-
-          _ ->
-            %{default | auto_review: false, model: nil}
+            _ ->
+              %{default | auto_review: false, model: nil}
+          end
+        after
+          SQL.release(s.db, stmt)
         end
-      after
-        SQL.release(s.db, stmt)
-      end
-    else
-      _ -> %{default | auto_review: false, model: nil}
+
+      _ ->
+        %{default | auto_review: false, model: nil}
     end
   end
 
@@ -160,61 +156,17 @@ defmodule NookDesktop.JarvisHost.Registry do
     end
   end
 
-  def handle_call({:work_permission, id}, _, s) do
-    value =
-      if Map.has_key?(active(s), id) do
-        with {:ok, stmt} <-
-               SQL.prepare(s.db, "SELECT allowed FROM work_permissions WHERE project_id=?") do
-          try do
-            with :ok <- SQL.bind(stmt, [id]) do
-              case SQL.step(s.db, stmt) do
-                {:row, [1]} -> :allowed
-                {:row, [0]} -> :denied
-                :done -> :unset
-                _ -> :denied
-              end
-            else
-              _ -> :denied
-            end
-          after
-            SQL.release(s.db, stmt)
-          end
-        else
-          _ -> :denied
-        end
-      else
-        :denied
-      end
-
-    {:reply, value, s}
-  end
-
-  def handle_call({:work_permission, id, allowed}, _, s) when is_boolean(allowed) do
-    if Map.has_key?(active(s), id) do
-      result =
-        write(
-          s.db,
-          "INSERT INTO work_permissions(project_id,allowed) VALUES (?,?) ON CONFLICT(project_id) DO UPDATE SET allowed=excluded.allowed",
-          [id, if(allowed, do: 1, else: 0)]
-        )
-
-      {:reply, result, s}
-    else
-      {:reply, {:error, :unknown_project}, s}
-    end
-  end
-
   def handle_call(:checkout_policy, _, s) do
-    {:reply, checkout_policy(s), s}
+    {:reply, read_checkout_policy(s), s}
   end
 
   def handle_call({:checkout_permission, id}, _, s) do
-    policy = checkout_policy(s)
+    policy = read_checkout_policy(s)
     {:reply, if(not policy.paused and id in policy.projects, do: :allowed, else: :denied), s}
   end
 
   def handle_call({:checkout_grant, id, allowed}, {caller, _}, s) when is_boolean(allowed) do
-    if policy_owner?(caller) and Map.has_key?(active(s), id) do
+    if policy_owner?(caller, s.config) and Map.has_key?(active(s), id) do
       result =
         write(
           s.db,
@@ -229,7 +181,7 @@ defmodule NookDesktop.JarvisHost.Registry do
   end
 
   def handle_call({:checkout_pause, paused}, {caller, _}, s) when is_boolean(paused) do
-    if policy_owner?(caller) do
+    if policy_owner?(caller, s.config) do
       result =
         write(
           s.db,
@@ -261,7 +213,7 @@ defmodule NookDesktop.JarvisHost.Registry do
   def handle_call({:enroll, path}, _, s) do
     with {:ok, path} <- H.Scanner.validate(path, s.config),
          true <- map_size(s.projects) < 256 do
-      case Enum.find(s.projects, fn {_, existing} -> existing.path == path end) do
+      case lookup_path(s, path) do
         {_, %{forgetting: true}} ->
           {:reply, {:error, :forget_pending}, s}
 
@@ -271,14 +223,7 @@ defmodule NookDesktop.JarvisHost.Registry do
         nil ->
           id = H.id()
 
-          case write(s.db, "INSERT INTO projects(id,path) VALUES (?,?)", [id, path]) do
-            :ok ->
-              {:reply, {:ok, id, :new},
-               %{s | projects: Map.put(s.projects, id, %{path: path, forgetting: false})}}
-
-            error ->
-              {:reply, error, s}
-          end
+          insert_project(s, id, path)
       end
     else
       _ -> {:reply, {:error, :invalid_checkout_or_limit}, s}
@@ -315,15 +260,11 @@ defmodule NookDesktop.JarvisHost.Registry do
     {:noreply, s}
   end
 
-  defp policy_owner?(caller) do
-    case Process.whereis(H.Checkout) do
-      nil -> true
-      ^caller -> true
-      _ -> false
-    end
+  defp policy_owner?(caller, config) do
+    GenServer.whereis(Map.get(config, :checkout_owner, H.Checkout)) == caller
   end
 
-  defp checkout_policy(s) do
+  defp read_checkout_policy(s) do
     with {:ok, paused} <- read_rows(s.db, "SELECT paused FROM checkout_control WHERE id=1"),
          {:ok, rows} <-
            read_rows(s.db, "SELECT project_id FROM checkout_grants WHERE allowed=1 LIMIT 257"),
@@ -368,4 +309,34 @@ defmodule NookDesktop.JarvisHost.Registry do
 
   @impl true
   def terminate(_, s), do: SQL.close(s.db)
+
+  defp decode_preferences(raw, s, default) do
+    case JSON.decode(raw) do
+      {:ok, %{"pin" => pin, "model" => model, "auto_review" => auto} = data}
+      when map_size(data) == 3 and is_boolean(auto) ->
+        %{
+          pin: if(Map.has_key?(active(s), pin), do: pin, else: nil),
+          model: if(model in models(s), do: model, else: nil),
+          auto_review: auto
+        }
+
+      _ ->
+        %{default | auto_review: false, model: nil}
+    end
+  end
+
+  defp insert_project(s, id, path) do
+    case write(s.db, "INSERT INTO projects(id,path) VALUES (?,?)", [id, path]) do
+      :ok ->
+        {:reply, {:ok, id, :new},
+         %{s | projects: Map.put(s.projects, id, %{path: path, forgetting: false})}}
+
+      error ->
+        {:reply, error, s}
+    end
+  end
+
+  defp lookup_path(s, path) do
+    Enum.find(s.projects, fn {_, existing} -> existing.path == path end)
+  end
 end

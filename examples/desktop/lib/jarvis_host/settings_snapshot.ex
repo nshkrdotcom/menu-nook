@@ -43,7 +43,9 @@ defmodule NookDesktop.JarvisHost.SettingsSnapshot do
 
         NookDesktop.JarvisHost.Process.run(
           config.helper,
-          ["--jarvis-settings-read", config.dir, digest], timeout: 2_000)
+          ["--jarvis-settings-read", config.dir, digest],
+          timeout: 2_000
+        )
 
       _ ->
         folder = Path.join(config.dir, "settings")

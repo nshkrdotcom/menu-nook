@@ -1,6 +1,9 @@
 defmodule NookDesktop.JarvisHost.Activity do
   @moduledoc "Single native poll, consent epoch and session-review orchestration. No model or Git work in this process."
   use GenServer
+
+  @impl true
+  defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
   alias NookDesktop.JarvisHost, as: H
   @server NookDesktop.Jarvis
 
@@ -8,9 +11,6 @@ defmodule NookDesktop.JarvisHost.Activity do
   def pin(id), do: GenServer.call(__MODULE__, {:pin, id}, 10_000)
   def model(name), do: GenServer.call(__MODULE__, {:model, name}, 10_000)
   def automatic(value), do: GenServer.call(__MODULE__, {:automatic, value}, 10_000)
-
-  def work_permission(project, allowed),
-    do: GenServer.call(__MODULE__, {:work_permission, project, allowed}, 10_000)
 
   def note(project, text), do: GenServer.call(__MODULE__, {:note, project, text}, 10_000)
   def review(project, note), do: GenServer.call(__MODULE__, {:review, project, note}, 10_000)
@@ -127,7 +127,6 @@ defmodule NookDesktop.JarvisHost.Activity do
         host_paused: checkout.paused,
         work_status: checkout.results,
         work_grant: nil,
-        work_permission: H.Registry.work_permission(s.pin),
         foreground_application:
           if(armed?(s), do: s.frame && Map.get(s.frame, :application), else: nil)
       })
@@ -157,26 +156,6 @@ defmodule NookDesktop.JarvisHost.Activity do
 
   def handle_call({:automatic, auto}, _, s) when is_boolean(auto),
     do: change_preferences(s, %{auto_review: auto}, auto != s.auto_review)
-
-  def handle_call({:work_permission, project, allowed}, _, s) when is_boolean(allowed) do
-    case H.Registry.work_permission(project, allowed) do
-      :ok ->
-        # A serialized permission change invalidates the old binding before a
-        # subsequent poll can confirm an in-flight result.
-        next =
-          if s.pin == project do
-            H.Session.invalidate_previews()
-            disconnect(s)
-          else
-            s
-          end
-
-        {:reply, :ok, next}
-
-      error ->
-        {:reply, error, s}
-    end
-  end
 
   def handle_call({:note, project, text}, _, s) do
     if armed?(s) and s.pin == project and is_binary(text) and String.valid?(text) and
@@ -295,10 +274,7 @@ defmodule NookDesktop.JarvisHost.Activity do
          true <- now() - started < 1_000 and fresh?(s.frame, frame),
          true <- expected_reply?(verb, frame, epoch),
          true <-
-           frame.state != :arming or
-             (not s.host_paused and
-                (Map.get(s.config, :journal_format) == 1 or
-                   Jarvis.snapshot(@server).mode == :running)),
+           arm_permitted?(frame, s),
          state = if(verb == :confirm_arm, do: :confirmed, else: frame.state),
          result <- Jarvis.native_state(s.gate, {state, frame.boot, frame.epoch}),
          true <-
@@ -419,5 +395,12 @@ defmodule NookDesktop.JarvisHost.Activity do
         card_revision: nil,
         native_card_live: false
     }
+  end
+
+  defp arm_permitted?(frame, s) do
+    frame.state != :arming or
+      (not s.host_paused and
+         (Map.get(s.config, :journal_format) == 1 or
+            Jarvis.snapshot(@server).mode == :running))
   end
 end

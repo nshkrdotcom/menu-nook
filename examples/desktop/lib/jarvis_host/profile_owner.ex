@@ -1,6 +1,9 @@
 defmodule NookDesktop.JarvisHost.ProfileOwner do
   @moduledoc "Own the disposable gate and register the actual supervised host processes."
   use GenServer
+
+  @impl true
+  defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
   alias NookDesktop.JarvisHost, as: H
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
@@ -22,6 +25,8 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
   @impl true
   def init(config) do
     Process.flag(:sensitive, true)
+    # Finish queue shutdown before the Repo and its exclusive lock go away.
+    Process.flag(:trap_exit, true)
 
     lock =
       if Map.get(config, :journal_format) do
@@ -93,16 +98,18 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
         {:reply, :retry, s}
 
       true ->
-        :ok =
-          Jarvis.register_host(
-            s.gate,
-            s.cap,
-            Process.whereis(H.Session),
-            Process.whereis(H.SourceManager),
-            pid
-          )
-
-        {:reply, {:ok, s.gate}, %{s | cap: nil, native: pid}}
+        # A sibling may have stopped between name lookup and registration.
+        # Leave the capability unspent until the gate confirms all principals.
+        case Jarvis.register_host(
+               s.gate,
+               s.cap,
+               Process.whereis(H.Session),
+               Process.whereis(H.SourceManager),
+               pid
+             ) do
+          :ok -> {:reply, {:ok, s.gate}, %{s | cap: nil, native: pid}}
+          {:error, :denied} -> {:reply, :retry, s}
+        end
     end
   end
 
@@ -154,40 +161,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
          {:ok, guard} <- read_guard(s),
          :ok <- Jarvis.maintenance_enter(s.gate) do
       maintenance(s, from, :forget_confirm, fn ->
-        case Jarvis.Journal.Restriction.preview(s.journal, preview.scope, preview.original) do
-          {:ok, %{digest: digest}} when digest == preview.digest ->
-            pending = %{
-              "scope" => preview.scope,
-              "original" => preview.original,
-              "digest" => digest,
-              "operation" => H.id(),
-              "next_token" => H.id()
-            }
-
-            restricting = Map.merge(guard, %{"phase" => "restricting", "pending" => pending})
-
-            result =
-              with :ok <-
-                     H.PrivateFiles.write(
-                       s.config,
-                       s.config.guard_dir,
-                       "guard",
-                       JSON.encode!(restricting)
-                     ),
-                   {:ok, _} <-
-                     H.JournalProfile.finish_restriction(
-                       s.config,
-                       s.journal,
-                       restricting,
-                       pending
-                     ),
-                   do: :ok
-
-            {:restart, if(result == :ok, do: :ok, else: {:error, :recovery_required})}
-
-          _ ->
-            {:error, :stale_preview}
-        end
+        confirm_restriction(s, preview, guard)
       end)
     else
       _ -> {:reply, {:error, :maintenance_unavailable}, s}
@@ -231,11 +205,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
          {:ok, guard} <- read_guard(s),
          :ok <- Jarvis.maintenance_enter(s.gate) do
       maintenance(s, from, :restore_confirm, fn ->
-        case H.Backup.stage(s.config, s.journal, guard, preview, floor) do
-          {:ok, :restart_required} -> {:restart, {:ok, :restart_required}}
-          {:error, :publication_uncertain} -> {:restart, {:error, :recovery_required}}
-          error -> error
-        end
+        stage_restore(s, guard, preview, floor)
       end)
     else
       _ -> {:reply, {:error, :maintenance_unavailable}, s}
@@ -363,6 +333,13 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
   def handle_info({port, {:exit_status, _}}, %{lock: {:port, port}} = s),
     do: {:stop, :profile_lock_lost, s}
 
+  def handle_info({:EXIT, repo, _}, %{journal: %{db: repo}} = s),
+    do: {:stop, :repository_lost, s}
+
+  def handle_info({:EXIT, port, _}, %{lock: {:port, port}} = s),
+    do: {:stop, :profile_lock_lost, s}
+
+  # Gate and maintenance workers have monitors with their own terminal handling.
   def handle_info(_, s), do: {:noreply, s}
 
   @impl true
@@ -375,5 +352,50 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
     if Process.alive?(s.gate), do: GenServer.stop(s.gate, :normal)
     if s.lock && s.journal, do: Jarvis.Journal.Database.close(s.journal.db)
     H.ProfileLock.close(s.lock)
+  end
+
+  defp confirm_restriction(s, preview, guard) do
+    case Jarvis.Journal.Restriction.preview(s.journal, preview.scope, preview.original) do
+      {:ok, %{digest: digest}} when digest == preview.digest ->
+        pending = %{
+          "scope" => preview.scope,
+          "original" => preview.original,
+          "digest" => digest,
+          "operation" => H.id(),
+          "next_token" => H.id()
+        }
+
+        restricting = Map.merge(guard, %{"phase" => "restricting", "pending" => pending})
+
+        result =
+          with :ok <-
+                 H.PrivateFiles.write(
+                   s.config,
+                   s.config.guard_dir,
+                   "guard",
+                   JSON.encode!(restricting)
+                 ),
+               {:ok, _} <-
+                 H.JournalProfile.finish_restriction(
+                   s.config,
+                   s.journal,
+                   restricting,
+                   pending
+                 ),
+               do: :ok
+
+        {:restart, if(result == :ok, do: :ok, else: {:error, :recovery_required})}
+
+      _ ->
+        {:error, :stale_preview}
+    end
+  end
+
+  defp stage_restore(s, guard, preview, floor) do
+    case H.Backup.stage(s.config, s.journal, guard, preview, floor) do
+      {:ok, :restart_required} -> {:restart, {:ok, :restart_required}}
+      {:error, :publication_uncertain} -> {:restart, {:error, :recovery_required}}
+      error -> error
+    end
   end
 end

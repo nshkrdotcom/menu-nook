@@ -1,6 +1,9 @@
 defmodule NookDesktop.JarvisHost.SourceWorker do
   @moduledoc "One stream reader: ticket before read, committed receipt before upstream acknowledgement."
   use GenServer, restart: :temporary
+
+  @impl true
+  defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
   alias NookDesktop.JarvisHost, as: H
 
   @statuses [
@@ -66,14 +69,16 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
   def handle_info(_, s), do: {:noreply, s}
 
   defp read(s, ticket) do
-    with :ok <- Jarvis.begin_read(s.gate, ticket) do
-      case s.source.adapter.next(s.adapter_state, s.cursor, s.spec) do
-        {:ok, bytes, next} -> admit_page(%{s | adapter_state: next}, ticket, bytes)
-        {:idle, next} -> {:idle, %{s | adapter_state: next}}
-        other -> {other, s}
-      end
-    else
-      error -> {error, s}
+    case Jarvis.begin_read(s.gate, ticket) do
+      :ok ->
+        case s.source.adapter.next(s.adapter_state, s.cursor, s.spec) do
+          {:ok, bytes, next} -> admit_page(%{s | adapter_state: next}, ticket, bytes)
+          {:idle, next} -> {:idle, %{s | adapter_state: next}}
+          other -> {other, s}
+        end
+
+      error ->
+        {error, s}
     end
   after
     Jarvis.release_page(s.gate, ticket)
