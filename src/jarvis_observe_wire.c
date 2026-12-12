@@ -131,11 +131,11 @@ size_t observe_action(char *body, size_t capacity, const char boot[33], uint64_t
             !hex32(window) || !hex32(target)) return 0;
         n = snprintf(item, sizeof(item),
             "{\"kind\":\"desktop.accessibility\",\"key\":\"%s-%" PRIu64 "-action\",\"revision\":\"observed\","
-            "\"resource\":\"desktop\",\"representation\":\"desktop.measured\",\"occurred_us\":%" PRIu64 ","
+            "\"resource\":\"desktop:%s\",\"representation\":\"desktop.measured\",\"occurred_us\":%" PRIu64 ","
             "\"time_basis\":\"observed_by_host\",\"uncertainty_us\":1000000,"
             "\"origins\":[[\"%s\",%" PRIu64 ",%" PRIu64 ",null,%" PRIu64 ",%" PRIu64 "]],"
             "\"fields\":{\"window\":\"%s\",\"control\":\"%s\",\"role\":\"%s\",\"target\":\"%s\","
-            "\"protected\":false},\"parts\":[]}", boot, first, utc_us, boot, first, first,
+            "\"protected\":false},\"parts\":[]}", boot, first, window, utc_us, boot, first, first,
             utc_us, utc_us + 1, window, target, roles[role], target);
     }
     if (n < 0 || (size_t)n >= sizeof(item)) return 0;

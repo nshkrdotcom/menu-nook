@@ -99,14 +99,15 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
           key = {scope, source, stream}
           true = map_size(entry) == 2 and Map.has_key?(grants, key) and not Map.has_key?(acc, key)
 
-          allowed =
-            if grants[key][:live_apply], do: ["interpret"], else: ~w(interpret project saved_read)
+          allowed = allowed_purposes(key, grants[key])
 
           true =
             is_list(purposes) and Enum.uniq(purposes) == purposes and
               Enum.all?(purposes, &(&1 in allowed))
 
-          Map.put(acc, key, purposes)
+          # Local evidence search requires both indexing and owner answer access.
+          selected = if "answer" in purposes, do: ["index" | purposes], else: purposes
+          Map.put(acc, key, selected)
       end)
 
     ds =
@@ -126,6 +127,7 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
 
         {key,
          grant
+         |> Map.put_new(:answer, "answer" in purposes)
          |> Map.put(:interpret_granted, "interpret" in purposes)
          |> Map.put(:project, "project" in purposes)
          |> Map.put(:saved_read, "saved_read" in purposes)}
@@ -133,6 +135,13 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
 
     {ds, gs}
   end
+
+  defp allowed_purposes(_, %{live_apply: true}), do: ["interpret"]
+
+  defp allowed_purposes({"desktop", "native", "measured"}, _),
+    do: ~w(interpret project saved_read answer)
+
+  defp allowed_purposes(_, _), do: ~w(interpret project saved_read)
 
   defp memory_route(_config, nil), do: nil
 

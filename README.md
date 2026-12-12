@@ -261,8 +261,19 @@ The following selection permits the live activity stream only.
 
 Use the tested local `-Model`, `-StructuredReviewQualified` and its
 `-ContextModelDigest` together. A configured model alone grants no access.
-Live events cannot request `project` or `saved_read`. Retained streams need
-their own purpose selections. The profile encoder runs before provisioning.
+Live events accept only `interpret`. To let the owner search retained
+events after restart, use the separate retention switch above and include
+this entry in the selection array.
+
+```json
+[{"stream":["desktop","native","measured"],"purposes":["answer","saved_read"]}]
+```
+
+Here `answer` enables local indexing and retrieval. `saved_read` permits
+review while disarmed. Neither permits model interpretation or memory
+publication. Search `invoke blocker queue` for the recorded event roles.
+A window has its own resource ID within each arm.
+ The profile encoder runs before provisioning.
 Test serialization without touching the installation from the repository root
 with `./scripts/build-desktop.ps1 -Test`. The Windows settings case invokes
 the encoder and checks the resulting grants through the paired host.

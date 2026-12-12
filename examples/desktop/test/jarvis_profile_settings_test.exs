@@ -87,7 +87,7 @@ defmodule NookDesktop.JarvisProfileSettingsTest do
       refute profile.live_grants[stream].project
       refute profile.live_grants[stream].saved_read
 
-      for purpose <- ["project", "saved_read"] do
+      for purpose <- ["project", "saved_read", "answer"] do
         assert_raise MatchError, fn ->
           JournalProfile.configured(config, %{
             "source_purposes" => [

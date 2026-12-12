@@ -309,6 +309,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
   end
 
   if match?({:win32, _}, :os.type()) do
+    @measured {"desktop", "native", "measured"}
     test "live-only button actions never enter the retained stream" do
       config = fixture()
       {reader, spec} = native_reader(config)
@@ -319,7 +320,14 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     end
 
     test "a button sequence survives journal reopen before native acknowledgement" do
-      config = JournalProfile.configured(fixture(), %{"retain_desktop_activity" => true})
+      config =
+        JournalProfile.configured(fixture(), %{
+          "retain_desktop_activity" => true,
+          "source_purposes" => [
+            %{"stream" => Tuple.to_list(@measured), "purposes" => ["saved_read", "answer"]}
+          ]
+        })
+
       {reader, spec} = native_reader(config)
       assert {:ok, lock} = H.ProfileLock.open(config)
 
@@ -356,11 +364,17 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     defp check_actions(config, receipts) do
       assert {:ok, p} = JournalProfile.open(config)
 
-      actions =
-        for %{dispositions: [%{status: :accepted, artifact: id}]} <- receipts do
-          %{bytes: bytes} = Journal.Evidence.verified_part(p.db, "desktop", id, "fields")
-          JSON.decode!(bytes)
-        end
+      assert {:ok, booted} = Journal.boot(p)
+      saved = Map.put(booted, :read_mode, :saved)
+      grants = config.live_grants
+      query = fn g -> Journal.Query.answer(saved, "desktop", g, "invoke blocker queue") end
+      assert {:ok, %{entries: []}} = query.(put_in(grants, [@measured, :saved_read], false))
+      assert {:ok, %{entries: []}} = query.(put_in(grants, [@measured, :answer], false))
+      assert {:ok, %{entries: entries}} = query.(grants)
+      ordered = Enum.sort_by(entries, & &1.ord)
+      ids = for %{dispositions: [%{status: :accepted, artifact: id}]} <- receipts, do: id
+      assert Enum.map(ordered, & &1.id) == ids
+      actions = Enum.map(ordered, &JSON.decode!(&1.bytes))
 
       assert Enum.map(actions, & &1["role"]) == ~w(invoke blocker invoke queue_ack)
       assert [_] = Enum.uniq_by(actions, &{&1["window"], &1["target"]})
@@ -402,7 +416,6 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       receipt
     end
 
-    @measured {"desktop", "native", "measured"}
     defp native_reader(config) do
       exe = Path.join(Path.dirname(config.helper), "jarvis-focus-check.exe")
 
