@@ -21,7 +21,15 @@ try {
             & (Join-Path $root 'build.ps1')
         }
     }
-    $path = & "$PSScriptRoot\stage-desktop.ps1" -Generic:$Generic
+    if ($Test -or $Generic) {
+        $path = & "$PSScriptRoot\stage-desktop.ps1" -Generic:$Generic
+        $output = Join-Path $root 'out'
+    } else {
+        . "$PSScriptRoot\paired-release.ps1"
+        $stage = New-NookReleaseStage $root (Join-Path (Split-Path $root) 'jarvis')
+        $path = $stage.Desktop
+        $output = $stage.Output
+    }
     Push-Location $path
     try {
         & mix deps.get --check-locked
@@ -35,9 +43,10 @@ try {
                 & mix test test/jarvis_profile_creation_test.exs --include live --warnings-as-errors
             }
         } else {
-            & mix release --overwrite --path (Join-Path $root 'out\desktop-provider')
+            & mix release --overwrite --path (Join-Path $output 'desktop-provider')
         }
         if ($LASTEXITCODE) { throw 'Desktop build or tests failed.' }
+        if (!$Test -and !$Generic) { Publish-NookRelease $stage }
         if ($Dialyzer) {
             $env:ERL_LIBS = Join-Path (Split-Path (Split-Path (Get-Command mix).Source)) 'lib'
             $elixir = Get-ChildItem "$env:ERL_LIBS\*\ebin" -Directory | Select-Object -ExpandProperty FullName

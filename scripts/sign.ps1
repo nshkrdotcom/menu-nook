@@ -1,5 +1,6 @@
 param(
     [Parameter(Mandatory)][string[]]$Path,
+    [switch]$VerifyOnly,
     [string]$Thumbprint = $env:MENU_NOOK_SIGN_THUMBPRINT,
     [string]$Configuration = (Join-Path $env:USERPROFILE '.config\menu-nook\development-signing.json')
 )
@@ -24,7 +25,7 @@ if (!(Test-Path -LiteralPath $certPath)) {
 }
 $cert = Get-Item -LiteralPath $certPath
 $now = Get-Date
-if (!$cert.HasPrivateKey) {
+if (!$VerifyOnly -and !$cert.HasPrivateKey) {
     throw "Certificate $Thumbprint does not have a private key."
 }
 if ($cert.NotBefore -gt $now -or $cert.NotAfter -le $now) {
@@ -60,6 +61,10 @@ function Test-LocalSignature([string]$FilePath, [string]$ExpectedThumbprint) {
 
 foreach ($item in $Path) {
     $resolved = (Resolve-Path -LiteralPath $item).Path
+    if ($VerifyOnly) {
+        Test-LocalSignature -FilePath $resolved -ExpectedThumbprint $Thumbprint
+        continue
+    }
     $result = Set-AuthenticodeSignature -LiteralPath $resolved -Certificate $cert -HashAlgorithm SHA256
     if (!$result -or !$result.SignerCertificate) {
         throw "Failed to sign $resolved."
