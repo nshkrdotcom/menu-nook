@@ -154,6 +154,7 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
 
     answer = %{
       lexical_coverage: :limited,
+      memory: :partial,
       memory_coverage: %{eligible: 6, queried: 4, omitted: 2}
     }
 
@@ -161,6 +162,11 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     assert html =~ "Local results are limited"
     assert html =~ "4 of 6 eligible segments"
     assert html =~ "2 were unavailable or skipped"
+    assert html =~ "complete source references"
+
+    refute IO.iodata_to_binary(TaskReview.coverage(%{answer | memory: :available})) =~
+             "Memory coverage is partial"
+
     unavailable = %{lexical_coverage: :clock_uncertain, memory_coverage: nil}
     html = IO.iodata_to_binary(TaskReview.coverage(unavailable))
     assert html =~ "expiry clock"

@@ -48,7 +48,12 @@ defmodule NookDesktop.JarvisHost.TaskReview do
       "<p>",
       lexical_summary(answer.lexical_coverage),
       "</p>",
-      memory_summary(answer.memory_coverage)
+      memory_summary(answer.memory_coverage),
+      if(answer[:memory] == :partial,
+        do:
+          "<p>Memory coverage is partial. Only results with complete source references are shown. Local search is still available.</p>",
+        else: []
+      )
     ]
   end
 
