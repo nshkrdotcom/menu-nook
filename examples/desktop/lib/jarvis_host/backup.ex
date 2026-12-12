@@ -3,12 +3,17 @@ defmodule NookDesktop.JarvisHost.Backup do
   alias NookDesktop.JarvisHost, as: H
   alias H.PrivateFiles, as: F
   alias Jarvis.Journal.{Database, Recovery}
-  @compile {:no_warn_undefined, [Database, Recovery]}
+
   @keys ~w(schema backup profile store guard config_rev config_digest release database cut counts settings locators identity)
 
   def active_path(c, manifest, store) do
     true = id?(store)
-    name = if store == manifest["store"], do: "journal.sqlite3", else: "journal-" <> store <> ".sqlite3"
+
+    name =
+      if store == manifest["store"],
+        do: "journal.sqlite3",
+        else: "journal-" <> store <> ".sqlite3"
+
     Path.join(c.dir, name)
   end
 
@@ -17,34 +22,61 @@ defmodule NookDesktop.JarvisHost.Backup do
     root = Path.join(c.dir, "backups")
     stage = Path.join(root, id <> ".pending")
     destination = Path.join(root, id)
+
     with :ok <- protected(c, root), :ok <- File.mkdir(stage), :ok <- protect_dir(stage) do
-      result = try do
-        db = Path.join(stage, "journal.sqlite3")
-        with :ok <- protected(c, stage),
-             {:ok, inputs} <- inputs(c, p), {:ok, release} <- release_id(c),
-             {:ok, state} <- Recovery.state(p),
-             :ok <- Database.backup(p.db, db), :ok <- protected(c, stage),
-             :ok <- Database.inspect_existing(db, p.profile, p.store, [p.guard], p.digest, p.revision),
-             {:ok, %{cut: cut, counts: counts}} <- Database.inspect_summary(db),
-             true <- cut == state.cut and counts == state.counts,
-             {:ok, database} <- file_hash(db),
-             :ok <- F.write(c, stage, "identity", inputs.identity),
-             :ok <- F.write(c, stage, "backup-settings", inputs.settings),
-             :ok <- F.write(c, stage, "backup-locators", inputs.locators),
-             manifest = %{"schema" => 1, "backup" => id, "profile" => p.profile, "store" => p.store,
-               "guard" => p.guard, "config_rev" => p.revision, "config_digest" => hex(p.digest),
-               "release" => release, "database" => database, "cut" => cut, "counts" => counts,
-               "settings" => hash(inputs.settings), "locators" => hash(inputs.locators), "identity" => hash(inputs.identity)},
-             :ok <- F.write(c, stage, "backup-manifest", envelope(p.secret, manifest)),
-             {:ok, _} <- verify(c, p, stage, id),
-             true <- F.absent?(destination), :ok <- File.rename(stage, destination) do
-          {:ok, %{id: id, cut: cut, counts: counts}}
-        else
+      result =
+        try do
+          db = Path.join(stage, "journal.sqlite3")
+
+          with :ok <- protected(c, stage),
+               {:ok, inputs} <- inputs(c, p),
+               {:ok, release} <- release_id(c),
+               {:ok, state} <- Recovery.state(p),
+               :ok <- Database.backup(p.db, db),
+               :ok <- protected(c, stage),
+               :ok <-
+                 Database.inspect_existing(
+                   db,
+                   p.profile,
+                   p.store,
+                   [p.guard],
+                   p.digest,
+                   p.revision
+                 ),
+               {:ok, %{cut: cut, counts: counts}} <- Database.inspect_summary(db),
+               true <- cut == state.cut and counts == state.counts,
+               {:ok, database} <- file_hash(db),
+               :ok <- F.write(c, stage, "identity", inputs.identity),
+               :ok <- F.write(c, stage, "backup-settings", inputs.settings),
+               :ok <- F.write(c, stage, "backup-locators", inputs.locators),
+               manifest = %{
+                 "schema" => 1,
+                 "backup" => id,
+                 "profile" => p.profile,
+                 "store" => p.store,
+                 "guard" => p.guard,
+                 "config_rev" => p.revision,
+                 "config_digest" => hex(p.digest),
+                 "release" => release,
+                 "database" => database,
+                 "cut" => cut,
+                 "counts" => counts,
+                 "settings" => hash(inputs.settings),
+                 "locators" => hash(inputs.locators),
+                 "identity" => hash(inputs.identity)
+               },
+               :ok <- F.write(c, stage, "backup-manifest", envelope(p.secret, manifest)),
+               {:ok, _} <- verify(c, p, stage, id),
+               true <- F.absent?(destination),
+               :ok <- File.rename(stage, destination) do
+            {:ok, %{id: id, cut: cut, counts: counts}}
+          else
+            _ -> {:error, :snapshot_failed}
+          end
+        rescue
           _ -> {:error, :snapshot_failed}
         end
-      rescue
-        _ -> {:error, :snapshot_failed}
-      end
+
       # A failed unpublished copy must not remain as a hidden backup. Only the
       # directory created by this call is eligible for cleanup.
       if match?({:error, _}, result), do: File.rm_rf(stage)
@@ -55,11 +87,19 @@ defmodule NookDesktop.JarvisHost.Backup do
   end
 
   def preview(c, p, id) do
-    with true <- id?(id), {:ok, state} <- Recovery.state(p),
+    with true <- id?(id),
+         {:ok, state} <- Recovery.state(p),
          {:ok, backup} <- verify(c, p, Path.join([c.dir, "backups", id]), id),
          true <- backup.manifest["cut"] <= state.cut do
-      {:ok, %{backup: id, cut: backup.manifest["cut"], current_cut: state.cut,
-        counts: backup.manifest["counts"], current_counts: state.counts, proof: proof(backup, state)}}
+      {:ok,
+       %{
+         backup: id,
+         cut: backup.manifest["cut"],
+         current_cut: state.cut,
+         counts: backup.manifest["counts"],
+         current_counts: state.counts,
+         proof: proof(backup, state)
+       }}
     else
       _ -> {:error, :restore_unavailable}
     end
@@ -68,26 +108,53 @@ defmodule NookDesktop.JarvisHost.Backup do
   # Only stopped maintenance owns this operation. The active store stays intact
   # until the new store has been fully reconciled, sealed and verified.
   def stage(c, p, guard, preview, floor) do
-    with true <- id?(preview.backup), {:ok, current} <- Recovery.state(p),
-         {:ok, backup} <- verify(c, p, Path.join([c.dir, "backups", preview.backup]), preview.backup),
+    with true <- id?(preview.backup),
+         {:ok, current} <- Recovery.state(p),
+         {:ok, backup} <-
+           verify(c, p, Path.join([c.dir, "backups", preview.backup]), preview.backup),
          true <- proof(backup, current) == preview.proof,
          {:ok, manifest} <- read_object(c, c.dir, "manifest"),
-         next = H.id(), path = active_path(c, manifest, next),
+         next = H.id(),
+         path = active_path(c, manifest, next),
          true <- not File.exists?(path) do
-      staging = Map.merge(guard, %{"phase" => "restore_staging", "pending" => %{
-        "backup" => preview.backup, "next_store" => next, "cut" => current.cut}})
+      staging =
+        Map.merge(guard, %{
+          "phase" => "restore_staging",
+          "pending" => %{
+            "backup" => preview.backup,
+            "next_store" => next,
+            "cut" => current.cut
+          }
+        })
+
       # Publish operation ownership before creating any future-store files.
       # After this point even a failed copy is recovered under the lock.
       with :ok <- F.write(c, c.guard_dir, "guard", JSON.encode!(staging)),
            :ok <- copy_exclusive(backup.path, path),
-           :ok <- protected(c, c.dir), {:ok, digest} <- file_hash(path),
+           :ok <- protected(c, c.dir),
+           {:ok, digest} <- file_hash(path),
            true <- digest == backup.manifest["database"],
-           :ok <- Database.inspect_existing(path, p.profile, backup.manifest["store"], [p.guard], p.digest, p.revision),
+           :ok <-
+             Database.inspect_existing(
+               path,
+               p.profile,
+               backup.manifest["store"],
+               [p.guard],
+               p.digest,
+               p.revision
+             ),
            :ok <- reconcile(path, p, backup, current, next, floor),
-           :ok <- Database.seal(path), :ok <- protected(c, c.dir),
-           :ok <- Database.inspect_existing(path, p.profile, next, [p.guard], p.digest, p.revision),
+           :ok <- Database.seal(path),
+           :ok <- protected(c, c.dir),
+           :ok <-
+             Database.inspect_existing(path, p.profile, next, [p.guard], p.digest, p.revision),
            {:ok, database} <- file_hash(path) do
-        pending = %{staging | "phase" => "restoring", "pending" => Map.put(staging["pending"], "database", database)}
+        pending = %{
+          staging
+          | "phase" => "restoring",
+            "pending" => Map.put(staging["pending"], "database", database)
+        }
+
         publish_pending(c, pending)
       else
         _ -> {:error, :publication_uncertain}
@@ -111,8 +178,15 @@ defmodule NookDesktop.JarvisHost.Backup do
   defp reconcile(path, p, backup, current, next, floor) do
     with {:ok, db} <- Database.open(path) do
       try do
-        with {:ok, :restored} <- Recovery.restore(%{p | db: db, store: backup.manifest["store"]}, current, next, floor),
-             :ok <- Database.reset_jobs(db), do: :ok
+        with {:ok, :restored} <-
+               Recovery.restore(
+                 %{p | db: db, store: backup.manifest["store"]},
+                 current,
+                 next,
+                 floor
+               ),
+             :ok <- Database.reset_jobs(db),
+             do: :ok
       after
         Database.close(db)
       end
@@ -121,15 +195,28 @@ defmodule NookDesktop.JarvisHost.Backup do
 
   # Called under the profile lock, before any writable repository or source is
   # opened. A crash after removal of the old family is safe and repeatable.
-  def finish_pending(c, %{"phase" => "restore_staging", "pending" => pending} = guard, manifest, _identity) do
+  def finish_pending(
+        c,
+        %{"phase" => "restore_staging", "pending" => pending} = guard,
+        manifest,
+        _identity
+      ) do
     old = active_path(c, manifest, guard["store"])
     staged = active_path(c, manifest, pending["next_store"])
     # Only the protected operation's own staged family can be discarded. The
     # currently selected store must still validate before aborting staging.
     with :ok <- protected(c, c.dir),
-         :ok <- Database.inspect_existing(old, guard["profile"], guard["store"], [guard["token"]],
-           Base.decode16!(manifest["snapshot"], case: :lower), 1),
-         :ok <- remove_family(staged), :ok <- only_active(c, old),
+         :ok <-
+           Database.inspect_existing(
+             old,
+             guard["profile"],
+             guard["store"],
+             [guard["token"]],
+             Base.decode16!(manifest["snapshot"], case: :lower),
+             1
+           ),
+         :ok <- remove_family(staged),
+         :ok <- only_active(c, old),
          stable = guard |> Map.delete("pending") |> Map.put("phase", "stable"),
          :ok <- F.write(c, c.guard_dir, "guard", JSON.encode!(stable)) do
       {:ok, stable}
@@ -137,33 +224,57 @@ defmodule NookDesktop.JarvisHost.Backup do
       _ -> {:error, :recovery_required}
     end
   end
-  def finish_pending(c, %{"phase" => "restoring", "pending" => pending} = guard, manifest, _identity) do
+
+  def finish_pending(
+        c,
+        %{"phase" => "restoring", "pending" => pending} = guard,
+        manifest,
+        _identity
+      ) do
     path = active_path(c, manifest, pending["next_store"])
     old = active_path(c, manifest, guard["store"])
-    with :ok <- protected(c, c.dir), {:ok, digest} <- file_hash(path),
+
+    with :ok <- protected(c, c.dir),
+         {:ok, digest} <- file_hash(path),
          true <- digest == pending["database"],
-         :ok <- Database.inspect_existing(path, guard["profile"], pending["next_store"], [guard["token"]],
-           Base.decode16!(manifest["snapshot"], case: :lower), 1),
-         {:ok, %{cut: cut}} <- Database.inspect_summary(path), true <- cut >= pending["cut"],
+         :ok <-
+           Database.inspect_existing(
+             path,
+             guard["profile"],
+             pending["next_store"],
+             [guard["token"]],
+             Base.decode16!(manifest["snapshot"], case: :lower),
+             1
+           ),
+         {:ok, %{cut: cut}} <- Database.inspect_summary(path),
+         true <- cut >= pending["cut"],
          :ok <- remove_family(old),
-         stable = guard |> Map.delete("pending") |> Map.merge(%{"phase" => "stable", "store" => pending["next_store"]}),
-         :ok <- only_active(c, path), :ok <- F.write(c, c.guard_dir, "guard", JSON.encode!(stable)) do
+         stable =
+           guard
+           |> Map.delete("pending")
+           |> Map.merge(%{"phase" => "stable", "store" => pending["next_store"]}),
+         :ok <- only_active(c, path),
+         :ok <- F.write(c, c.guard_dir, "guard", JSON.encode!(stable)) do
       {:ok, stable}
     else
       _ -> {:error, :recovery_required}
     end
   end
+
   def finish_pending(c, guard, manifest, _identity) do
     with :ok <- only_active(c, active_path(c, manifest, guard["store"])), do: {:ok, guard}
   end
 
   defp only_active(c, path) do
     allowed = Enum.map(["", "-wal", "-shm", "-journal"], &(Path.basename(path) <> &1))
+
     with {:ok, entries} <- File.ls(c.dir),
-         true <- Enum.all?(entries, fn name ->
-           not (String.starts_with?(name, "journal-") and String.contains?(name, ".sqlite3") or
-             String.starts_with?(name, "journal.sqlite3") or String.starts_with?(name, "journal.create-")) or name in allowed
-         end) do
+         true <-
+           Enum.all?(entries, fn name ->
+             not ((String.starts_with?(name, "journal-") and String.contains?(name, ".sqlite3")) or
+                    String.starts_with?(name, "journal.sqlite3") or
+                    String.starts_with?(name, "journal.create-")) or name in allowed
+           end) do
       :ok
     else
       _ -> {:error, :recovery_required}
@@ -172,20 +283,35 @@ defmodule NookDesktop.JarvisHost.Backup do
 
   defp verify(c, p, root, id) do
     path = Path.join(root, "journal.sqlite3")
-    with :ok <- protected(c, Path.join(c.dir, "backups")), :ok <- protected(c, root),
-         {:ok, %{"manifest" => encoded, "mac" => mac} = wrapper} <- read_object(c, root, "backup-manifest"),
-         true <- map_size(wrapper) == 2, {:ok, bytes} <- Base.decode64(encoded),
-         true <- mac == hmac(p.secret, bytes), {:ok, m} when is_map(m) <- JSON.decode(bytes),
-         true <- Enum.sort(Map.keys(m)) == Enum.sort(@keys) and m["schema"] == 1 and m["backup"] == id,
-         true <- m["profile"] == p.profile and m["guard"] == p.guard and id?(m["store"]) and
-           m["config_rev"] == p.revision and m["config_digest"] == hex(p.digest),
-         {:ok, release} <- release_id(c), true <- release == m["release"],
-         {:ok, inputs} <- inputs(c, p), {:ok, identity} <- F.read(c, root, "identity"),
-         {:ok, settings} <- F.read(c, root, "backup-settings"), {:ok, locators} <- F.read(c, root, "backup-locators"),
-         true <- identity == inputs.identity and settings == inputs.settings and locators == inputs.locators and
-           hash(identity) == m["identity"] and hash(settings) == m["settings"] and hash(locators) == m["locators"],
-         {:ok, database} <- file_hash(path), true <- database == m["database"],
-         :ok <- Database.inspect_existing(path, p.profile, m["store"], [p.guard], p.digest, p.revision),
+
+    with :ok <- protected(c, Path.join(c.dir, "backups")),
+         :ok <- protected(c, root),
+         {:ok, %{"manifest" => encoded, "mac" => mac} = wrapper} <-
+           read_object(c, root, "backup-manifest"),
+         true <- map_size(wrapper) == 2,
+         {:ok, bytes} <- Base.decode64(encoded),
+         true <- mac == hmac(p.secret, bytes),
+         {:ok, m} when is_map(m) <- JSON.decode(bytes),
+         true <-
+           Enum.sort(Map.keys(m)) == Enum.sort(@keys) and m["schema"] == 1 and m["backup"] == id,
+         true <-
+           m["profile"] == p.profile and m["guard"] == p.guard and id?(m["store"]) and
+             m["config_rev"] == p.revision and m["config_digest"] == hex(p.digest),
+         {:ok, release} <- release_id(c),
+         true <- release == m["release"],
+         {:ok, inputs} <- inputs(c, p),
+         {:ok, identity} <- F.read(c, root, "identity"),
+         {:ok, settings} <- F.read(c, root, "backup-settings"),
+         {:ok, locators} <- F.read(c, root, "backup-locators"),
+         true <-
+           identity == inputs.identity and settings == inputs.settings and
+             locators == inputs.locators and
+             hash(identity) == m["identity"] and hash(settings) == m["settings"] and
+             hash(locators) == m["locators"],
+         {:ok, database} <- file_hash(path),
+         true <- database == m["database"],
+         :ok <-
+           Database.inspect_existing(path, p.profile, m["store"], [p.guard], p.digest, p.revision),
          {:ok, %{cut: cut, counts: counts}} <- Database.inspect_summary(path),
          true <- cut == m["cut"] and counts == m["counts"] do
       {:ok, %{manifest: m, path: path, digest: hash(bytes)}}
@@ -197,19 +323,30 @@ defmodule NookDesktop.JarvisHost.Backup do
   end
 
   defp inputs(c, p) do
-    with {:ok, identity} <- F.read(c, c.dir, "identity"), true <- identity == hex(p.secret),
-         {:ok, settings} <- F.read(c, c.dir, hex(p.digest)), true <- hash(settings) == hex(p.digest),
-         {:ok, locators} <- F.read(c, c.dir, "profile"), do: {:ok, %{identity: identity, settings: settings, locators: locators}}
+    with {:ok, identity} <- F.read(c, c.dir, "identity"),
+         true <- identity == hex(p.secret),
+         {:ok, settings} <- F.read(c, c.dir, hex(p.digest)),
+         true <- hash(settings) == hex(p.digest),
+         {:ok, locators} <- F.read(c, c.dir, "profile"),
+         do: {:ok, %{identity: identity, settings: settings, locators: locators}}
   end
+
   defp read_object(c, root, name) do
-    with {:ok, bytes} <- F.read(c, root, name), {:ok, data} when is_map(data) <- JSON.decode(bytes), do: {:ok, data}
+    with {:ok, bytes} <- F.read(c, root, name),
+         {:ok, data} when is_map(data) <- JSON.decode(bytes),
+         do: {:ok, data}
   end
+
   defp envelope(secret, value) do
     bytes = JSON.encode!(value)
     JSON.encode!(%{"manifest" => Base.encode64(bytes), "mac" => hmac(secret, bytes)})
   end
+
   defp hmac(secret, bytes), do: hex(:crypto.mac(:hmac, :sha256, secret, bytes))
-  defp proof(backup, current), do: hash(:erlang.term_to_binary({backup.digest, current}, [:deterministic]))
+
+  defp proof(backup, current),
+    do: hash(:erlang.term_to_binary({backup.digest, current}, [:deterministic]))
+
   defp hex(bytes), do: Base.encode16(bytes, case: :lower)
   defp hash(bytes), do: hex(:crypto.hash(:sha256, bytes))
   defp id?(s), do: is_binary(s) and Regex.match?(~r/\A[0-9a-f]{32}\z/, s)
@@ -217,52 +354,85 @@ defmodule NookDesktop.JarvisHost.Backup do
   # Bind backups to the actual loaded paired code, not just a display version.
   # Signed installation attestation is a separate release qualification.
   defp release_id(c) do
-    modules = Enum.flat_map([:jarvis, :nook_desktop], fn app -> Application.spec(app, :modules) || [] end)
-    hashes = for module <- Enum.sort(modules) do
-      {^module, bytes, _} = :code.get_object_code(module)
-      {module, hash(bytes)}
-    end
+    modules =
+      Enum.flat_map([:jarvis, :nook_desktop], fn app -> Application.spec(app, :modules) || [] end)
+
+    hashes =
+      for module <- Enum.sort(modules) do
+        {^module, bytes, _} = :code.get_object_code(module)
+        {module, hash(bytes)}
+      end
+
     true = hashes != []
     helper = if c.helper, do: file_hash(c.helper), else: {:ok, "fixture"}
-    with {:ok, native} <- helper, do: {:ok, hash(:erlang.term_to_binary({hashes, native}, [:deterministic]))}
+
+    with {:ok, native} <- helper,
+         do: {:ok, hash(:erlang.term_to_binary({hashes, native}, [:deterministic]))}
   rescue
     _ -> {:error, :release_unavailable}
   end
+
   defp file_hash(path) do
     with {:ok, %{type: :regular, links: 1} = before} <- File.lstat(path) do
-      value = path |> File.stream!(1_048_576, []) |> Enum.reduce(:crypto.hash_init(:sha256), fn bytes, ctx -> :crypto.hash_update(ctx, bytes) end) |> :crypto.hash_final() |> hex()
-      with {:ok, after_read} <- File.lstat(path), true <- Map.drop(before, [:atime]) == Map.drop(after_read, [:atime]), do: {:ok, value}
+      value =
+        path
+        |> File.stream!(1_048_576, [])
+        |> Enum.reduce(:crypto.hash_init(:sha256), fn bytes, ctx ->
+          :crypto.hash_update(ctx, bytes)
+        end)
+        |> :crypto.hash_final()
+        |> hex()
+
+      with {:ok, after_read} <- File.lstat(path),
+           true <- Map.drop(before, [:atime]) == Map.drop(after_read, [:atime]),
+           do: {:ok, value}
     end
   rescue
     _ -> {:error, :file_unavailable}
   end
+
   defp copy_exclusive(source, destination) do
     with {:ok, out} <- File.open(destination, [:write, :exclusive, :binary]) do
-      result = try do
-        with :ok <- Database.protect(destination) do
-          Enum.each(File.stream!(source, 1_048_576, []), fn bytes -> :ok = IO.binwrite(out, bytes) end)
-          :file.sync(out)
+      result =
+        try do
+          with :ok <- Database.protect(destination) do
+            Enum.each(File.stream!(source, 1_048_576, []), fn bytes ->
+              :ok = IO.binwrite(out, bytes)
+            end)
+
+            :file.sync(out)
+          end
+        rescue
+          _ -> {:error, :copy_failed}
+        after
+          File.close(out)
         end
-      rescue
-        _ -> {:error, :copy_failed}
-      after
-        File.close(out)
-      end
+
       if result != :ok, do: File.rm(destination)
       result
     end
   end
+
   defp remove_family(path) do
     Enum.reduce_while(["-shm", "-wal", "-journal", ""], :ok, fn suffix, :ok ->
       case File.lstat(path <> suffix) do
-        {:error, :enoent} -> {:cont, :ok}
+        {:error, :enoent} ->
+          {:cont, :ok}
+
         {:ok, %{type: :regular, links: 1}} ->
-          if File.rm(path <> suffix) == :ok, do: {:cont, :ok}, else: {:halt, {:error, :cleanup_required}}
-        _ -> {:halt, {:error, :cleanup_required}}
+          if File.rm(path <> suffix) == :ok,
+            do: {:cont, :ok},
+            else: {:halt, {:error, :cleanup_required}}
+
+        _ ->
+          {:halt, {:error, :cleanup_required}}
       end
     end)
   end
-  defp protect_dir(path), do: if(match?({:win32, _}, :os.type()), do: :ok, else: File.chmod(path, 0o700))
+
+  defp protect_dir(path),
+    do: if(match?({:win32, _}, :os.type()), do: :ok, else: File.chmod(path, 0o700))
+
   defp protected(c, root) do
     if match?({:win32, _}, :os.type()) do
       case H.Process.run(c.helper, ["--jarvis-profile-check", root], timeout: 3_000) do
@@ -271,7 +441,9 @@ defmodule NookDesktop.JarvisHost.Backup do
       end
     else
       import Bitwise, only: [band: 2]
-      with {:ok, %{type: :directory, mode: mode}} <- File.lstat(root), true <- band(mode, 0o077) == 0 do
+
+      with {:ok, %{type: :directory, mode: mode}} <- File.lstat(root),
+           true <- band(mode, 0o077) == 0 do
         :ok
       else
         _ -> {:error, :unsafe_directory}

@@ -2,7 +2,6 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
   @moduledoc "Own the disposable gate and register the actual supervised host processes."
   use GenServer
   alias NookDesktop.JarvisHost, as: H
-  @compile {:no_warn_undefined, [Jarvis, Jarvis.ProfileGate, Jarvis.Journal.Database, Jarvis.Journal.Restriction]}
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
   def bind, do: GenServer.call(__MODULE__, :bind)
@@ -10,7 +9,10 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
   def instance, do: GenServer.call(__MODULE__, :instance)
   def clock(deadline), do: GenServer.call(__MODULE__, {:clock, deadline})
   def clock_preview, do: GenServer.call(__MODULE__, :clock_preview)
-  def forget_preview(original), do: GenServer.call(__MODULE__, {:forget_preview, original}, 10_000)
+
+  def forget_preview(original),
+    do: GenServer.call(__MODULE__, {:forget_preview, original}, 10_000)
+
   def forget_confirm(id), do: GenServer.call(__MODULE__, {:forget_confirm, id}, 240_000)
   def backup_create, do: GenServer.call(__MODULE__, :backup_create, 240_000)
   def restore_preview(id), do: GenServer.call(__MODULE__, {:restore_preview, id}, 240_000)
@@ -20,26 +22,55 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
   @impl true
   def init(config) do
     Process.flag(:sensitive, true)
-    lock = if Map.get(config, :journal_format) do
-      {:ok, lock} = H.ProfileLock.open(config)
-      lock
-    end
-    journal = case Map.get(config, :journal_format) do
-      1 ->
-        {:ok, opened} = H.JournalProfile.open(config)
-        Map.put(opened, :expiry_clock, &__MODULE__.clock/1)
-      nil -> fixture_journal(config)
-    end
+
+    lock =
+      if Map.get(config, :journal_format) do
+        {:ok, lock} = H.ProfileLock.open(config)
+        lock
+      end
+
+    journal =
+      case Map.get(config, :journal_format) do
+        1 ->
+          {:ok, opened} = H.JournalProfile.open(config)
+          Map.put(opened, :expiry_clock, &__MODULE__.clock/1)
+
+        nil ->
+          fixture_journal(config)
+      end
+
     cap = :crypto.strong_rand_bytes(32)
-    {:ok, gate} = Jarvis.start_link(%{owner: self(), capability: cap,
-      grants: Map.get(config, :live_grants, %{}), journal: journal, memory: Map.get(config, :memory)})
+
+    {:ok, gate} =
+      Jarvis.start_link(%{
+        owner: self(),
+        capability: cap,
+        grants: Map.get(config, :live_grants, %{}),
+        journal: journal,
+        memory: Map.get(config, :memory)
+      })
+
     Process.monitor(gate)
-    {:ok, %{cap: cap, gate: gate, native: nil, lock: lock, journal: journal, config: config, clock: nil, clock_preview: nil, maintenance: nil}}
+
+    {:ok,
+     %{
+       cap: cap,
+       gate: gate,
+       native: nil,
+       lock: lock,
+       journal: journal,
+       config: config,
+       clock: nil,
+       clock_preview: nil,
+       maintenance: nil
+     }}
   end
 
   defp fixture_journal(config) do
     case Map.get(config, :journal) do
-      nil -> nil
+      nil ->
+        nil
+
       value ->
         {:ok, selected} = H.SettingsSnapshot.selected(config, value)
         selected
@@ -49,14 +80,28 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
   @impl true
   def handle_call(:current_format, _, s), do: {:reply, Map.get(s.config, :journal_format) == 1, s}
   def handle_call(:instance, _, s), do: {:reply, s.gate, s}
+
   def handle_call(:bind, {pid, _}, s) do
     cond do
-      pid != Process.whereis(H.Activity) -> {:reply, {:error, :denied}, s}
-      s.native == pid -> {:reply, {:ok, s.gate}, s}
-      is_nil(s.cap) -> {:reply, :retry, s}
+      pid != Process.whereis(H.Activity) ->
+        {:reply, {:error, :denied}, s}
+
+      s.native == pid ->
+        {:reply, {:ok, s.gate}, s}
+
+      is_nil(s.cap) ->
+        {:reply, :retry, s}
+
       true ->
-        :ok = Jarvis.register_host(s.gate, s.cap, Process.whereis(H.Session),
-          Process.whereis(H.SourceManager), pid)
+        :ok =
+          Jarvis.register_host(
+            s.gate,
+            s.cap,
+            Process.whereis(H.Session),
+            Process.whereis(H.SourceManager),
+            pid
+          )
+
         {:reply, {:ok, s.gate}, %{s | cap: nil, native: pid}}
     end
   end
@@ -71,6 +116,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
       _ -> {:reply, {:error, :clock_unavailable}, s}
     end
   end
+
   def handle_call({:clock_confirm, id}, {pid, _}, s) do
     with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
          %{id: ^id} = preview <- s.clock_preview,
@@ -83,63 +129,106 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
       _ -> {:reply, {:error, :clock_uncertain}, %{s | clock_preview: nil}}
     end
   end
+
   def handle_call({:forget_preview, original}, {pid, _} = from, s) do
     s = Map.delete(s, :forget)
+
     with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
          true <- is_binary(original) and Regex.match?(~r/\A[0-9a-f]{32}\z/, original),
          :ok <- Jarvis.maintenance_enter(s.gate) do
-      maintenance(s, from, :forget_preview, fn -> Jarvis.Journal.Restriction.preview(s.journal, "desktop", original) end)
+      maintenance(s, from, :forget_preview, fn ->
+        Jarvis.Journal.Restriction.preview(s.journal, "desktop", original)
+      end)
     else
       _ -> {:reply, {:error, :maintenance_unavailable}, s}
     end
   end
+
   def handle_call({:forget_confirm, id}, {pid, _} = from, s) do
     preview = Map.get(s, :forget)
     s = Map.delete(s, :forget)
+
     with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
-         %{id: ^id, expires: expires} <- preview, true <- mono() < expires,
-         {:ok, guard} <- read_guard(s), :ok <- Jarvis.maintenance_enter(s.gate) do
+         %{id: ^id, expires: expires} <- preview,
+         true <- mono() < expires,
+         {:ok, guard} <- read_guard(s),
+         :ok <- Jarvis.maintenance_enter(s.gate) do
       maintenance(s, from, :forget_confirm, fn ->
         case Jarvis.Journal.Restriction.preview(s.journal, preview.scope, preview.original) do
           {:ok, %{digest: digest}} when digest == preview.digest ->
-            pending = %{"scope" => preview.scope, "original" => preview.original, "digest" => digest,
-              "operation" => H.id(), "next_token" => H.id()}
+            pending = %{
+              "scope" => preview.scope,
+              "original" => preview.original,
+              "digest" => digest,
+              "operation" => H.id(),
+              "next_token" => H.id()
+            }
+
             restricting = Map.merge(guard, %{"phase" => "restricting", "pending" => pending})
-            result = with :ok <- H.PrivateFiles.write(s.config, s.config.guard_dir, "guard", JSON.encode!(restricting)),
-              {:ok, _} <- H.JournalProfile.finish_restriction(s.config, s.journal, restricting, pending), do: :ok
+
+            result =
+              with :ok <-
+                     H.PrivateFiles.write(
+                       s.config,
+                       s.config.guard_dir,
+                       "guard",
+                       JSON.encode!(restricting)
+                     ),
+                   {:ok, _} <-
+                     H.JournalProfile.finish_restriction(
+                       s.config,
+                       s.journal,
+                       restricting,
+                       pending
+                     ),
+                   do: :ok
+
             {:restart, if(result == :ok, do: :ok, else: {:error, :recovery_required})}
-          _ -> {:error, :stale_preview}
+
+          _ ->
+            {:error, :stale_preview}
         end
       end)
     else
       _ -> {:reply, {:error, :maintenance_unavailable}, s}
     end
   end
+
   def handle_call(:backup_create, {pid, _} = from, s) do
     with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
-         {:ok, _guard} <- read_guard(s), :ok <- Jarvis.maintenance_enter(s.gate) do
+         {:ok, _guard} <- read_guard(s),
+         :ok <- Jarvis.maintenance_enter(s.gate) do
       maintenance(s, from, :backup_create, fn -> H.Backup.create(s.config, s.journal) end)
     else
       _ -> {:reply, {:error, :maintenance_unavailable}, s}
     end
   end
+
   def handle_call({:restore_preview, backup}, {pid, _} = from, s) do
     s = Map.delete(s, :restore)
+
     with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
-         {:ok, _guard} <- read_guard(s), :ok <- Jarvis.maintenance_enter(s.gate) do
-      maintenance(s, from, :restore_preview, fn -> H.Backup.preview(s.config, s.journal, backup) end)
+         {:ok, _guard} <- read_guard(s),
+         :ok <- Jarvis.maintenance_enter(s.gate) do
+      maintenance(s, from, :restore_preview, fn ->
+        H.Backup.preview(s.config, s.journal, backup)
+      end)
     else
       _ -> {:reply, {:error, :maintenance_unavailable}, s}
     end
   end
+
   def handle_call({:restore_confirm, id}, {pid, _} = from, s) do
     preview = Map.get(s, :restore)
     s = Map.delete(s, :restore)
+
     with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
-         %{id: ^id, expires: expires} <- preview, true <- mono() < expires,
+         %{id: ^id, expires: expires} <- preview,
+         true <- mono() < expires,
          {:ok, guard} <- read_guard(s),
          {:ok, floor} <- H.ExpiryClock.effective(s.clock, guard["floor_us"], wall(), mono()),
-         :ok <- persist_floor(s, guard, floor), {:ok, guard} <- read_guard(s),
+         :ok <- persist_floor(s, guard, floor),
+         {:ok, guard} <- read_guard(s),
          :ok <- Jarvis.maintenance_enter(s.gate) do
       maintenance(s, from, :restore_confirm, fn ->
         case H.Backup.stage(s.config, s.journal, guard, preview, floor) do
@@ -152,8 +241,10 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
       _ -> {:reply, {:error, :maintenance_unavailable}, s}
     end
   end
+
   def handle_call({:clock, _}, _, %{maintenance: job} = s) when not is_nil(job),
     do: {:reply, {:error, :clock_uncertain}, s}
+
   def handle_call({:clock, deadline}, _, s) when is_integer(deadline) do
     with {:ok, guard} <- read_guard(s),
          {:ok, cut} <- H.ExpiryClock.effective(s.clock, guard["floor_us"], wall(), mono()),
@@ -163,23 +254,42 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
       _ -> {:reply, {:error, :clock_uncertain}, %{s | clock: nil}}
     end
   end
+
   defp wall, do: System.system_time(:microsecond)
   defp mono, do: System.monotonic_time(:microsecond)
   defp clock_closed?(%{lock: nil}), do: false
   defp clock_closed?(%{maintenance: job}) when not is_nil(job), do: false
-  defp clock_closed?(s), do: match?(%{phase: :closed, persistence_pending: false, storage_busy: false}, Jarvis.gate_health(s.gate))
+
+  defp clock_closed?(s),
+    do:
+      match?(
+        %{phase: :closed, persistence_pending: false, storage_busy: false},
+        Jarvis.gate_health(s.gate)
+      )
+
   defp read_guard(%{lock: nil}), do: {:error, :clock_uncertain}
+
   defp read_guard(s) do
     with {:ok, bytes} <- H.PrivateFiles.read(s.config, s.config.guard_dir, "guard"),
-         {:ok, %{"phase" => "stable", "token" => token, "floor_us" => floor} = guard} <- JSON.decode(bytes),
+         {:ok, %{"phase" => "stable", "token" => token, "floor_us" => floor} = guard} <-
+           JSON.decode(bytes),
          true <- token == s.journal.guard and is_integer(floor) and floor >= 0 do
       {:ok, guard}
     else
       _ -> {:error, :clock_uncertain}
     end
   end
+
   defp persist_floor(_, %{"floor_us" => floor}, cut) when cut <= floor, do: :ok
-  defp persist_floor(s, guard, cut), do: H.PrivateFiles.write(s.config, s.config.guard_dir, "guard", JSON.encode!(%{guard | "floor_us" => cut}))
+
+  defp persist_floor(s, guard, cut),
+    do:
+      H.PrivateFiles.write(
+        s.config,
+        s.config.guard_dir,
+        "guard",
+        JSON.encode!(%{guard | "floor_us" => cut})
+      )
 
   # ProfileOwner retains the exclusive gate/lock while one monitored operation
   # owns the expensive work. It can still receive lock loss and native binding
@@ -187,33 +297,52 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
   defp maintenance(s, from, kind, run) do
     owner = self()
     token = make_ref()
-    {pid, ref} = :erlang.spawn_opt(fn ->
-      Process.flag(:sensitive, true)
-      result = run.()
-      send(owner, {:maintenance_result, token, self(), result})
-    end, [:link, :monitor])
+
+    {pid, ref} =
+      :erlang.spawn_opt(
+        fn ->
+          Process.flag(:sensitive, true)
+          result = run.()
+          send(owner, {:maintenance_result, token, self(), result})
+        end,
+        [:link, :monitor]
+      )
+
     {:noreply, %{s | maintenance: %{pid: pid, ref: ref, token: token, from: from, kind: kind}}}
   end
 
   defp complete_maintenance(%{kind: :forget_preview}, {:ok, plan}, s) do
-    preview = Map.merge(Map.take(plan, [:scope, :original, :digest, :originals, :affected]), %{id: H.id(), expires: mono() + 60_000_000})
+    preview =
+      Map.merge(Map.take(plan, [:scope, :original, :digest, :originals, :affected]), %{
+        id: H.id(),
+        expires: mono() + 60_000_000
+      })
+
     {{:ok, Map.drop(preview, [:expires])}, Map.put(s, :forget, preview)}
   end
+
   defp complete_maintenance(%{kind: :restore_preview}, {:ok, preview}, s) do
     value = Map.merge(preview, %{id: H.id(), expires: mono() + 60_000_000})
     {{:ok, Map.drop(value, [:expires, :proof])}, Map.put(s, :restore, value)}
   end
+
   defp complete_maintenance(_, result, s), do: {result, s}
 
   @impl true
   def handle_info({:register_gate, gate, cap}, %{gate: gate} = s),
     do: {:noreply, %{s | cap: cap, native: nil}}
-  def handle_info({:maintenance_result, token, pid, result}, %{maintenance: %{token: token, pid: pid} = job} = s) do
+
+  def handle_info(
+        {:maintenance_result, token, pid, result},
+        %{maintenance: %{token: token, pid: pid} = job} = s
+      ) do
     Process.demonitor(job.ref, [:flush])
+
     case result do
       {:restart, reply} ->
         GenServer.reply(job.from, reply)
         {:stop, :normal, %{s | maintenance: nil}}
+
       other ->
         :ok = Jarvis.maintenance_leave(s.gate)
         {reply, next} = complete_maintenance(job, other, %{s | maintenance: nil})
@@ -221,15 +350,19 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
         {:noreply, next}
     end
   end
+
   def handle_info({:DOWN, ref, :process, pid, _}, %{maintenance: %{ref: ref, pid: pid} = job} = s) do
     GenServer.reply(job.from, {:error, :recovery_required})
     # Do not assume a failed worker had no external effect.
     {:stop, :maintenance_interrupted, %{s | maintenance: nil}}
   end
+
   def handle_info({:DOWN, _, :process, gate, _}, %{gate: gate} = s),
     do: {:stop, :gate_lost, s}
+
   def handle_info({port, {:exit_status, _}}, %{lock: {:port, port}} = s),
     do: {:stop, :profile_lock_lost, s}
+
   def handle_info(_, s), do: {:noreply, s}
 
   @impl true
@@ -238,6 +371,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
       Process.unlink(s.maintenance.pid)
       Process.exit(s.maintenance.pid, :kill)
     end
+
     if Process.alive?(s.gate), do: GenServer.stop(s.gate, :normal)
     if s.lock && s.journal, do: Jarvis.Journal.Database.close(s.journal.db)
     H.ProfileLock.close(s.lock)

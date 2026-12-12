@@ -1,4 +1,5 @@
 defmodule NookDesktop do
+  @moduledoc "Desktop Lab provider and dashboard application."
   use Application
   @behaviour Nook.Provider
   require Logger
@@ -33,10 +34,6 @@ defmodule NookDesktop do
     )
   end
 
-  defp jarvis_children do
-    if Code.ensure_loaded?(Jarvis.ProfileGate), do: [NookDesktop.JarvisHost.Availability], else: []
-  end
-
   def start_dashboard do
     case NookDesktop.DashboardEndpoint.start_link() do
       {:error, _reason} ->
@@ -52,49 +49,63 @@ defmodule NookDesktop do
   def snapshot do
     dashboard_port = dashboard_port()
 
-    legacy = Agent.get(__MODULE__, fn %{count: count, desktop: desktop, capture_count: cap, last_ev: last} ->
-      cap_part = if cap > 0, do: " | Cap: #{cap} (#{last})", else: ""
+    snapshot =
+      Agent.get(__MODULE__, fn %{
+                                 count: count,
+                                 desktop: desktop,
+                                 capture_count: cap,
+                                 last_ev: last
+                               } ->
+        cap_part = if cap > 0, do: " | Cap: #{cap} (#{last})", else: ""
 
-      status =
-        case desktop do
-          nil ->
-            "Count: #{count}#{cap_part}"
+        status =
+          case desktop do
+            nil ->
+              "Count: #{count}#{cap_part}"
 
-          %{
-            "x" => x,
-            "y" => y,
-            "window_width" => w,
-            "window_height" => h,
-            "monitor_width" => mw,
-            "monitor_height" => mh
-          } ->
-            "Count: #{count}#{cap_part} | Ptr #{x},#{y} | Win #{w}x#{h} | Mon #{mw}x#{mh}"
-        end
+            %{
+              "x" => x,
+              "y" => y,
+              "window_width" => w,
+              "window_height" => h,
+              "monitor_width" => mw,
+              "monitor_height" => mh
+            } ->
+              "Count: #{count}#{cap_part} | Ptr #{x},#{y} | Win #{w}x#{h} | Mon #{mw}x#{mh}"
+          end
 
-      %{
-        status: "#{dashboard_status(dashboard_port)} | #{status}",
-        dashboard_port: dashboard_port,
-        actions: [
-          %{id: "counter.increment", label: "Increment Elixir counter"},
-          %{id: "desktop.snapshot", label: "Send desktop snapshot", context: "desktop"},
-          %{id: "demo.notify", label: "Test BEAM push notification"}
-        ]
-      }
-    end)
+        %{
+          status: "#{dashboard_status(dashboard_port)} | #{status}",
+          dashboard_port: dashboard_port,
+          actions: [
+            %{id: "counter.increment", label: "Increment Elixir counter"},
+            %{id: "desktop.snapshot", label: "Send desktop snapshot", context: "desktop"},
+            %{id: "demo.notify", label: "Test BEAM push notification"}
+          ]
+        }
+      end)
 
-    with_private_status(legacy)
+    with_private_status(snapshot)
   end
 
-  defp with_private_status(legacy) do
-    if Process.whereis(NookDesktop.JarvisHost.Availability) do
+  if Mix.target() == :host do
+    defp jarvis_children, do: [NookDesktop.JarvisHost.Availability]
+
+    defp with_private_status(snapshot) do
       case NookDesktop.JarvisHost.Availability.status() do
-        :setup_required -> %{legacy | status: legacy.status <> " | Private setup required"}
-        :recovery_required -> %{legacy | status: legacy.status <> " | Private recovery required"}
-        _ -> legacy
+        :setup_required ->
+          %{snapshot | status: snapshot.status <> " | Private setup required"}
+
+        :recovery_required ->
+          %{snapshot | status: snapshot.status <> " | Private recovery required"}
+
+        _ ->
+          snapshot
       end
-    else
-      legacy
     end
+  else
+    defp jarvis_children, do: []
+    defp with_private_status(snapshot), do: snapshot
   end
 
   defp dashboard_port do

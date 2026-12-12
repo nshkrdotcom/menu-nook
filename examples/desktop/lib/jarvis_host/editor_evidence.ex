@@ -6,7 +6,6 @@ defmodule NookDesktop.JarvisHost.EditorEvidence do
   """
   alias Jarvis.Contracts.EvidenceIdentity
   alias Jarvis.Contracts.EvidenceIdentity.Gap
-  @compile {:no_warn_undefined, [Jarvis, EvidenceIdentity]}
 
   def read(%{gate: gate, lease: lease}, spec, seq, previous, following, fetch)
       when is_function(fetch, 0) do
@@ -58,18 +57,18 @@ defmodule NookDesktop.JarvisHost.EditorEvidence do
   end
 
   defp build(
-        %{
-          buffer: buffer,
-          revision: rev,
-          resource: resource,
-          domain: domain,
-          position: pos,
-          occurred_us: time,
-          text: text
-        } = change
-      )
-      when map_size(change) == 7 and is_integer(time) and is_binary(text) and
-             byte_size(text) <= 65_536 do
+         %{
+           buffer: buffer,
+           revision: rev,
+           resource: resource,
+           domain: domain,
+           position: pos,
+           occurred_us: time,
+           text: text
+         } = change
+       )
+       when map_size(change) == 7 and is_integer(time) and is_binary(text) and
+              byte_size(text) <= 65_536 do
     cond do
       not Code.ensure_loaded?(EvidenceIdentity) ->
         {:error, :unavailable}

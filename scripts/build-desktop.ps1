@@ -5,7 +5,7 @@ if ($Dialyzer -and ($Generic -or !$Test)) { throw 'Use -Dialyzer with the paired
 $root = Split-Path $PSScriptRoot
 $runtime = Join-Path $root 'out\dev-runtime'
 $saved = @{}
-foreach ($key in 'Path','MIX_ENV','MIX_HOME','MIX_TARGET','ERL_LIBS') {
+foreach ($key in 'Path','MIX_ENV','MIX_HOME','MIX_TARGET','ERL_LIBS','NOOK_TEST_HELPER') {
     $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
 }
 try {
@@ -15,6 +15,12 @@ try {
     }
     $env:MIX_TARGET = if ($Generic) { 'generic' } else { 'host' }
     $env:MIX_ENV = if ($Test) { 'test' } else { 'prod' }
+    if ($Test -and !$Generic) {
+        $env:NOOK_TEST_HELPER = Join-Path $root 'out\menu-nook.exe'
+        if (!(Test-Path -LiteralPath $env:NOOK_TEST_HELPER -PathType Leaf)) {
+            & (Join-Path $root 'build.ps1')
+        }
+    }
     $path = & "$PSScriptRoot\stage-desktop.ps1" -Generic:$Generic
     Push-Location $path
     try {

@@ -10,59 +10,154 @@ if Code.ensure_loaded?(Jarvis.ProfileGate) do
       boot = H.id()
       code = H.id()
       stream = {"personal", "editor", "buffer"}
-      spec = %{scope: "personal", locator: "doc", representation: "editor.text",
-               wire: 4096, decoded: 8192, items: 2}
+
+      spec = %{
+        scope: "personal",
+        locator: "doc",
+        representation: "editor.text",
+        wire: 4096,
+        decoded: 8192,
+        items: 2
+      }
+
       grant = %{capture: spec, retain: true, owner_display: true, reader: parent}
-      rules = for purpose <- ~w(capture retain owner_display index) do
-        %{"purpose" => purpose, "representation" => spec.representation, "locator" => spec.locator}
-      end
+
+      rules =
+        for purpose <- ~w(capture retain owner_display index) do
+          %{
+            "purpose" => purpose,
+            "representation" => spec.representation,
+            "locator" => spec.locator
+          }
+        end
+
       path = Path.join(dir, "journal.db")
-      selected = JSON.encode!(%{"schema_version" => 1, "profile_id" => "p",
-                               "locator" => "doc", "stream" => Tuple.to_list(stream)})
+
+      selected =
+        JSON.encode!(%{
+          "schema_version" => 1,
+          "profile_id" => "p",
+          "locator" => "doc",
+          "stream" => Tuple.to_list(stream)
+        })
+
       digest = :crypto.hash(:sha256, selected)
-      journal = %{db: nil, profile: "p", store: "s", guard: "g", digest: digest,
-        stream: stream, locator: "doc", secret: :crypto.strong_rand_bytes(32),
-        rules: JSON.encode!(rules), policy_rev: 1, scope_epoch: 1, expiry_clock: fn _ -> {:ok, 0} end}
+
+      journal = %{
+        db: nil,
+        profile: "p",
+        store: "s",
+        guard: "g",
+        digest: digest,
+        stream: stream,
+        adapter: "editor",
+        representation: "editor.text",
+        locator: "doc",
+        secret: :crypto.strong_rand_bytes(32),
+        rules: JSON.encode!(rules),
+        policy_rev: 1,
+        scope_epoch: 1,
+        expiry_clock: fn _ -> {:ok, 0} end
+      }
+
       :ok = Jarvis.Journal.Database.create(path, journal)
       {:ok, db} = Jarvis.Journal.Database.open(path)
       journal = %{journal | db: db}
       on_exit(fn -> Jarvis.Journal.Database.close(db) end)
+
       exchange = fn key, request ->
         ["J4", "H", host, seq, _, challenge, verb | _] = String.split(request, " ")
-        tail = case verb do
-          "hello" -> "1 arming -"
-          "card" -> "1 card " <> Enum.at(String.split(request, " "), 9) <> " accepted"
-          "poll" ->
-            send(parent, :editor_ready)
-            "1 armed " <> ControlFixture.digest(code)
-          "confirm_arm" -> "1 armed " <> ControlFixture.digest(code)
-        end
+
+        tail =
+          case verb do
+            "hello" ->
+              "1 arming -"
+
+            "card" ->
+              "1 card " <> Enum.at(String.split(request, " "), 9) <> " accepted"
+
+            "poll" ->
+              send(parent, :editor_ready)
+              "1 armed " <> ControlFixture.digest(code)
+
+            "confirm_arm" ->
+              "1 armed " <> ControlFixture.digest(code)
+          end
+
         body = "J4 N #{host} #{seq} #{boot} #{challenge} #{tail}"
         {:ok, body <> " " <> H.Wire.mac(key, body) <> "\n"}
       end
+
       reader = fn name, 65_536 ->
-        if name == Base.encode16(digest, case: :lower) <> ".json", do: {:ok, selected}, else: :error
+        if name == Base.encode16(digest, case: :lower) <> ".json",
+          do: {:ok, selected},
+          else: :error
       end
-      config = %{dir: dir, path: Path.join(dir, "jarvis.sqlite3"), helper: nil, model: nil,
-        git: nil, exchange: exchange, live_grants: %{stream => grant}, journal: journal,
-        read_snapshot: reader}
+
+      config = %{
+        dir: dir,
+        path: Path.join(dir, "jarvis.sqlite3"),
+        helper: nil,
+        model: nil,
+        git: nil,
+        exchange: exchange,
+        live_grants: %{stream => grant},
+        journal: journal,
+        read_snapshot: reader
+      }
+
       start_supervised!({H.Supervisor, config})
       assert_receive :editor_ready, 3_000
       {:ok, session} = H.Session.pair(code)
       gate = H.ProfileOwner.instance()
       {:ok, source} = H.LiveSource.open(gate, stream)
       assert source.binding.next_seq == 1
-      fetch = fn -> {:ok, [%{buffer: "b", revision: "r1", domain: "d", position: 1,
-        resource: "doc", occurred_us: 42, text: "timeout=3"},
-        %{buffer: "b", revision: "r2", domain: "d", position: 2,
-          resource: "doc", occurred_us: 43, text: "retry=2"}]} end
-      assert {:ok, %{dispositions: [%{status: :accepted, artifact: id}, %{status: :accepted, artifact: other}], end_seq: 2}} =
-        H.EditorEvidence.read(source, spec, 1, nil, "cursor", fetch)
+
+      fetch = fn ->
+        {:ok,
+         [
+           %{
+             buffer: "b",
+             revision: "r1",
+             domain: "d",
+             position: 1,
+             resource: "doc",
+             occurred_us: 42,
+             text: "timeout=3"
+           },
+           %{
+             buffer: "b",
+             revision: "r2",
+             domain: "d",
+             position: 2,
+             resource: "doc",
+             occurred_us: 43,
+             text: "retry=2"
+           }
+         ]}
+      end
+
+      assert {:ok,
+              %{
+                dispositions: [
+                  %{status: :accepted, artifact: id},
+                  %{status: :accepted, artifact: other}
+                ],
+                end_seq: 2
+              }} =
+               H.EditorEvidence.read(source, spec, 1, nil, "cursor", fetch)
+
       {:ok, replacement} = H.LiveSource.open(gate, stream)
       assert replacement.binding.next_seq == 3
-      assert {:error, _} = H.EditorEvidence.read(source, spec, 1, nil, "cursor", fn -> flunk("stale reader") end)
+
+      assert {:error, _} =
+               H.EditorEvidence.read(source, spec, 1, nil, "cursor", fn ->
+                 flunk("stale reader")
+               end)
+
       assert {:ok, %{dispositions: [%{artifact: ^id}, %{artifact: ^other}], next_seq: 3}} =
-        H.EditorEvidence.read(replacement, spec, 1, nil, "cursor", fetch)
+               H.EditorEvidence.read(replacement, spec, 1, nil, "cursor", fetch)
+
       assert {:ok, [%{id: ^id, text: "timeout=3"}]} = H.Session.history(session.token, "timeout")
       assert {:ok, []} = H.Session.history(session.token, "absent")
       assert {:error, _} = H.Session.history(session.token, "timeout*")
@@ -74,36 +169,65 @@ if Code.ensure_loaded?(Jarvis.ProfileGate) do
       boot = H.id()
       code = H.id()
       stream = {"personal", "fixture", "activity"}
-      spec = %{scope: "personal", locator: "window", representation: "activity.events",
-               wire: 4096, decoded: 8192, items: 8}
+
+      spec = %{
+        scope: "personal",
+        locator: "window",
+        representation: "activity.events",
+        wire: 4096,
+        decoded: 8192,
+        items: 8
+      }
+
       grant = %{capture: spec, live_apply: true, owner_display: true, reader: parent}
+
       exchange = fn key, request ->
         ["J4", "H", host, seq, _, challenge, verb | _] = String.split(request, " ")
-        tail = case verb do
-          "hello" -> "7 arming -"
-          "confirm_arm" ->
-            send(parent, {:holding, self()})
-            receive do
-              :confirm -> "7 armed " <> ControlFixture.digest(code)
-            after
-              2_000 -> raise "confirmation timeout"
-            end
-          "poll" ->
-            send(parent, :confirmed)
-            "7 armed " <> ControlFixture.digest(code)
-          "disarm" -> "8 disarmed -"
-          "card" ->
-            revision = Enum.at(String.split(request, " "), 9)
-            "7 card #{revision} accepted"
-        end
+
+        tail =
+          case verb do
+            "hello" ->
+              "7 arming -"
+
+            "confirm_arm" ->
+              send(parent, {:holding, self()})
+
+              receive do
+                :confirm -> "7 armed " <> ControlFixture.digest(code)
+              after
+                2_000 -> raise "confirmation timeout"
+              end
+
+            "poll" ->
+              send(parent, :confirmed)
+              "7 armed " <> ControlFixture.digest(code)
+
+            "disarm" ->
+              "8 disarmed -"
+
+            "card" ->
+              revision = Enum.at(String.split(request, " "), 9)
+              "7 card #{revision} accepted"
+          end
+
         body = "J4 N #{host} #{seq} #{boot} #{challenge} #{tail}"
         {:ok, body <> " " <> H.Wire.mac(key, body) <> "\n"}
       end
+
       dir = Path.join(System.tmp_dir!(), H.id())
       File.mkdir!(dir)
       on_exit(fn -> File.rm_rf!(dir) end)
-      config = %{dir: dir, path: Path.join(dir, "jarvis.sqlite3"), helper: nil, model: nil,
-        git: nil, exchange: exchange, live_grants: %{stream => grant}}
+
+      config = %{
+        dir: dir,
+        path: Path.join(dir, "jarvis.sqlite3"),
+        helper: nil,
+        model: nil,
+        git: nil,
+        exchange: exchange,
+        live_grants: %{stream => grant}
+      }
+
       start_supervised!({H.Supervisor, config})
       assert_receive {:holding, native}, 3_000
       gate = H.ProfileOwner.instance()
@@ -115,21 +239,41 @@ if Code.ensure_loaded?(Jarvis.ProfileGate) do
       assert_receive :confirmed, 2_000
       assert {:ok, session} = H.Session.pair(code)
       assert {:ok, source} = H.LiveSource.open(gate, stream)
+
       read = fn %{boot: ^boot, epoch: 7, next_seq: 1} ->
         send(parent, :opened)
-        rows = for {id, role} <- [{"a", "invoke"}, {"b", "blocker"}, {"c", "invoke"}] do
-          %{ref: id, role: role, occurrence: id, target: "export", frame: nil}
-        end
-        {:ok, JSON.encode!(%{boot: boot, epoch: 7, window: "window", events: rows,
-                             relation: "retry", refs: ~w(a b c), first_seq: 1})}
+
+        rows =
+          for {id, role} <- [{"a", "invoke"}, {"b", "blocker"}, {"c", "invoke"}] do
+            %{ref: id, role: role, occurrence: id, target: "export", frame: nil}
+          end
+
+        {:ok,
+         JSON.encode!(%{
+           boot: boot,
+           epoch: 7,
+           window: "window",
+           events: rows,
+           relation: "retry",
+           refs: ~w(a b c),
+           first_seq: 1
+         })}
       end
+
       assert {:error, _} = H.LiveSource.read(source, %{spec | locator: "other"}, read)
-      assert {:ok, %{handle: handle, status: :volatile, first_seq: 1, end_seq: 3, next_seq: 4} = receipt} = H.LiveSource.read(source, spec, read)
+
+      assert {:ok,
+              %{handle: handle, status: :volatile, first_seq: 1, end_seq: 3, next_seq: 4} =
+                receipt} = H.LiveSource.read(source, spec, read)
+
       assert_received :opened
       refute_received :opened
       assert {:ok, ^receipt} = H.LiveSource.read(source, spec, read)
       assert_received :opened
-      assert {:ok, %{relation: :retry, completion: :unknown}} = H.Session.view(session.token, handle)
+
+      assert {:ok, %{relation: :retry, completion: :unknown}} =
+               H.Session.view(session.token, handle)
+
       assert :ok = H.Activity.pause()
       assert {:error, _} = H.Session.view(session.token, handle)
       assert {:error, _} = H.LiveSource.read(source, spec, read)

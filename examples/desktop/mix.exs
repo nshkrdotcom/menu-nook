@@ -9,7 +9,8 @@ defmodule NookDesktop.MixProject do
       app: :nook_desktop,
       version: @version,
       elixir: "~> 1.18",
-      elixirc_options: compiler_options(Mix.target()),
+      elixirc_paths: source_paths(Mix.target()),
+      test_pattern: test_pattern(Mix.target()),
       description:
         "Desktop Lab reference provider and Phoenix LiveView telemetry dashboard for Menu Nook.",
       aliases: [test: "test --no-start"],
@@ -22,10 +23,11 @@ defmodule NookDesktop.MixProject do
   def application, do: [mod: {NookDesktop, []}, extra_applications: [:logger, :crypto]]
 
   # Only the paired build supplies the private journal runtime.
-  defp compiler_options(:generic),
-    do: [no_warn_undefined: [{Jarvis.Core.WorldModel.Investigation, :reason, 1}]]
+  defp source_paths(:generic), do: Path.wildcard("lib/{nook_desktop,dashboard_*,capture_*}.ex")
+  defp source_paths(:host), do: ["lib"]
 
-  defp compiler_options(_), do: []
+  defp test_pattern(:generic), do: "{capture_*,generic}_test.exs"
+  defp test_pattern(:host), do: "*_test.exs"
 
   defp deps do
     [
@@ -39,9 +41,20 @@ defmodule NookDesktop.MixProject do
 
   defp jarvis_deps do
     case Mix.target() do
-      :host -> [{:jarvis, path: "vendor/jarvis"}, {:exqlite, "0.40.0"}, {:ollixir, "0.2.1"}, {:req, "0.7.5"}, {:gen_lsp, "0.11.4"}]
-      :generic -> []
-      target -> Mix.raise("Unsupported desktop target #{inspect(target)}")
+      :host ->
+        [
+          {:jarvis, path: "vendor/jarvis"},
+          {:exqlite, "0.40.0"},
+          {:ollixir, "0.2.1"},
+          {:req, "0.7.5"},
+          {:gen_lsp, "0.11.4"}
+        ]
+
+      :generic ->
+        []
+
+      target ->
+        Mix.raise("Unsupported desktop target #{inspect(target)}")
     end
   end
 

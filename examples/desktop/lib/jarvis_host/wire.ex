@@ -1,7 +1,12 @@
 defmodule NookDesktop.JarvisHost.Wire do
   @moduledoc "J4 authenticated private control and expiring presentation."
-  @states %{"armed" => :armed, "arming" => :arming, "disarmed" => :disarmed,
-            "locked" => :locked, "stopping" => :stopping}
+  @states %{
+    "armed" => :armed,
+    "arming" => :arming,
+    "disarmed" => :disarmed,
+    "locked" => :locked,
+    "stopping" => :stopping
+  }
   @zero String.duplicate("0", 32)
   @max 9_223_372_036_854_775_807
 
@@ -17,6 +22,7 @@ defmodule NookDesktop.JarvisHost.Wire do
       when is_binary(raw) and byte_size(raw) in 67..512 and seq in 1..@max do
     size = byte_size(raw) - 66
     number = Integer.to_string(seq)
+
     with <<body::binary-size(^size), " ", proof::binary-size(64), "\n">> <- raw,
          true <- Plug.Crypto.secure_compare(mac(key, body), proof),
          ["J4", "N", ^host, ^number, boot, ^challenge, decimal, state, pair] <-
@@ -32,24 +38,52 @@ defmodule NookDesktop.JarvisHost.Wire do
       _ -> {:error, :invalid_frame}
     end
   end
+
   def response(_, _, _, _, _, _), do: {:error, :invalid_frame}
 
   defp valid_pair?(_, "-"), do: true
   defp valid_pair?(mode, pair), do: mode in [:armed, :disarmed] and hex?(pair, 32)
 
   def review_request(key, host, seq, frame, challenge, card) do
-    tail = if card.state == "ready" do
-      [card.project || "-", card.review_revision || "-", encode(card.label), encode(card.text)]
-    else
-      ["-", "-", "-", "-"]
-    end
-    sign(key, ["J4", "H", host, seq, frame.boot, challenge, "card", frame.epoch,
-               card.state, card.revision] ++ tail)
+    tail =
+      if card.state == "ready" do
+        [card.project || "-", card.review_revision || "-", encode(card.label), encode(card.text)]
+      else
+        ["-", "-", "-", "-"]
+      end
+
+    sign(
+      key,
+      [
+        "J4",
+        "H",
+        host,
+        seq,
+        frame.boot,
+        challenge,
+        "card",
+        frame.epoch,
+        card.state,
+        card.revision
+      ] ++ tail
+    )
   end
 
   def review_response(key, host, seq, frame, challenge, revision, raw) do
-    expected = sign(key, ["J4", "N", host, seq, frame.boot, challenge, frame.epoch,
-                          "card", revision, "accepted"])
+    expected =
+      sign(key, [
+        "J4",
+        "N",
+        host,
+        seq,
+        frame.boot,
+        challenge,
+        frame.epoch,
+        "card",
+        revision,
+        "accepted"
+      ])
+
     if is_binary(raw) and byte_size(raw) == byte_size(expected) and
          Plug.Crypto.secure_compare(raw, expected), do: :ok, else: {:error, :invalid_review_ack}
   end
@@ -58,9 +92,17 @@ defmodule NookDesktop.JarvisHost.Wire do
     body = Enum.join(fields, " ")
     body <> " " <> mac(key, body) <> "\n"
   end
+
   defp encode(""), do: "-"
   defp encode(text), do: Base.encode16(text, case: :lower)
-  defp hex?(value, n), do: is_binary(value) and byte_size(value) == n and Regex.match?(~r/\A[0-9a-f]+\z/, value)
-  def id?(value), do: is_binary(value) and byte_size(value) in 1..64 and Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9_.-]*\z/, value)
+
+  defp hex?(value, n),
+    do: is_binary(value) and byte_size(value) == n and Regex.match?(~r/\A[0-9a-f]+\z/, value)
+
+  def id?(value),
+    do:
+      is_binary(value) and byte_size(value) in 1..64 and
+        Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9_.-]*\z/, value)
+
   def mac(key, body), do: :crypto.mac(:hmac, :sha256, key, body) |> Base.encode16(case: :lower)
 end

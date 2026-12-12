@@ -9,33 +9,55 @@ defmodule NookDesktop.JarvisHost.EditorRelay do
   def init(config) do
     Process.flag(:sensitive, true)
     ids = for {_, %{adapter: H.EditorSource, id: id}} <- Map.get(config, :sources, %{}), do: id
-    listener = if ids != [] do
-      {:ok, socket} = :gen_tcp.listen(47293, [:binary, active: false, ip: {127, 0, 0, 1}, packet: :line,
-        packet_size: 256, backlog: 1, reuseaddr: false, send_timeout: 500, send_timeout_close: true])
-      owner = self()
-      spawn_link(fn -> accept(socket, owner) end)
-      socket
-    end
+
+    listener =
+      if ids != [] do
+        {:ok, socket} =
+          :gen_tcp.listen(47293, [
+            :binary,
+            active: false,
+            ip: {127, 0, 0, 1},
+            packet: :line,
+            packet_size: 256,
+            backlog: 1,
+            reuseaddr: false,
+            send_timeout: 500,
+            send_timeout_close: true
+          ])
+
+        owner = self()
+        spawn_link(fn -> accept(socket, owner) end)
+        socket
+      end
+
     {:ok, %{ids: ids, listener: listener, socket: nil}}
   end
 
   defp accept(listener, owner) do
     Process.flag(:sensitive, true)
+
     case :gen_tcp.accept(listener) do
       {:ok, socket} ->
         nonce = H.id()
-        result = with :ok <- :gen_tcp.send(socket, nonce <> "\n"),
-          {:ok, line} <- :gen_tcp.recv(socket, 0, 1_500),
-          ["JER1", id, ^nonce, proof] <- String.split(String.trim_trailing(line, "\n"), " "),
-          true <- byte_size(proof) == 64,
-          :ok <- :gen_tcp.controlling_process(socket, owner),
-          :ok <- GenServer.call(owner, {:attach, socket, id, nonce, proof}) do
+
+        result =
+          with :ok <- :gen_tcp.send(socket, nonce <> "\n"),
+               {:ok, line} <- :gen_tcp.recv(socket, 0, 1_500),
+               ["JER1", id, ^nonce, proof] <- String.split(String.trim_trailing(line, "\n"), " "),
+               true <- byte_size(proof) == 64,
+               :ok <- :gen_tcp.controlling_process(socket, owner),
+               :ok <- GenServer.call(owner, {:attach, socket, id, nonce, proof}) do
             :ok
           end
+
         if result != :ok, do: :gen_tcp.close(socket)
         accept(listener, owner)
-      {:error, :closed} -> :ok
-      _ -> exit(:listener_lost)
+
+      {:error, :closed} ->
+        :ok
+
+      _ ->
+        exit(:listener_lost)
     end
   end
 
@@ -52,7 +74,12 @@ defmodule NookDesktop.JarvisHost.EditorRelay do
       _ -> {:reply, {:error, :denied}, s}
     end
   end
-  def handle_call({:take, id}, {pid, _}, %{socket: %{socket: socket, id: id, binding: binding}} = s) do
+
+  def handle_call(
+        {:take, id},
+        {pid, _},
+        %{socket: %{socket: socket, id: id, binding: binding}} = s
+      ) do
     with {:ok, ^binding, ^pid} <- H.SourceManager.editor_reader(id),
          :ok <- :gen_tcp.controlling_process(socket, pid) do
       {:reply, {:ok, socket}, %{s | socket: nil}}
@@ -60,11 +87,13 @@ defmodule NookDesktop.JarvisHost.EditorRelay do
       _ -> {:reply, {:error, :denied}, s}
     end
   end
+
   def handle_call({:take, _}, _, s), do: {:reply, :empty, s}
   @impl true
   def handle_info({:expire, socket}, %{socket: %{socket: socket}} = s) do
     :gen_tcp.close(socket)
     {:noreply, %{s | socket: nil}}
   end
+
   def handle_info(_, s), do: {:noreply, s}
 end

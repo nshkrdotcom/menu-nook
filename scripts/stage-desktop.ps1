@@ -12,6 +12,7 @@ foreach ($relative in 'sdk\provider','examples\desktop') {
     $source = Join-Path $repo $relative
     [void](New-Item -ItemType Directory -Path $target -Force)
     foreach ($name in 'assets','config','lib','priv','rel','scripts','test','mix.exs','mix.lock','README.md','CHANGELOG.md','LICENSE') {
+        if ($Generic -and $relative -eq 'examples\desktop' -and $name -eq 'scripts') { continue }
         $item = Join-Path $source $name
         if (Test-Path -LiteralPath $item) {
             Copy-Item -LiteralPath $item -Destination $target -Recurse -Force
@@ -23,7 +24,7 @@ if (!$Generic) {
     & elixir (Join-Path $JarvisRoot 'scripts\stage_hex.exs') $package | Out-Host
     if ($LASTEXITCODE) { throw 'Could not stage the paired Jarvis package.' }
     foreach ($name in 'mix.exs','lib\jarvis.ex','core\jarvis_runtime\lib\jarvis\profile_gate.ex',
-        'core\jarvis_runtime\lib\jarvis\journal\schema.sql','core\jarvis_runtime\lib\jarvis\journal\queries.sql') {
+        'priv\repo\migrations\journal.sql','lib\jarvis\migrations.ex','core\jarvis_runtime\lib\jarvis\journal\queries.sql') {
         if (!(Test-Path -LiteralPath (Join-Path $package $name) -PathType Leaf)) {
             throw "Incomplete staged package ($name)."
         }
