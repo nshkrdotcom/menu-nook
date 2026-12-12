@@ -16,17 +16,23 @@ int main(void)
     for (size_t i = 0; i < sizeof(invalid)/sizeof(invalid[0]); ++i) assert(!observe_decode(invalid[i], strlen(invalid[i]), &f));
     char page[2048];
     assert(observe_decode(FOCUS, strlen(FOCUS), &f) && f.verb == OBS_LIVE && f.first == 42);
-    assert(observe_live(page, sizeof(page), &f, HOST, NULL, 567));
+    assert(observe_live(page, sizeof(page), &f, HOST, ACT_FOCUS, NULL, 567));
     assert(strstr(page, "\"window\":\"" HOST "\"") && strstr(page, "\"first_seq\":42") &&
            strstr(page, "\"role\":\"focus\"") && strstr(page, "\"observed_us\":567") &&
            !strstr(page, "relation"));
-    assert(!observe_live(page, 10, &f, HOST, NULL, 567));
-    assert(!observe_live(page, sizeof(page), &f, "title", NULL, 567));
-    assert(observe_live(page, sizeof(page), &f, NULL, NULL, 567) && strstr(page, "\"role\":\"gap\""));
-    assert(observe_live(page, sizeof(page), &f, HOST, BOOT, 567));
+    assert(!observe_live(page, 10, &f, HOST, ACT_FOCUS, NULL, 567));
+    assert(!observe_live(page, sizeof(page), &f, "title", ACT_FOCUS, NULL, 567));
+    assert(observe_live(page, sizeof(page), &f, NULL, ACT_GAP, NULL, 567) && strstr(page, "\"role\":\"gap\""));
+    assert(observe_live(page, sizeof(page), &f, HOST, ACT_INVOKE, BOOT, 567));
     assert(strstr(page, "\"role\":\"invoke\"") && strstr(page, "\"target\":\"" BOOT "\""));
-    assert(!observe_live(page, sizeof(page), &f, NULL, BOOT, 567));
-    assert(!observe_live(page, sizeof(page), &f, HOST, "text", 567));
+    assert(!observe_live(page, sizeof(page), &f, NULL, ACT_INVOKE, BOOT, 567));
+    assert(!observe_live(page, sizeof(page), &f, HOST, ACT_INVOKE, "text", 567));
+    assert(observe_live(page, sizeof(page), &f, HOST, ACT_BLOCKER, BOOT, 567));
+    assert(strstr(page, "\"role\":\"blocker\""));
+    assert(observe_live(page, sizeof(page), &f, HOST, ACT_QUEUED, BOOT, 567));
+    assert(strstr(page, "\"role\":\"queue_ack\""));
+    assert(!observe_live(page, sizeof(page), &f, HOST, ACT_QUEUED, NULL, 567));
+    assert(!observe_live(page, sizeof(page), &f, HOST, ACT_FOCUS, BOOT, 567));
     size_t n = observe_lifecycle(page, sizeof(page), BOOT, 8, 1, 123, false);
     assert(n && strlen(page) == n && strstr(page, "\"previous\":null") && strstr(page, "\"following\":\"Mg==\"") && strstr(page, "desktop.lifecycle") && strstr(page, "unavailable") && strstr(page, "\"last\":2"));
     n = observe_lifecycle(page, sizeof(page), BOOT, 9, 3, 456, true);

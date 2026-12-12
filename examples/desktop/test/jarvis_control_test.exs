@@ -286,6 +286,20 @@ defmodule NookDesktop.JarvisControlTest do
               }
             ]} = H.Session.activity(session.token)
 
+    send(worker, {:observation, b, "blocker", target})
+    assert_receive {:focus_request, "6", ^worker}, 1500
+    send(worker, {:observation, b, "invoke", target})
+    assert_receive {:focus_request, "7", ^worker}, 1500
+
+    assert {:ok, [%{relation: :retry, refs: ~w(f4 f5 f6), completion: :unknown}]} =
+             H.Session.activity(session.token)
+
+    send(worker, {:observation, b, "queue_ack", target})
+    assert_receive {:focus_request, "8", ^worker}, 1500
+
+    assert {:ok, [%{relation: :queued, refs: ~w(f6 f7), completion: :unknown}]} =
+             H.Session.activity(session.token)
+
     assert :ok = H.Activity.pause()
     assert {:error, _} = H.Session.activity(session.token)
   end
@@ -456,23 +470,23 @@ defmodule NookDesktop.JarvisControlTest do
             events: [event]
           })
 
-        signed =
-          "J5 N #{host} #{boot} 7 #{seq} live #{pos} 1 #{byte_size(payload)} 0\n" <> payload
+        live_reply(key, host, boot, seq, pos, payload)
 
-        {:ok, signed <> H.Wire.mac(key, signed)}
+      {:live_bytes, payload} ->
+        live_reply(key, host, boot, seq, pos, payload)
     after
       1500 -> {:error, :timeout}
     end
   end
 
-  @tag :live
-  @tag :slow
-  @tag :tmp_dir
-  @tag timeout: 120_000
-  @tag reason:
-         "A real local completion must settle through the live gate without supplying a conclusion."
-  test "local activity interpretation settles retry, queued and ambiguous input before an owner question",
-       %{tmp_dir: dir} do
+  defp live_reply(key, host, boot, seq, pos, payload) do
+    signed =
+      "J5 N #{host} #{boot} 7 #{seq} live #{pos} 1 #{byte_size(payload)} 0\n" <> payload
+
+    {:ok, signed <> H.Wire.mac(key, signed)}
+  end
+
+  defp local_profile(dir) do
     {:ok, _} = Application.ensure_all_started(:ollixir)
     model = "qwen3:14b"
     digest = "6e23a45274aa3419b5d322185219cd5220a182bb78ff1aa6bd97040229fbaf97"
@@ -500,6 +514,96 @@ defmodule NookDesktop.JarvisControlTest do
     }
 
     profile = H.JournalProfile.configured(base, settings)
+    {base, stream, profile}
+  end
+
+  @tag :live
+  @tag :slow
+  @tag :tmp_dir
+  @tag timeout: 120_000
+  @tag reason:
+         "Windows UI Automation events from a private desktop exercise the host reader and local route."
+  test "a Windows button and its matching status settle through the automatic host reader", %{
+    tmp_dir: dir
+  } do
+    exe = Path.join(Path.dirname(System.fetch_env!("NOOK_TEST_HELPER")), "jarvis-focus-check.exe")
+    {output, 0} = System.cmd(exe, [])
+    pages = output |> String.split(~r/\r?\n/) |> Enum.filter(&String.starts_with?(&1, "{"))
+    assert [_, _, _, _] = pages
+    %{"boot" => boot} = JSON.decode!(hd(pages))
+    {base, stream, profile} = local_profile(dir)
+    code = H.id()
+    host = self()
+
+    config =
+      Map.merge(base, %{
+        exchange: native_exchange(boot, code, host),
+        live_grants: Map.take(profile.live_grants, [stream]),
+        sources: Map.take(profile.sources, [stream])
+      })
+
+    start_supervised!({H.Supervisor, config})
+    assert_receive {:focus_request, "1", worker}, 3000
+    {:ok, session} = H.Session.pair(code)
+    listen(host)
+
+    for {page, seq} <- Enum.with_index(pages, 2) do
+      send(worker, {:live_bytes, page})
+      next = Integer.to_string(seq)
+      assert_receive {:focus_request, ^next, ^worker}, 3000
+    end
+
+    assert %{
+             model: :accepted,
+             relation: :queued,
+             refs: ~w(f3 f4),
+             completion: :unknown,
+             measured: %{
+               recent: [
+                 %{role: :invoke},
+                 %{role: :blocker},
+                 %{role: :invoke},
+                 %{role: :queue_ack}
+               ]
+             }
+           } =
+             await_latest(session.token, System.monotonic_time(:millisecond) + 30_000)
+
+    assert :ok = H.Activity.pause()
+  end
+
+  defp await_latest(token, deadline) do
+    case H.Session.activity(token) do
+      {:ok, [%{model: status} = view]} when status not in [:pending, :busy] ->
+        view
+
+      _ ->
+        remaining = max(0, deadline - System.monotonic_time(:millisecond))
+        assert_receive :settled, remaining
+        await_latest(token, deadline)
+    end
+  end
+
+  defp listen(host) do
+    gate = H.ProfileOwner.instance()
+    handler = make_ref()
+
+    :ok =
+      :telemetry.attach(handler, [:jarvis, :live, :settled], &__MODULE__.settled/4, {host, gate})
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    gate
+  end
+
+  @tag :live
+  @tag :slow
+  @tag :tmp_dir
+  @tag timeout: 120_000
+  @tag reason:
+         "A real local completion must settle through the live gate without supplying a conclusion."
+  test "local activity interpretation settles retry, queued and ambiguous input before an owner question",
+       %{tmp_dir: dir} do
+    {base, stream, profile} = local_profile(dir)
     grant = Map.put(profile.live_grants[stream], :reader, self())
     code = H.id()
     boot = H.id()
@@ -518,13 +622,7 @@ defmodule NookDesktop.JarvisControlTest do
 
     assert_receive :ready, 3000
     {:ok, session} = H.Session.pair(code)
-    gate = H.ProfileOwner.instance()
-    handler = make_ref()
-
-    :ok =
-      :telemetry.attach(handler, [:jarvis, :live, :settled], &__MODULE__.settled/4, {host, gate})
-
-    on_exit(fn -> :telemetry.detach(handler) end)
+    gate = listen(host)
 
     for {roles, expected} <- [
           {~w(invoke blocker invoke), :retry},

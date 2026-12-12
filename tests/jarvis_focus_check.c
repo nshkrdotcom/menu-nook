@@ -1,12 +1,117 @@
 /* Run only on a new non-input desktop. No observation of a user's windows. */
 #include "../src/jarvis_native.c"
 
+BOOL fixture_attach(HWND window);
+void fixture_clicked(HWND window, BOOL retry);
+static volatile LONG received_count;
+
+static LRESULT CALLBACK fixture_proc(HWND window, UINT message, WPARAM w, LPARAM l)
+{
+    if (message == WM_COMMAND && l && HIWORD(w) == BN_CLICKED) {
+        fixture_clicked((HWND)l, received_count >= 2);
+        return 0;
+    }
+    return DefWindowProcW(window, message, w, l);
+}
+
 static HWND test_window(void)
 {
-    HWND w = CreateWindowExW(0, L"STATIC", L"Synthetic work", WS_OVERLAPPEDWINDOW,
+    HWND w = CreateWindowExW(0, L"JarvisActivityFixture", L"Synthetic work", WS_OVERLAPPEDWINDOW,
         0, 0, 400, 300, NULL, NULL, GetModuleHandleW(NULL), NULL);
-    if (w) ShowWindow(w, SW_SHOW);
+    if (w) {
+        // A test runner can supply STARTF_USESHOWWINDOW for the first show.
+        ShowWindow(w, SW_SHOW);
+        if (!IsWindowVisible(w)) ShowWindow(w, SW_SHOW);
+        SetActiveWindow(w);
+    }
     return w;
+}
+
+static ActivityWindow watch;
+static HANDLE received;
+static HDESK desktop;
+static SRWLOCK fixture_lock = SRWLOCK_INIT;
+static JarvisObserve fixture;
+static char fixture_key[65];
+static Invocation actions[4];
+
+static BOOL fixture_window(ActivityWindow *window)
+{
+    *window = watch;
+    return TRUE;
+}
+
+static void fixture_observed(const ActivityWindow *window, ActivityRole role, const int *ids, unsigned count)
+{
+    AcquireSRWLockExclusive(&fixture_lock);
+    LONG index = received_count;
+    if (index < 4 && identify_action(window, ids, count, &fixture, fixture_key, &actions[index])) {
+        actions[index].role = role;
+        if (InterlockedIncrement(&received_count) == 4) SetEvent(received);
+    }
+    ReleaseSRWLockExclusive(&fixture_lock);
+}
+
+static DWORD WINAPI run_monitor(void *data)
+{
+    if (!SetThreadDesktop(desktop)) return 2;
+    return jarvis_uia_monitor(data);
+}
+
+static int check_automation(HWND window)
+{
+    HWND button = CreateWindowExW(0, L"BUTTON", L"Synthetic export", WS_CHILD | WS_VISIBLE,
+        5, 5, 100, 25, window, NULL, GetModuleHandleW(NULL), NULL);
+    if (!button || !fixture_attach(button)) return 25;
+    watch = (ActivityWindow){window, GetCurrentProcessId(), 7};
+    fixture.epoch = watch.epoch;
+    fixture.verb = OBS_LIVE;
+    if (!random_hex(fixture_key, 32) || !random_hex(fixture.boot, 16)) return 32;
+    desktop = GetThreadDesktop(GetCurrentThreadId());
+    received = CreateEventW(NULL, TRUE, FALSE, NULL);
+    ActivityMonitor input = {CreateEventW(NULL, TRUE, FALSE, NULL), fixture_window, fixture_observed};
+    HANDLE worker = CreateThread(NULL, 0, run_monitor, &input, 0, NULL);
+    if (!received || !input.stop || !worker) return 26;
+    ULONGLONG deadline = GetTickCount64() + 8000, click = 0;
+    int result = 0;
+    while (WaitForSingleObject(worker, 0) == WAIT_TIMEOUT) {
+        MSG msg;
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        ULONGLONG now = GetTickCount64();
+        if (WaitForSingleObject(received, 0) == WAIT_OBJECT_0) SetEvent(input.stop);
+        if (now >= deadline) {
+            if (received_count != 4) result = 27;
+            SetEvent(input.stop);
+            if (now >= deadline + 3000) ExitProcess(28);
+        }
+        if ((received_count == 0 || received_count == 2) && now >= click && now < deadline) {
+            SendMessageW(button, BM_CLICK, 0, 0);
+            click = now + 300;
+        }
+        MsgWaitForMultipleObjects(1, &worker, FALSE, 20, QS_ALLINPUT);
+    }
+    DWORD code = 1;
+    GetExitCodeThread(worker, &code);
+    CloseHandle(worker);
+    CloseHandle(received);
+    CloseHandle(input.stop);
+    if (code || received_count != 4) return result ? result : 29;
+    const ActivityRole expected[] = {ACT_INVOKE, ACT_BLOCKER, ACT_INVOKE, ACT_QUEUED};
+    for (unsigned i = 0; i < ARRAYSIZE(actions); ++i) {
+        const Invocation *event = &actions[i];
+        if (event->role != expected[i] || strcmp(event->target, actions[0].target) ||
+            strcmp(event->window, actions[0].window)) return 33;
+        fixture.first = i + 1;
+        char body[1024];
+        if (!observe_live(body, sizeof(body), &fixture, event->window, event->role,
+            event->target, event->utc)) return 34;
+        puts(body);
+    }
+    puts("Private Windows UI Automation invocation, blocker, retry and queue events passed");
+    return 0;
 }
 
 static int check_windows(void)
@@ -16,6 +121,11 @@ static int check_windows(void)
     f.epoch = f.first = 1;
     f.verb = OBS_LIVE;
     if (!random_hex(key, 32) || !random_hex(f.boot, 16)) return 2;
+    WNDCLASSW cls = {0};
+    cls.lpfnWndProc = fixture_proc;
+    cls.hInstance = GetModuleHandleW(NULL);
+    cls.lpszClassName = L"JarvisActivityFixture";
+    if (!RegisterClassW(&cls)) return 30;
     HWND first = test_window();
     if (!first || GetActiveWindow() != first) return 3;
     if (!window_identity(first, &f, key, a)) return 4;
@@ -25,17 +135,24 @@ static int check_windows(void)
     SetActiveWindow(first);
     if (GetActiveWindow() != first) return 7;
     if (!window_identity(first, &f, key, again) || strcmp(a, again)) return 8;
-    if (!observe_live(page, sizeof(page), &f, a, NULL, observation_time()) ||
+    if (!observe_live(page, sizeof(page), &f, a, ACT_FOCUS, NULL, observation_time()) ||
         strstr(page, "Synthetic") || !strstr(page, a)) return 9;
-    HWND button = CreateWindowExW(0, L"BUTTON", L"Synthetic export", WS_CHILD | WS_VISIBLE,
-        5, 5, 100, 25, first, NULL, GetModuleHandleW(NULL), NULL);
+    ActivityWindow binding = {first, GetCurrentProcessId(), f.epoch};
+    int ids[] = {42, 7};
     Invocation action = {0}, other = {0}, delivered = {0};
-    if (!button || !identify_invocation(first, button, OBJID_CLIENT, 0, &f, key, &action)) return 15;
+    if (!identify_action(&binding, ids, 2, &f, key, &action)) return 15;
     if (strcmp(action.window, a) || !*action.target || !strcmp(action.target, a)) return 16;
-    if (identify_invocation(second, button, OBJID_CLIENT, 0, &f, key, &other)) return 17;
-    if (!identify_invocation(first, button, OBJID_CLIENT, 0, &f, key, &other) ||
+    binding.window = second;
+    if (!identify_action(&binding, ids, 2, &f, key, &other) || !strcmp(action.target, other.target)) return 17;
+    binding.window = first;
+    if (!identify_action(&binding, ids, 2, &f, key, &other) ||
         strcmp(action.target, other.target)) return 18;
-    if (!observe_live(page, sizeof(page), &f, a, action.target, action.utc) ||
+    ActivityRole role;
+    if (!jarvis_uia_status(L"Queued", 6, &role) || role != ACT_QUEUED ||
+        !jarvis_uia_status(L"blocked", 7, &role) || role != ACT_BLOCKER ||
+        jarvis_uia_status(L"Not queued", 10, &role) ||
+        jarvis_uia_status(L"Queued\0x", 8, &role) || jarvis_uia_status(L"Completed", 9, &role)) return 24;
+    if (!observe_live(page, sizeof(page), &f, a, ACT_INVOKE, action.target, action.utc) ||
         strstr(page, "Synthetic") || !strstr(page, "\"role\":\"invoke\"")) return 19;
     for (unsigned i = 1; i <= 33; ++i) {
         action.utc = i;
@@ -54,6 +171,8 @@ static int check_windows(void)
     if (next_invocation(1, &delivered)) return 23;
     ++f.epoch;
     if (!window_identity(first, &f, key, again) || !strcmp(a, again)) return 10;
+    int status = check_automation(first);
+    if (status) return status;
     DestroyWindow(second);
     DestroyWindow(first);
     return 0;
@@ -80,7 +199,9 @@ int main(void)
     jarvis_native_sample(0);
     if (!jarvis_native_paused() || arm_until) return 14;
     enabled = FALSE;
+    if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return 31;
     int result = check_windows();
+    CoUninitialize();
     DeleteCriticalSection(&guard);
     SetThreadDesktop(old);
     CloseDesktop(test);

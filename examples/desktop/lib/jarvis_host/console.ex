@@ -1193,6 +1193,11 @@ defmodule NookDesktop.JarvisHost.Console do
       ". Outcome unknown.</p>"
     ]
 
+  defp measurement(%{role: role, observed_us: time}) when role in [:blocker, :queue_ack] do
+    status = if role == :blocker, do: "blocked or failed", else: "queued"
+    ["<p>Control reported ", status, " at ", TaskReview.time(time), ".</p>"]
+  end
+
   defp measurement(%{count: count, observed_us: time}),
     do: ["<p>Observed ", e(count), " events through ", TaskReview.time(time), ".</p>"]
 

@@ -80,11 +80,14 @@ static bool checkpoint(char out[40], uint64_t sequence)
 }
 
 size_t observe_live(char *body, size_t capacity, const JarvisObserve *f,
-                     const char *window, const char *target, uint64_t utc_us)
+                     const char *window, ActivityRole role, const char *target, uint64_t utc_us)
 {
     if (!body || !capacity || !f || f->verb != OBS_LIVE || !hex32(f->boot) ||
         !f->epoch || !f->first || f->first >= INT64_MAX || !utc_us || utc_us >= INT64_MAX ||
         (window && !hex32(window)) || (target && (!window || !hex32(target)))) return 0;
+    static const char *roles[] = {"gap", "focus", "invoke", "blocker", "queue_ack"};
+    if ((unsigned)role >= sizeof(roles) / sizeof(roles[0]) ||
+        (role == ACT_GAP) != (window == NULL) || (role >= ACT_INVOKE) != (target != NULL)) return 0;
     const char *quote = target ? "\"" : "";
     int n = snprintf(body, capacity,
         "{\"boot\":\"%s\",\"epoch\":%" PRIu64 ",\"first_seq\":%" PRIu64 ","
@@ -92,7 +95,7 @@ size_t observe_live(char *body, size_t capacity, const JarvisObserve *f,
         "\"occurrence\":\"f%" PRIu64 "\",\"role\":\"%s\",\"target\":%s%s%s,"
         "\"observed_us\":%" PRIu64 "}]}",
         f->boot, f->epoch, f->first, window ? window : "unknown",
-        f->first, f->first, target ? "invoke" : window ? "focus" : "gap",
+        f->first, f->first, roles[role],
         quote, target ? target : "null", quote, utc_us);
     return n > 0 && (size_t)n < capacity ? (size_t)n : 0;
 }

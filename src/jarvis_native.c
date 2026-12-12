@@ -3,7 +3,7 @@
 #include "jarvis_native.h"
 #include "jarvis_review_wire.h"
 #include "jarvis_delivery.h"
-#include "jarvis_observe_wire.h"
+#include "jarvis_uia.h"
 #include <io.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -42,13 +42,14 @@ static JarvisReviewFrame review_card;
 static WCHAR review_text[JARVIS_REVIEW_TEXT * 2 + 1], review_label[JARVIS_REVIEW_LABEL + 1];
 static char dismissed_revision[65], displayed_revision[65];
 static HWND card_window;
-static HWINEVENTHOOK invocation_hook;
-static DWORD armed_at;
+static HANDLE automation_thread;
+static ActivityMonitor automation;
 
 /* Only per-arm pseudonyms are queued. One head stays stable until the
    reader presents its next volatile cursor. Loss is an explicit gap. */
 typedef struct {
     char window[33], target[33];
+    ActivityRole role;
     uint64_t utc, first;
 } Invocation;
 static struct {
@@ -334,7 +335,6 @@ static BOOL answer(char *request, DWORD len, char response[FRAME])
     if (f.verb == J4_DISARM) revoke_locked();
     if (f.verb == J4_CONFIRM) {
         if (!unlocked || f.epoch != revision || (paused && !arm_until)) goto unlock;
-        if (paused) armed_at = GetTickCount();
         paused = FALSE;
         arm_until = 0;
     }
@@ -574,17 +574,37 @@ static BOOL next_invocation(uint64_t first, Invocation *event)
     return TRUE;
 }
 
-static BOOL identify_invocation(HWND window, HWND control, LONG object, LONG child,
-                                const JarvisObserve *f, const char *key, Invocation *event)
+static BOOL active_window(ActivityWindow *binding)
 {
-    char id[65], target[65], material[128];
-    DWORD owner = 0, source = 0;
-    if (!window || !control || GetAncestor(control, GA_ROOT) != window ||
-        !GetWindowThreadProcessId(window, &owner) || !GetWindowThreadProcessId(control, &source) ||
-        owner != source || !IsWindowVisible(control) ||
-        !window_identity(window, f, key, id)) return FALSE;
-    int len = snprintf(material, sizeof(material), "invoke %s %p %ld %ld", id, (void *)control, object, child);
-    if (len <= 0 || (size_t)len >= sizeof(material) || !mac(key, material, target)) return FALSE;
+    EnterCriticalSection(&guard);
+    expire_locked(GetTickCount64());
+    binding->epoch = unlocked && !paused && !arm_until && *last_key ? revision : 0;
+    LeaveCriticalSection(&guard);
+    if (!binding->epoch) return FALSE;
+    binding->window = GetForegroundWindow();
+    DWORD affinity = 0;
+    return binding->window && IsWindowVisible(binding->window) && !IsIconic(binding->window) &&
+        GetWindowThreadProcessId(binding->window, &binding->process) &&
+        binding->process != GetCurrentProcessId() &&
+        GetWindowDisplayAffinity(binding->window, &affinity) && affinity == WDA_NONE;
+}
+
+static BOOL identify_action(const ActivityWindow *binding, const int *ids, unsigned count,
+                            const JarvisObserve *f, const char *key, Invocation *event)
+{
+    char id[65], target[65], material[320];
+    DWORD pid = 0;
+    if (!ids || count < 1 || count > 32 || binding->epoch != f->epoch ||
+        !GetWindowThreadProcessId(binding->window, &pid) || pid != binding->process ||
+        !window_identity(binding->window, f, key, id)) return FALSE;
+    int len = snprintf(material, sizeof(material), "control %s ", id);
+    if (len <= 0 || (size_t)len + 8 * count >= sizeof(material)) return FALSE;
+    for (unsigned i = 0; i < count; ++i) {
+        if (snprintf(material + len, sizeof(material) - len, "%08x", (unsigned)ids[i]) != 8)
+            return FALSE;
+        len += 8;
+    }
+    if (!mac(key, material, target)) return FALSE;
     memcpy(event->window, id, 33);
     memcpy(event->target, target, 32);
     event->target[32] = 0;
@@ -592,19 +612,13 @@ static BOOL identify_invocation(HWND window, HWND control, LONG object, LONG chi
     return event->utc != 0;
 }
 
-/* The tray owns the out-of-context event hook and its message loop. No
-   keyboard, control value, name, title or image is requested. */
-static void CALLBACK invoked(HWINEVENTHOOK hook, DWORD type, HWND control,
-                             LONG object, LONG child, DWORD thread, DWORD when)
+static void observed_action(const ActivityWindow *binding, ActivityRole role, const int *ids, unsigned count)
 {
-    (void)thread;
-    if (!enabled || hook != invocation_hook || !hook || type != EVENT_OBJECT_INVOKED ||
-        !control || GetTickCount() - when > 2000u) return;
     JarvisObserve f = {0};
     char key[65];
     EnterCriticalSection(&guard);
     expire_locked(GetTickCount64());
-    BOOL active = unlocked && !paused && !arm_until && *last_key && (LONG)(when - armed_at) >= 0;
+    BOOL active = unlocked && !paused && !arm_until && *last_key && revision == binding->epoch;
     if (active) {
         f.epoch = revision;
         memcpy(f.boot, boot, sizeof(f.boot));
@@ -613,25 +627,15 @@ static void CALLBACK invoked(HWINEVENTHOOK hook, DWORD type, HWND control,
     LeaveCriticalSection(&guard);
     if (!active) return;
     Invocation event = {0};
-    HWND window = GetForegroundWindow();
-    BOOL ok = identify_invocation(window, control, object, child, &f, key, &event);
+    event.role = role;
+    BOOL ok = binding->window == GetForegroundWindow() &&
+        identify_action(binding, ids, count, &f, key, &event);
     SecureZeroMemory(key, sizeof(key));
-    if (!ok || window != GetForegroundWindow()) return;
+    if (!ok || binding->window != GetForegroundWindow()) return;
     EnterCriticalSection(&guard);
     expire_locked(GetTickCount64());
     if (unlocked && !paused && !arm_until && f.epoch == revision) enqueue_invocation(&event);
     LeaveCriticalSection(&guard);
-}
-
-static void update_invocation_hook(BOOL active)
-{
-    if (!active && invocation_hook) {
-        UnhookWinEvent(invocation_hook);
-        invocation_hook = NULL;
-    } else if (active && !invocation_hook) {
-        invocation_hook = SetWinEventHook(EVENT_OBJECT_INVOKED, EVENT_OBJECT_INVOKED,
-            NULL, invoked, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-    }
 }
 
 static BOOL observation_answer(JarvisDelivery *delivery, char *request, DWORD len,
@@ -659,10 +663,11 @@ static BOOL observation_answer(JarvisDelivery *delivery, char *request, DWORD le
             HWND window = GetForegroundWindow();
             if (window_identity(window, f, key, id) && window == GetForegroundWindow())
                 memcpy(event.window, id, 33);
+            event.role = *event.window ? ACT_FOCUS : ACT_GAP;
             event.utc = observation_time();
         }
         page.length = (uint32_t)observe_live(payload, JARVIS_OBSERVE_BODY, f,
-            *event.window ? event.window : NULL, *event.target ? event.target : NULL, event.utc);
+            *event.window ? event.window : NULL, event.role, *event.target ? event.target : NULL, event.utc);
         if (!page.length) return FALSE;
         page.first = f->first;
         page.count = 1;
@@ -786,6 +791,8 @@ BOOL jarvis_native_start(HWND window)
         return FALSE;
     }
     observation_thread = CreateThread(NULL, 0, observation_server, NULL, 0, NULL);
+    automation = (ActivityMonitor){stop_event, active_window, observed_action};
+    automation_thread = CreateThread(NULL, 0, jarvis_uia_monitor, &automation, 0, NULL);
     (void)window; /* tray owns WTS registration and watchdog */
     return TRUE;
 }
@@ -794,8 +801,8 @@ void jarvis_native_stop(HWND window)
 {
     if (!enabled) return;
     (void)window;
-    update_invocation_hook(FALSE);
     SetEvent(stop_event);
+    if (automation_thread) { WaitForSingleObject(automation_thread, INFINITE); CloseHandle(automation_thread); }
     WaitForSingleObject(server_thread, INFINITE);
     CloseHandle(server_thread);
     if (observation_thread) { WaitForSingleObject(observation_thread, INFINITE); CloseHandle(observation_thread); }
@@ -824,7 +831,6 @@ void jarvis_native_revoke(void)
     unlocked = FALSE;
     revoke_locked();
     LeaveCriticalSection(&guard);
-    update_invocation_hook(FALSE);
     if (card_window) DestroyWindow(card_window);
 }
 
@@ -871,9 +877,7 @@ void jarvis_native_sample(UINT event)
         unlocked = !strcmp(state, "active") || !strcmp(state, "idle");
         if (!unlocked && (!paused || arm_until || pair_until)) revoke_locked();
     }
-    BOOL observe = unlocked && !paused && !arm_until;
     LeaveCriticalSection(&guard);
-    update_invocation_hook(observe);
     refresh_dialog();
 }
 
@@ -886,7 +890,6 @@ void jarvis_native_toggle_pause(void)
     ULONGLONG requested = revision;
     LeaveCriticalSection(&guard);
     if (!resume) {
-        update_invocation_hook(FALSE);
         if (card_window) DestroyWindow(card_window);
         return;
     }

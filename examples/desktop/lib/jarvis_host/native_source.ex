@@ -29,7 +29,7 @@ defmodule NookDesktop.JarvisHost.NativeSource do
          true <- byte_size(bytes) <= spec.wire,
          {:ok, ^seq, %{events: [event]} = packet} <- H.LiveSource.packet(bytes, cursor, spec),
          true <- valid_observation?(event) do
-      key = {if(event.role == :invoke, do: :focus, else: event.role), event.context}
+      key = {if(event.role == :gap, do: :gap, else: :focus), event.context}
       now = System.monotonic_time(:millisecond)
 
       case state.last do
@@ -65,9 +65,9 @@ defmodule NookDesktop.JarvisHost.NativeSource do
   defp valid_observation?(%{role: :gap, context: {_, "unknown", _}, target: nil}), do: true
 
   defp valid_observation?(%{role: role, context: {_, window, _}, target: target})
-       when role in [:focus, :invoke] do
+       when role in [:focus, :invoke, :blocker, :queue_ack] do
     opaque?(window) and
-      ((role == :focus and is_nil(target)) or (role == :invoke and opaque?(target)))
+      ((role == :focus and is_nil(target)) or (role != :focus and opaque?(target)))
   end
 
   defp valid_observation?(_), do: false

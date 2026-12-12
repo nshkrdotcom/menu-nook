@@ -220,12 +220,18 @@ be bounded by admission cut and effective time. See the
 [Desktop guide](examples/desktop/README.md#reviewing-retained-tasks).
 
 The tray starts disarmed. Choose **Resume desktop observation** to enable
-foreground sampling and Windows accessibility invocation notifications. Pair the console and open **Current activity** to see the
-most recent opaque window ID, control invocations and observation times. A new arm assigns new IDs.
-**Pause desktop observation** revokes the reader and clears live results.
-These samples carry no title, typed text or image and stay out of the journal.
-Sampling can miss short transitions. Only controls that raise an invocation\nevent provide this evidence. The reader reports a gap if its bounded queue\noverflows. Repeated invocations alone do not establish a retry. A gap means the foreground could not
-be verified. A window change gives no evidence of intent or completion.
+foreground sampling and Windows UI Automation. Pair the console and open
+**Current activity** to see recent opaque window IDs, button invocations
+and observation times. A new arm assigns new IDs. **Pause desktop observation**
+revokes the reader and clears live results. These samples carry no title,
+typed text or image and stay out of the journal.
+
+Only buttons that expose invocation events and an eligible automation ID
+can be identified. The reader recognizes exact English ItemStatus changes
+to Queued, Blocked or Failed on the same button. A queue acknowledgement
+leaves completion unknown. A gap marks overflow or an unverifiable window.
+A foreground sample can miss short switches. Controls without the required
+notifications remain unclassified.
 
 To allow automatic local interpretation on a fresh profile, pass
 `-SourcePurposes` to `scripts/enable-jarvis.ps1` with a UTF-8 JSON file.
@@ -246,20 +252,22 @@ the encoder and checks the resulting grants through the paired host.
 The live activity check requires a running local Ollama on loopback port
 11434 with `qwen3:14b` already present at the digest in
 `examples/desktop/test/jarvis_control_test.exs`. It makes no downloads.
-After `./scripts/build-desktop.ps1 -Test`, use the paired stage printed
+Run `./tests/jarvis_focus_check.ps1` and `./scripts/build-desktop.ps1 -Test`. Use the paired stage printed
 by the script. From its `examples/desktop` directory in the same build
 toolchain run the following in a fresh PowerShell process.
 
 ```powershell
 $env:MIX_TARGET = 'host'
 $env:MIX_ENV = 'test'
+$env:NOOK_TEST_HELPER = (Resolve-Path '../../../menu-nook.exe').Path
 mix test test/jarvis_control_test.exs --include live --include slow --warnings-as-errors
 ```
 
-The test uses synthetic event roles and a temporary host, with the actual
-local model and paired session. The test directory is managed by ExUnit.
+The tests use synthetic roles and a second sequence from real Windows UI
+Automation notifications on a private desktop. Both use a temporary host,
+the actual local model and a paired session. The test directory is managed by ExUnit.
 Ollama may keep the already installed model in memory until its normal idle
-timeout. No installed profile or real desktop is used.
+timeout. The test leaves the installed profile and the interactive desktop untouched.
 
 For a paired release, check out the exact sibling Jarvis revision specified
 in `jarvis-pair.json`. Both trees must have committed tracked changes.
