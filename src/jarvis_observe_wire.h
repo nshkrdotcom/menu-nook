@@ -1,0 +1,21 @@
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define JARVIS_OBSERVE_REQUEST 512u
+#define JARVIS_OBSERVE_BODY 65536u
+#define JARVIS_OBSERVE_REPLY (JARVIS_OBSERVE_BODY + 512u)
+typedef enum { OBS_READ, OBS_ACK } ObserveVerb;
+typedef struct {
+    char host[33], boot[33];
+    uint64_t epoch, sequence, first;
+    uint32_t count, length, checksum;
+    ObserveVerb verb;
+} JarvisObserve;
+
+/* Decode an authenticated request body, without its proof or newline. */
+bool observe_decode(const char *body, size_t size, JarvisObserve *out);
+/* Lifecycle/gap only. This never samples keyboard, window text or pixels. */
+size_t observe_lifecycle(char *body, size_t capacity, const char boot[33],
+                         uint64_t epoch, uint64_t first, uint64_t utc_us, bool gap);

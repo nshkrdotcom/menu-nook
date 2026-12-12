@@ -25,22 +25,37 @@ defmodule NookDesktop.JarvisHost.Activity do
       :ok = H.Session.invalidate_previews()
       :ok = File.write(Path.join(config.dir, "wire.key"), key)
     end
-    prefs = H.Registry.preferences()
-    routes = Jarvis.snapshot(@server).routes |> Enum.filter(&(&1["mode"] == "local"))
+    current = Map.get(config, :journal_format) == 1
+    prefs = if current, do: %{pin: nil, model: config.model, auto_review: false}, else: H.Registry.preferences()
+    routes = if current, do: (if config.context_route, do: [Jarvis.Cognition.Route.public(config.context_route)], else: []),
+      else: Jarvis.snapshot(@server).routes |> Enum.filter(&(&1["mode"] == "local"))
     Process.send_after(self(), :poll, 0)
     {:ok, %{config: config, key: key, session: H.id(), wire_seq: 0, gate: nil,
       frame: nil, pin: prefs.pin, model: prefs.model, auto_review: prefs.auto_review,
       routes: routes, note: nil, last_review: nil, card_revision: nil, native_card_live: false,
-      last_card: nil, host_paused: H.Registry.checkout_policy().paused, transport_paused: not is_nil(config.helper), live: false,
+      last_card: nil, host_paused: if(current, do: false, else: H.Registry.checkout_policy().paused), transport_paused: not is_nil(config.helper), live: false,
       background_route: nil, background_error: nil, work_status: :independent_checkout}}
   end
 
   @impl true
+  def handle_call(:status, _, %{config: %{journal_format: 1}} = s) do
+    health = if s.gate, do: Jarvis.gate_health(s.gate), else: %{phase: :closed}
+    {:reply, %{phase: health.phase, persistence_pending: persistence_pending?(s), transport_paused: s.transport_paused,
+      host_paused: s.host_paused, live: s.live, sources: H.SourceManager.status()}, s}
+  end
+  def handle_call(:pause, _, %{config: %{journal_format: 1}} = s) do
+    s = stop_control(s)
+    H.Session.invalidate_previews()
+    {:reply, if(persistence_pending?(s), do: {:error, :persistence_pending}, else: :ok), %{s | host_paused: true, transport_paused: true}}
+  end
+  def handle_call(:resume, _, %{config: %{journal_format: 1}} = s), do: {:reply, :ok, %{s | host_paused: false}}
+  def handle_call(_, _, %{config: %{journal_format: 1}} = s), do: {:reply, {:error, :unsupported_command}, s}
+
   def handle_call(:status, _, s) do
     status = Map.take(s, [:pin, :model, :routes, :auto_review, :live, :host_paused,
       :transport_paused, :native_card_live, :background_route, :background_error, :work_status])
     checkout = H.Checkout.status()
-    status = Map.merge(status, %{background_route: checkout.route, host_paused: checkout.paused,
+    status = Map.merge(status, %{persistence_pending: persistence_pending?(s), background_route: checkout.route, host_paused: checkout.paused,
       work_status: checkout.results, work_grant: nil, work_permission: H.Registry.work_permission(s.pin),
       foreground_application: if(armed?(s), do: s.frame && Map.get(s.frame, :application), else: nil)})
     {:reply, status, s}
@@ -99,7 +114,8 @@ defmodule NookDesktop.JarvisHost.Activity do
     s = stop_control(s)
     result = H.Checkout.pause()
     H.Session.invalidate_previews()
-    {:reply, result, %{disconnect(s) | host_paused: true}}
+    result = if result == :ok and persistence_pending?(s), do: {:error, :persistence_pending}, else: result
+    {:reply, result, %{disconnect(s) | host_paused: true, transport_paused: true}}
   end
   def handle_call(:resume, _, s) do
     result = H.Checkout.resume()
@@ -134,7 +150,7 @@ defmodule NookDesktop.JarvisHost.Activity do
 
   def handle_info(:poll, s) do
     started = now()
-    s = %{s | host_paused: H.Registry.checkout_policy().paused}
+    s = if Map.get(s.config, :journal_format) == 1, do: s, else: %{s | host_paused: H.Registry.checkout_policy().paused}
     next = if s.config.helper || Map.has_key?(s.config, :exchange), do: poll(s), else: s
     Process.send_after(self(), :poll, max(0, 250 - (now() - started)))
     {:noreply, next}
@@ -170,13 +186,15 @@ defmodule NookDesktop.JarvisHost.Activity do
          true <- now() - started < 1_000 and fresh?(s.frame, frame),
          true <- expected_reply?(verb, frame, epoch),
          true <- frame.state != :arming or
-           (not s.host_paused and Jarvis.snapshot(@server).mode == :running),
+           (not s.host_paused and (Map.get(s.config, :journal_format) == 1 or Jarvis.snapshot(@server).mode == :running)),
          state = if(verb == :confirm_arm, do: :confirmed, else: frame.state),
-         result when result in [:ok, :confirm_arm] <-
-           Jarvis.native_state(s.gate, {state, frame.boot, frame.epoch}) do
+         result <- Jarvis.native_state(s.gate, {state, frame.boot, frame.epoch}),
+         true <- result in [:ok, :confirm_arm] or
+           (result == {:error, :persistence_pending} and state in [:disarmed, :locked, :stopping]) do
+      H.SourceManager.observe(frame, s.gate, %{key: s.key, session: s.session, helper: s.config.helper})
       :ok = H.Session.observe(frame, s.gate)
       next = %{s | frame: frame, live: true, transport_paused: frame.state != :armed}
-      if armed?(next), do: publish_card(next), else: disconnect(next)
+      if armed?(next) and Map.get(s.config, :journal_format) != 1, do: publish_card(next), else: disconnect(next)
     else
       _ -> lost(s)
     end
@@ -195,15 +213,20 @@ defmodule NookDesktop.JarvisHost.Activity do
   defp stop_control(%{gate: nil} = s), do: s
   defp stop_control(s) do
     Jarvis.native_state(s.gate, :stop)
+    H.SourceManager.observe(nil, s.gate)
     H.Session.observe(nil, s.gate)
     if s.frame, do: control(%{s | host_paused: true}, :disarm), else: s
   end
 
   defp lost(s) do
     Jarvis.native_state(s.gate, :stop)
+    H.SourceManager.observe(nil, s.gate)
     H.Session.observe(nil, s.gate)
     %{disconnect(s) | frame: nil, live: false, transport_paused: true}
   end
+
+  defp persistence_pending?(%{gate: nil}), do: false
+  defp persistence_pending?(s), do: Jarvis.gate_health(s.gate).persistence_pending
 
   defp armed?(s), do: s.live and not s.host_paused and not s.transport_paused and
     Jarvis.gate_health(s.gate).phase == :armed

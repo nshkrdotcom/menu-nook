@@ -10,13 +10,13 @@ defmodule NookDesktop.JarvisHost.LiveSource do
     end
   end
 
-  def read(%{gate: gate, lease: lease, binding: binding}, spec, reader) do
+  def read(%{gate: gate, lease: lease, binding: %{boot: _, epoch: _} = binding}, spec, reader) do
     with {:ok, id} <- Jarvis.reserve_page(gate, lease, spec) do
       try do
         with :ok <- Jarvis.begin_read(gate, id),
              {:ok, bytes} when is_binary(bytes) and byte_size(bytes) <= spec.wire <- reader.(binding),
-             {:ok, packet} <- packet(bytes, binding, spec) do
-          Jarvis.apply_live(gate, id, packet)
+             {:ok, first, packet} <- packet(bytes, binding, spec) do
+          Jarvis.observe_live(gate, id, first, packet)
         else
           _ -> {:error, :invalid_page}
         end
@@ -30,10 +30,11 @@ defmodule NookDesktop.JarvisHost.LiveSource do
            "frame" => :frame, "interaction" => :interaction, "gap" => :gap}
   @relations %{"retry" => :retry, "queued" => :queued, "unknown" => :unresolved}
 
-  defp packet(bytes, {boot, epoch}, %{scope: scope, locator: window, items: limit}) do
+  defp packet(bytes, %{boot: boot, epoch: epoch}, %{scope: scope, locator: window, items: limit}) do
     with {:ok, %{"boot" => ^boot, "epoch" => ^epoch, "window" => ^window, "events" => rows,
-                 "relation" => relation, "refs" => refs} = data} when map_size(data) == 6 <-
+                 "relation" => relation, "refs" => refs, "first_seq" => first} = data} when map_size(data) == 7 <-
            JSON.decode(bytes),
+         true <- is_integer(first) and first > 0,
          true <- is_list(rows) and length(rows) in 1..128 and length(rows) <= limit,
          true <- is_list(refs) and length(refs) <= 3,
          {:ok, kind} <- Map.fetch(@relations, relation) do
@@ -44,7 +45,7 @@ defmodule NookDesktop.JarvisHost.LiveSource do
             role: Map.fetch!(@roles, role), target: target, context: {scope, window, epoch},
             basis: if(is_nil(frame), do: :observed, else: {:vision, frame}))
       end)
-      {:ok, %{relation: kind, refs: refs, events: events}}
+      {:ok, first, %{relation: kind, refs: refs, events: events}}
     else
       _ -> {:error, :invalid_packet}
     end

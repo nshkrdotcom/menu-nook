@@ -21,7 +21,7 @@ defmodule NookDesktop.MixProject do
 
   def application, do: [mod: {NookDesktop, []}, extra_applications: [:logger, :crypto]]
 
-  # Only the paired build supplies the private checkout runtime.
+  # Only the paired build supplies the private journal runtime.
   defp compiler_options(:generic),
     do: [no_warn_undefined: [{Jarvis.Core.WorldModel.Investigation, :reason, 1}]]
 
@@ -39,7 +39,7 @@ defmodule NookDesktop.MixProject do
 
   defp jarvis_deps do
     case Mix.target() do
-      :host -> [{:jarvis, path: "vendor/jarvis"}, {:exqlite, "0.40.0"}, {:ollixir, "0.2.1"}]
+      :host -> [{:jarvis, path: "vendor/jarvis"}, {:exqlite, "0.40.0"}, {:ollixir, "0.2.1"}, {:req, "0.7.5"}, {:gen_lsp, "0.11.4"}]
       :generic -> []
       target -> Mix.raise("Unsupported desktop target #{inspect(target)}")
     end

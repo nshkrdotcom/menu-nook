@@ -8,8 +8,7 @@ defmodule NookDesktop.JarvisHost.SettingsSnapshot do
   @compile {:no_warn_undefined, Jarvis.Journal}
 
   def selected(config, journal) do
-    with :ok <- Jarvis.Journal.configure(journal.db),
-         {:ok, %{revision: revision, digest: digest}} <- Jarvis.Journal.selection(journal),
+    with {:ok, %{revision: revision, digest: digest}} <- Jarvis.Journal.selection(journal),
          read = Map.get(config, :read_snapshot, reader(config)),
          {:ok, _} <- load(journal.profile, revision, digest, read, &validate_selection(&1, journal)) do
       {:ok, Map.merge(journal, %{revision: revision, digest: digest})}

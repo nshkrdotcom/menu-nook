@@ -54,6 +54,12 @@ try {
     if ($LASTEXITCODE) { throw 'Jarvis delivery wire fixture failed.' }
 
 
+    $observeCompile = 'cl /nologo /TC /std:c17 /W4 /WX /Foout\ /Feout\jarvis-observe-wire-check.exe tests\jarvis_observe_wire_check.c src\jarvis_observe_wire.c'
+    & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $observeCompile)
+    if ($LASTEXITCODE) { throw 'Jarvis observation wire fixture did not compile.' }
+    & ./out/jarvis-observe-wire-check.exe
+    if ($LASTEXITCODE) { throw 'Jarvis observation wire fixture failed.' }
+
     . ./scripts/nook-lifecycle.ps1
     $nook = New-NookContext $root
     $enrollment = Get-NookDemoEnrollment $nook

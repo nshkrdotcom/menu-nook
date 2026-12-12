@@ -23,3 +23,8 @@ bool delivery_save(JarvisDelivery *d, uint64_t first, uint32_t count,
                    const unsigned char *body, uint32_t length);
 bool delivery_read(JarvisDelivery *d, JarvisPage *page, unsigned char *body, uint32_t capacity);
 bool delivery_ack(JarvisDelivery *d, const JarvisPage *committed);
+
+/* Prepare a replacement in a new, empty protected file while the serialized
+   owner is quiesced. Does not publish or destroy the old file. The owner
+   must flush and atomically replace it, then reopen before resuming writes. */
+bool delivery_repack(JarvisDelivery *d, FILE *replacement);

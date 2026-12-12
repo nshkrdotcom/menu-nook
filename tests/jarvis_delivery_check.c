@@ -64,21 +64,55 @@ static void exercise(uint32_t total)
     fclose(f);
 }
 
+static void repack(void)
+{
+    FILE *old = tmpfile(), *fresh = tmpfile(), *empty = tmpfile();
+    JarvisDelivery d, reopened;
+    JarvisPage p, before;
+    assert(old && fresh && empty && delivery_open(&d, old, stream, 2048));
+    fill(1, 4);
+    assert(delivery_save(&d, 1, 4, batch, 4 * REPORT));
+    fill(5, 3);
+    assert(delivery_save(&d, 5, 3, batch, 3 * REPORT));
+    assert(delivery_read(&d, &p, actual, sizeof(actual)) && delivery_ack(&d, &p));
+    assert(delivery_read(&d, &before, actual, sizeof(actual)) && before.first == 5);
+    uint64_t occupied = d.end;
+    assert(!delivery_repack(&d, old));
+    assert(delivery_repack(&d, fresh));
+    assert(!delivery_repack(&d, fresh));
+    assert(d.end == occupied && d.pending == 5 && d.next == 8);
+    assert(delivery_open(&reopened, fresh, stream, 2048));
+    assert(reopened.end < occupied && reopened.pending == 5 && reopened.next == 8);
+    assert(delivery_read(&reopened, &p, actual, sizeof(actual)));
+    fill(5, 3);
+    assert(p.first == before.first && p.count == before.count && p.checksum == before.checksum);
+    assert(!memcmp(actual, batch, 3 * REPORT) && delivery_ack(&reopened, &p));
+    assert(delivery_repack(&reopened, empty));
+    assert(delivery_open(&d, empty, stream, 2048) && !d.pages && d.pending == 8 && d.next == 8);
+    fill(8, 1);
+    assert(!delivery_save(&d, 1, 1, batch, REPORT));
+    assert(delivery_save(&d, 8, 1, batch, REPORT));
+    assert(delivery_open(&d, empty, stream, 2048));
+    assert(delivery_read(&d, &p, actual, sizeof(actual)) && p.first == 8);
+    fclose(old); fclose(fresh); fclose(empty);
+}
+
 int main(void)
 {
+    repack();
     exercise(480000);
     exercise(1048576 + 17);
     FILE *f = tmpfile();
     JarvisDelivery d;
-    assert(f && delivery_open(&d, f, stream, DELIVERY_PAGE_LIMIT + 88));
+    assert(f && delivery_open(&d, f, stream, DELIVERY_PAGE_LIMIT + 132));
     assert(delivery_save(&d, 1, 1, actual, DELIVERY_PAGE_LIMIT));
     assert(!delivery_save(&d, 2, 1, actual, REPORT));
     JarvisPage p;
     assert(delivery_read(&d, &p, actual, sizeof(actual)));
     assert(delivery_ack(&d, &p));
-    assert(fseek(f, 50, SEEK_SET) == 0);
+    assert(fseek(f, 94, SEEK_SET) == 0);
     int old = fgetc(f);
-    assert(old != EOF && fseek(f, 50, SEEK_SET) == 0 && fputc(old ^ 1, f) != EOF);
+    assert(old != EOF && fseek(f, 94, SEEK_SET) == 0 && fputc(old ^ 1, f) != EOF);
     assert(!delivery_open(&d, f, stream, quota));
     fclose(f);
     puts("delivery checks passed");

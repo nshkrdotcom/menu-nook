@@ -1,5 +1,12 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include "jarvis_native.h"
 #include "jarvis_review_wire.h"
+#include "jarvis_delivery.h"
+#include "jarvis_observe_wire.h"
+#include <io.h>
+#include <fcntl.h>
+#include <inttypes.h>
 #include "../res/resource.h"
 #include <aclapi.h>
 #include <sddl.h>
@@ -13,6 +20,8 @@
 #include <wchar.h>
 
 #define PIPE_NAME L"\\\\.\\pipe\\menu-nook-jarvis-j4"
+#define OBS_PIPE L"\\\\.\\pipe\\menu-nook-jarvis-j5"
+#define DELIVERY_LIMIT (64ULL * 1024ULL * 1024ULL)
 #define ACTIVITY_FRAME 512
 #define FRAME JARVIS_REVIEW_FRAME
 #define CONSENT_TTL 2000ULL
@@ -21,7 +30,8 @@
 #define CONSOLE L"http://127.0.0.1:47291/jarvis"
 
 static CRITICAL_SECTION guard;
-static HANDLE stop_event, server_thread;
+static HANDLE stop_event, server_thread, observation_thread;
+static ULONGLONG last_observation_request;
 static BOOL enabled, paused, unlocked, launch_pending;
 static WCHAR profile[MAX_PATH];
 static char boot[33], last_key[65], host_session[33];
@@ -168,7 +178,7 @@ static BOOL profile_check(const WCHAR *dir)
 {
     WCHAR path[MAX_PATH], full[MAX_PATH];
     const WCHAR *files[] = {L"profile.json", L"wire.key", L"jarvis.sqlite3", L"jarvis.sqlite3-wal",
-        L"jarvis.sqlite3-shm", L"jarvis.sqlite3-journal", L"projects.sqlite3", L"projects.sqlite3-wal", L"projects.sqlite3-shm", L"projects.sqlite3-journal"};
+        L"jarvis.sqlite3-shm", L"jarvis.sqlite3-journal", L"projects.sqlite3", L"projects.sqlite3-wal", L"projects.sqlite3-shm", L"projects.sqlite3-journal", L"journal.sqlite3", L"journal.sqlite3-wal", L"journal.sqlite3-shm", L"journal.sqlite3-journal", L"journal-profile.json", L"identity.key", L"backup.json", L"settings.json", L"locators.json"};
     if (!ordinary_path(dir, TRUE, path) || !private_acl(path)) return FALSE;
     for (unsigned i = 0; i < ARRAYSIZE(files); ++i) {
         if (FAILED(StringCchPrintfW(full, MAX_PATH, L"%s\\%s", path, files[i]))) return FALSE;
@@ -180,7 +190,24 @@ static BOOL profile_check(const WCHAR *dir)
         WCHAR checked[MAX_PATH];
         if (!ordinary_path(full, FALSE, checked) || !private_acl(checked)) return FALSE;
     }
-    return TRUE;
+    if (FAILED(StringCchPrintfW(full, MAX_PATH, L"%s\\journal-*.sqlite3*", path))) return FALSE;
+    WIN32_FIND_DATAW entry;
+    HANDLE search = FindFirstFileW(full, &entry);
+    if (search == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    BOOL valid = TRUE;
+    do {
+        const WCHAR *name = entry.cFileName;
+        const WCHAR *suffix = wcslen(name) >= 40 ? name + 40 : L"";
+        if (wcsncmp(name, L"journal-", 8) || wcsspn(name + 8, L"0123456789abcdef") != 32 ||
+            (wcscmp(suffix, L".sqlite3") && wcscmp(suffix, L".sqlite3-wal") &&
+             wcscmp(suffix, L".sqlite3-shm") && wcscmp(suffix, L".sqlite3-journal"))) { valid = FALSE; break; }
+        WCHAR checked[MAX_PATH];
+        if (FAILED(StringCchPrintfW(full, MAX_PATH, L"%s\\%s", path, name)) ||
+            !ordinary_path(full, FALSE, checked) || !private_acl(checked)) { valid = FALSE; break; }
+    } while (FindNextFileW(search, &entry));
+    if (valid && GetLastError() != ERROR_NO_MORE_FILES) valid = FALSE;
+    FindClose(search);
+    return valid;
 }
 
 static BOOL checkout(const WCHAR *root, WCHAR checked[MAX_PATH])
@@ -228,7 +255,7 @@ static BOOL io(HANDLE pipe, BOOL write, char *buf, DWORD length, DWORD *done, DW
     return ok;
 }
 
-static BOOL connect_pipe(HANDLE pipe)
+static BOOL connect_pipe_timeout(HANDLE pipe, DWORD timeout)
 {
     OVERLAPPED ov = {0};
     ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -239,7 +266,7 @@ static BOOL connect_pipe(HANDLE pipe)
         if (error == ERROR_PIPE_CONNECTED) ok = TRUE;
         else if (error == ERROR_IO_PENDING) {
             HANDLE events[] = {ov.hEvent, stop_event};
-            if (WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0)
+            if (WaitForMultipleObjects(2, events, FALSE, timeout) == WAIT_OBJECT_0)
                 ok = GetOverlappedResult(pipe, &ov, &transferred, FALSE);
             else {
                 CancelIoEx(pipe, &ov);
@@ -284,6 +311,7 @@ static BOOL answer(char *request, DWORD len, char response[FRAME])
         StringCchCopyA(last_key, ARRAYSIZE(last_key), key);
         StringCchCopyA(host_session, ARRAYSIZE(host_session), f.session);
         last_request = 0;
+        last_observation_request = 0;
     }
     if (strcmp(host_session, f.session) || f.sequence <= last_request ||
         (f.verb != J4_HELLO && strcmp(boot, f.boot))) goto unlock;
@@ -379,7 +407,7 @@ static DWORD WINAPI server(LPVOID unused)
     while (WaitForSingleObject(stop_event, 0) == WAIT_TIMEOUT) {
         char request[FRAME + 1], response[FRAME];
         DWORD n = 0, written = 0;
-        if (connect_pipe(pipe)) {
+        if (connect_pipe_timeout(pipe, INFINITE)) {
             if (io(pipe, FALSE, request, FRAME, &n, 700, stop_event) &&
                 ((request[n] = 0, strstr(request, " card ") != NULL) ? answer_review(request, n, response) : answer(request, n, response)) &&
                 io(pipe, TRUE, response, (DWORD)strlen(response), &written, 700, stop_event)) {
@@ -393,6 +421,177 @@ static DWORD WINAPI server(LPVOID unused)
         DisconnectNamedPipe(pipe);
     }
     CloseHandle(pipe);
+    return 0;
+}
+
+/* One private retained producer and one consumer. No generic capture input.
+   The installed profile must supply an ordinary protected delivery directory.
+   The initial producer emits only lifecycle and explicit coverage boundaries. */
+static const unsigned char desktop_stream[16] = {'d','e','s','k','t','o','p','-','m','e','a','s','u','r','e','d'};
+
+static FILE *open_delivery(const WCHAR *path, DWORD creation)
+{
+    HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE | READ_CONTROL, FILE_SHARE_READ,
+        NULL, creation, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    BY_HANDLE_FILE_INFORMATION info;
+    WCHAR final_path[MAX_PATH + 4];
+    DWORD n = GetFinalPathNameByHandleW(h, final_path, ARRAYSIZE(final_path), FILE_NAME_NORMALIZED);
+    if (!n || n <= 4 || n >= ARRAYSIZE(final_path) || _wcsicmp(final_path + 4, path) ||
+        GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &info) ||
+        info.nNumberOfLinks != 1 || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        !private_acl((WCHAR *)path)) {
+        CloseHandle(h); return NULL;
+    }
+    int fd = _open_osfhandle((intptr_t)h, _O_RDWR | _O_BINARY);
+    if (fd < 0) { CloseHandle(h); return NULL; }
+    FILE *file = _fdopen(fd, "r+b");
+    if (!file) _close(fd);
+    return file;
+}
+
+static BOOL compact_delivery(JarvisDelivery *d, const WCHAR *path)
+{
+    WCHAR temp[MAX_PATH], checked[MAX_PATH];
+    if (FAILED(StringCchPrintfW(temp, MAX_PATH, L"%s.new", path))) return FALSE;
+    if (GetFileAttributesW(temp) != INVALID_FILE_ATTRIBUTES) {
+        if (!ordinary_path(temp, FALSE, checked) || !private_acl(checked) || !DeleteFileW(checked)) return FALSE;
+    }
+    FILE *replacement = open_delivery(temp, CREATE_NEW);
+    if (!replacement) return FALSE;
+    BOOL prepared = delivery_repack(d, replacement);
+    if (fclose(replacement)) prepared = FALSE;
+    if (!prepared) { (void)DeleteFileW(temp); return FALSE; }
+    fclose(d->file); d->file = NULL;
+    BOOL published = MoveFileExW(temp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    FILE *file = open_delivery(path, OPEN_EXISTING);
+    if (!file) return FALSE;
+    if (!delivery_open(d, file, desktop_stream, DELIVERY_LIMIT)) return FALSE;
+    if (!published) (void)DeleteFileW(temp);
+    return published;
+}
+
+static BOOL observation_binding(const JarvisObserve *f, const char *key, BOOL consume)
+{
+    EnterCriticalSection(&guard);
+    expire_locked(GetTickCount64());
+    BOOL ok = unlocked && !paused && !arm_until && revision == f->epoch &&
+        !strcmp(boot, f->boot) && !strcmp(host_session, f->host) &&
+        *last_key && equals_secret(last_key, key, 64);
+    if (ok && consume) {
+        ok = f->sequence > last_observation_request;
+        if (ok) last_observation_request = f->sequence;
+    }
+    LeaveCriticalSection(&guard);
+    return ok;
+}
+
+static BOOL observation_answer(JarvisDelivery *delivery, char *request, DWORD len,
+                               char *response, DWORD *size, JarvisObserve *f, char key[65])
+{
+    char proof[65], expected[65], header[256];
+    if (!len || len >= JARVIS_OBSERVE_REQUEST || request[len - 1] != '\n' || memchr(request, 0, len)) return FALSE;
+    request[len - 1] = 0;
+    char *provided = strrchr(request, ' ');
+    if (!provided || !hex(provided + 1, 64) || !read_key(key)) return FALSE;
+    *provided++ = 0;
+    if (!mac(key, request, expected) || !equals_secret(provided, expected, 64) ||
+        !observe_decode(request, strlen(request), f) || !observation_binding(f, key, TRUE)) return FALSE;
+    JarvisPage page = {0};
+    const char *status = "empty";
+    char *payload = response + 256;
+    if (delivery->fault) status = "unavailable";
+    else if (f->verb == OBS_READ && delivery->pages) {
+        if (delivery_read(delivery, &page, (unsigned char *)payload, JARVIS_OBSERVE_BODY)) status = "page";
+        else status = "unavailable";
+    } else if (f->verb == OBS_ACK) {
+        JarvisPage committed = {f->first, f->count, f->length, f->checksum};
+        if (delivery_ack(delivery, &committed)) status = "committed";
+        else status = "unavailable";
+    }
+    if (strcmp(status, "page")) memset(&page, 0, sizeof(page));
+    int h = snprintf(header, sizeof(header), "J5 N %s %s %" PRIu64 " %" PRIu64 " %s %" PRIu64 " %u %u %u\n",
+        f->host, f->boot, f->epoch, f->sequence, status, page.first, page.count, page.length, page.checksum);
+    if (h <= 0 || (size_t)h >= sizeof(header) || !observation_binding(f, key, FALSE)) return FALSE;
+    memmove(response + h, payload, page.length);
+    memcpy(response, header, (size_t)h);
+    size_t body = (size_t)h + page.length;
+    response[body] = 0;
+    if (memchr(response, 0, body) || !mac(key, response, proof)) return FALSE;
+    memcpy(response + body, proof, 64);
+    *size = (DWORD)(body + 64);
+    SecureZeroMemory(expected, sizeof(expected)); SecureZeroMemory(proof, sizeof(proof));
+    return TRUE;
+}
+
+static void observation_tick(JarvisDelivery *d, ULONGLONG *observed_epoch, BOOL *gap_saved)
+{
+    EnterCriticalSection(&guard);
+    expire_locked(GetTickCount64());
+    ULONGLONG epoch = unlocked && !paused && !arm_until ? revision : 0;
+    LeaveCriticalSection(&guard);
+    if (!epoch || epoch == *observed_epoch || d->fault) return;
+    FILETIME time; ULARGE_INTEGER ticks;
+    GetSystemTimeAsFileTime(&time); ticks.LowPart = time.dwLowDateTime; ticks.HighPart = time.dwHighDateTime;
+    if (ticks.QuadPart < 116444736000000000ULL) return;
+    uint64_t utc = (ticks.QuadPart - 116444736000000000ULL) / 10ULL;
+    char bytes[2048];
+    if (!*gap_saved && d->next > 1) {
+        size_t n = observe_lifecycle(bytes, sizeof(bytes), boot, epoch, d->next, utc, true);
+        if (!n || !delivery_save(d, d->next, 1, (const unsigned char *)bytes, (uint32_t)n)) return;
+        *gap_saved = TRUE;
+    }
+    size_t n = observe_lifecycle(bytes, sizeof(bytes), boot, epoch, d->next, utc, false);
+    if (n && delivery_save(d, d->next, 2, (const unsigned char *)bytes, (uint32_t)n)) {
+        *observed_epoch = epoch; *gap_saved = FALSE;
+    }
+    SecureZeroMemory(bytes, sizeof(bytes));
+}
+
+static DWORD WINAPI observation_server(LPVOID unused)
+{
+    (void)unused;
+    WCHAR folder[MAX_PATH], path[MAX_PATH], checked[MAX_PATH];
+    if (FAILED(StringCchPrintfW(folder, MAX_PATH, L"%s\\delivery", profile)) ||
+        !ordinary_path(folder, TRUE, checked) || !private_acl(checked) ||
+        FAILED(StringCchPrintfW(path, MAX_PATH, L"%s\\desktop.jd4", checked))) return 1;
+    FILE *file = open_delivery(path, OPEN_ALWAYS);
+    if (!file) return 1;
+    JarvisDelivery d = {0};
+    if (!delivery_open(&d, file, desktop_stream, DELIVERY_LIMIT)) { fclose(file); return 1; }
+    PSECURITY_DESCRIPTOR sd = NULL;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;OW)", SDDL_REVISION_1, &sd, NULL)) { fclose(file); return 1; }
+    SECURITY_ATTRIBUTES sa = {sizeof(sa), sd, FALSE};
+    HANDLE pipe = CreateNamedPipeW(OBS_PIPE, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        1, JARVIS_OBSERVE_REPLY, JARVIS_OBSERVE_REQUEST, 500, &sa);
+    LocalFree(sd);
+    if (pipe == INVALID_HANDLE_VALUE) { fclose(file); return 1; }
+    char *response = malloc(JARVIS_OBSERVE_REPLY);
+    if (!response) { CloseHandle(pipe); fclose(file); return 1; }
+    ULONGLONG epoch = 0; BOOL gap_saved = FALSE;
+    while (WaitForSingleObject(stop_event, 0) == WAIT_TIMEOUT && d.file) {
+        if (d.end > DELIVERY_LIMIT / 2 && d.head > DELIVERY_LIMIT / 4 && !compact_delivery(&d, path)) {
+            d.fault = true;
+        }
+        observation_tick(&d, &epoch, &gap_saved);
+        if (connect_pipe_timeout(pipe, 250)) {
+            char request[JARVIS_OBSERVE_REQUEST], key[65] = {0};
+            DWORD n = 0, size = 0, wrote = 0;
+            JarvisObserve f;
+            if (io(pipe, FALSE, request, sizeof(request), &n, 700, stop_event) &&
+                observation_answer(&d, request, n, response, &size, &f, key) &&
+                observation_binding(&f, key, FALSE) &&
+                io(pipe, TRUE, response, size, &wrote, 700, stop_event) && wrote == size) {
+                char ack[2]; (void)io(pipe, FALSE, ack, sizeof(ack), &n, 700, stop_event);
+            }
+            SecureZeroMemory(request, sizeof(request)); SecureZeroMemory(key, sizeof(key));
+            SecureZeroMemory(response, JARVIS_OBSERVE_REPLY);
+            DisconnectNamedPipe(pipe);
+        }
+    }
+    SecureZeroMemory(response, JARVIS_OBSERVE_REPLY); free(response);
+    CloseHandle(pipe); if (d.file) fclose(d.file);
     return 0;
 }
 
@@ -420,6 +619,7 @@ BOOL jarvis_native_start(HWND window)
         DeleteCriticalSection(&guard);
         return FALSE;
     }
+    observation_thread = CreateThread(NULL, 0, observation_server, NULL, 0, NULL);
     (void)window; /* tray owns WTS registration and watchdog */
     return TRUE;
 }
@@ -431,6 +631,7 @@ void jarvis_native_stop(HWND window)
     SetEvent(stop_event);
     WaitForSingleObject(server_thread, INFINITE);
     CloseHandle(server_thread);
+    if (observation_thread) { WaitForSingleObject(observation_thread, INFINITE); CloseHandle(observation_thread); }
     CloseHandle(stop_event);
     SecureZeroMemory(last_key, sizeof(last_key));
     if (card_window) DestroyWindow(card_window);
@@ -702,22 +903,24 @@ BOOL jarvis_native_dialog_message(MSG *message)
     return card_window && IsDialogMessageW(card_window, message);
 }
 
-static int exchange(void)
+static int exchange(BOOL observations)
 {
-    char request[FRAME + 1], response[FRAME];
+    char request[FRAME + 1], response[JARVIS_OBSERVE_REPLY];
+    DWORD capacity = observations ? JARVIS_OBSERVE_REPLY : FRAME;
+    const WCHAR *name = observations ? OBS_PIPE : PIPE_NAME;
     DWORD n = 0, total = 0, written = 0;
     HANDLE in = GetStdHandle(STD_INPUT_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE);
     do {
         if (total >= FRAME || !ReadFile(in, request + total, FRAME - total, &n, NULL) || !n) return 1;
         total += n;
     } while (request[total - 1] != '\n');
-    if (!WaitNamedPipeW(PIPE_NAME, 400)) return 1;
-    HANDLE pipe = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+    if (!WaitNamedPipeW(name, 400)) return 1;
+    HANDLE pipe = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
     if (pipe == INVALID_HANDLE_VALUE) return 1;
     DWORD mode = PIPE_READMODE_MESSAGE;
     BOOL ok = SetNamedPipeHandleState(pipe, &mode, NULL, NULL) &&
         io(pipe, TRUE, request, total, &written, 700, NULL) && written == total &&
-        io(pipe, FALSE, response, FRAME, &n, 700, NULL) && n && n < FRAME &&
+        io(pipe, FALSE, response, capacity, &n, 700, NULL) && n && n < capacity &&
         io(pipe, TRUE, "A\n", 2, &written, 700, NULL) && written == 2 &&
         WriteFile(out, response, n, &written, NULL) && written == n;
     CloseHandle(pipe);
@@ -995,17 +1198,40 @@ static int work_read(const WCHAR *root, const WCHAR *relative, BOOL project)
     return ok ? 0 : 1;
 }
 
-/* The selector is a digest, never a caller-supplied path. Keep the file open
-   without write/delete sharing through validation and bounded read. */
-static int read_settings(const WCHAR *dir, const WCHAR *digest)
+/* Fixed private selectors, never caller-chosen filenames. */
+static BOOL private_target(const WCHAR *dir, const WCHAR *selector, WCHAR path[MAX_PATH])
 {
-    WCHAR root[MAX_PATH], path[MAX_PATH], checked[MAX_PATH], folder[MAX_PATH];
-    if (wcslen(digest) != 64 || wcsspn(digest, L"0123456789abcdef") != 64 ||
-        !ordinary_path(dir, TRUE, root) || !private_acl(root) ||
-        FAILED(StringCchPrintfW(path, MAX_PATH, L"%s\\settings", root)) ||
-        !ordinary_path(path, TRUE, folder) || !private_acl(folder) ||
-        FAILED(StringCchPrintfW(path, MAX_PATH, L"%s\\%s.json", folder, digest)) ||
-        !ordinary_path(path, FALSE, checked)) return 1;
+    WCHAR root[MAX_PATH], folder[MAX_PATH], candidate[MAX_PATH];
+    const WCHAR *name = NULL;
+    if (!ordinary_path(dir, TRUE, root) || !private_acl(root)) return FALSE;
+    if (!wcscmp(selector, L"manifest")) name = L"journal-profile.json";
+    else if (!wcscmp(selector, L"backup-manifest")) name = L"backup.json";
+    else if (!wcscmp(selector, L"backup-settings")) name = L"settings.json";
+    else if (!wcscmp(selector, L"backup-locators")) name = L"locators.json";
+    else if (!wcscmp(selector, L"identity")) name = L"identity.key";
+    else if (!wcscmp(selector, L"guard")) name = L"guard.json";
+    else if (!wcscmp(selector, L"profile")) name = L"profile.json";
+    else if (!wcscmp(selector, L"memory-key")) name = L"hindsight.key";
+    else if (wcslen(selector) == 39 && !wcsncmp(selector, L"editor-", 7) && wcsspn(selector + 7, L"0123456789abcdef") == 32) {
+        if (FAILED(StringCchPrintfW(candidate, MAX_PATH, L"%s\\delivery", root)) ||
+            !ordinary_path(candidate, TRUE, folder) || !private_acl(folder)) return FALSE;
+        return SUCCEEDED(StringCchPrintfW(path, MAX_PATH, L"%s\\editor-%s.page", folder, selector + 7));
+    } else if (wcslen(selector) == 39 && !wcsncmp(selector, L"export-", 7) && wcsspn(selector + 7, L"0123456789abcdef") == 32) {
+        if (FAILED(StringCchPrintfW(candidate, MAX_PATH, L"%s\\imports", root)) ||
+            !ordinary_path(candidate, TRUE, folder) || !private_acl(folder)) return FALSE;
+        return SUCCEEDED(StringCchPrintfW(path, MAX_PATH, L"%s\\%s.json", folder, selector + 7));
+    } else if (wcslen(selector) == 64 && wcsspn(selector, L"0123456789abcdef") == 64) {
+        if (FAILED(StringCchPrintfW(candidate, MAX_PATH, L"%s\\settings", root)) ||
+            !ordinary_path(candidate, TRUE, folder) || !private_acl(folder)) return FALSE;
+        return SUCCEEDED(StringCchPrintfW(path, MAX_PATH, L"%s\\%s.json", folder, selector));
+    } else return FALSE;
+    return SUCCEEDED(StringCchPrintfW(path, MAX_PATH, L"%s\\%s", root, name));
+}
+
+static int read_private(const WCHAR *dir, const WCHAR *selector)
+{
+    WCHAR path[MAX_PATH], checked[MAX_PATH];
+    if (!private_target(dir, selector, path) || !ordinary_path(path, FALSE, checked)) return 1;
     HANDLE file = CreateFileW(checked, GENERIC_READ | READ_CONTROL, FILE_SHARE_READ,
         NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (file == INVALID_HANDLE_VALUE) return 1;
@@ -1029,11 +1255,155 @@ static int read_settings(const WCHAR *dir, const WCHAR *digest)
     return ok ? 0 : 1;
 }
 
+static int write_private(const WCHAR *dir, const WCHAR *selector)
+{
+    WCHAR path[MAX_PATH], temp[MAX_PATH], checked[MAX_PATH];
+    if (!private_target(dir, selector, path) || !wcscmp(selector, L"profile") || !wcscmp(selector, L"memory-key") || !wcsncmp(selector, L"export-", 7) ||
+        FAILED(StringCchPrintfW(temp, MAX_PATH, L"%s.pending", path))) return 1;
+    DWORD attr = GetFileAttributesW(path);
+    if (attr != INVALID_FILE_ATTRIBUTES) {
+        if (wcscmp(selector, L"guard") || !ordinary_path(path, FALSE, checked) || !private_acl(checked)) return 1;
+    } else if (GetLastError() != ERROR_FILE_NOT_FOUND) return 1;
+    DWORD n = 0, got, written;
+    char c;
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    for (unsigned i = 0; ; ++i) {
+        if (i > 6 || !ReadFile(in, &c, 1, &got, NULL) || got != 1) return 1;
+        if (c == '\n') break;
+        if (c < '0' || c > '9') return 1;
+        n = n * 10 + (DWORD)(c - '0');
+        if (n > 65536) return 1;
+    }
+    if (!n) return 1;
+    char *buf = malloc(n);
+    if (!buf) return 1;
+    DWORD pos = 0;
+    BOOL ok = TRUE;
+    while (pos < n) {
+        if (!ReadFile(in, buf + pos, n - pos, &got, NULL) || !got) { ok = FALSE; break; }
+        pos += got;
+    }
+    HANDLE file = INVALID_HANDLE_VALUE;
+    if (ok) file = CreateFileW(temp, GENERIC_WRITE, 0, NULL, CREATE_NEW,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    ok = file != INVALID_HANDLE_VALUE && WriteFile(file, buf, n, &written, NULL) && written == n && FlushFileBuffers(file);
+    SecureZeroMemory(buf, n);
+    free(buf);
+    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    if (!ok || !ordinary_path(temp, FALSE, checked) || !private_acl(checked)) return 1;
+    DWORD flags = MOVEFILE_WRITE_THROUGH;
+    if (!wcscmp(selector, L"guard")) flags |= MOVEFILE_REPLACE_EXISTING;
+    if (!MoveFileExW(temp, path, flags)) return 1;
+    return read_private(dir, selector);
+}
+
+static int hold_profile(const WCHAR *dir)
+{
+    WCHAR root[MAX_PATH], path[MAX_PATH], checked[MAX_PATH], final_path[MAX_PATH + 4];
+    if (!ordinary_path(dir, TRUE, root) || !private_acl(root) ||
+        FAILED(StringCchPrintfW(path, MAX_PATH, L"%s\\profile.lock", root))) return 1;
+    DWORD attr = GetFileAttributesW(path);
+    if (attr != INVALID_FILE_ATTRIBUTES && (!ordinary_path(path, FALSE, checked) || !private_acl(checked))) return 1;
+    HANDLE file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE) return 1;
+    BY_HANDLE_FILE_INFORMATION info;
+    DWORD length = GetFinalPathNameByHandleW(file, final_path, ARRAYSIZE(final_path), FILE_NAME_NORMALIZED), n;
+    BOOL ok = length > 4 && length < ARRAYSIZE(final_path) && !_wcsicmp(final_path + 4, path) &&
+        GetFileInformationByHandle(file, &info) && info.nNumberOfLinks == 1 &&
+        !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+    if (ok) ok = WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), "LOCKED\n", 7, &n, NULL) && n == 7;
+    char c;
+    if (ok) ReadFile(GetStdHandle(STD_INPUT_HANDLE), &c, 1, &n, NULL);
+    CloseHandle(file);
+    return ok ? 0 : 1;
+}
+
+/* Explicit isolated editor relay. Only the fixed loopback listener is used;
+   challenge authentication precedes forwarding any editor payload. */
+static BOOL socket_write(SOCKET socket, const char *data, int size)
+{
+    while (size > 0) {
+        int n = send(socket, data, size, 0);
+        if (n <= 0) return FALSE;
+        data += n; size -= n;
+    }
+    return TRUE;
+}
+static BOOL socket_line(SOCKET socket, char *data, int capacity)
+{
+    for (int i = 0; i < capacity - 1; ++i) {
+        if (recv(socket, data + i, 1, 0) != 1) return FALSE;
+        if (data[i] == '\n') { data[i] = 0; return TRUE; }
+    }
+    return FALSE;
+}
+static DWORD WINAPI editor_forward(LPVOID argument)
+{
+    SOCKET socket = *(SOCKET *)argument;
+    char bytes[4096]; DWORD read;
+    while (ReadFile(GetStdHandle(STD_INPUT_HANDLE), bytes, sizeof(bytes), &read, NULL) && read &&
+           socket_write(socket, bytes, (int)read)) { }
+    SecureZeroMemory(bytes, sizeof(bytes));
+    shutdown(socket, SD_BOTH);
+    return 0;
+}
+static int editor_relay(const WCHAR *selector)
+{
+    if (wcslen(selector) != 32 || wcsspn(selector, L"0123456789abcdef") != 32) return 1;
+    WCHAR local[MAX_PATH]; DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    if (!n || n >= MAX_PATH || FAILED(StringCchPrintfW(profile, MAX_PATH, L"%s\\Menu Nook\\Jarvis", local)) || !profile_check(profile)) return 1;
+    char key[65] = {0}, id[33], challenge[80], response[80], request[200], proof[65];
+    if (!read_key(key) || WideCharToMultiByte(CP_UTF8, 0, selector, -1, id, sizeof(id), NULL, NULL) != 33) return 1;
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2,2), &wsa)) { SecureZeroMemory(key, sizeof(key)); return 1; }
+    SOCKET socket = INVALID_SOCKET;
+    HANDLE input = NULL;
+    BOOL ok = FALSE;
+    struct sockaddr_in endpoint = {0};
+    endpoint.sin_family = AF_INET; endpoint.sin_port = htons(47293); endpoint.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socket = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, 0);
+    if (socket == INVALID_SOCKET || connect(socket, (struct sockaddr *)&endpoint, sizeof(endpoint))) goto done;
+    DWORD timeout = 2000;
+    if (setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof(timeout)) ||
+        !socket_line(socket, challenge, sizeof(challenge)) || !hex(challenge, 32)) goto done;
+    int length = snprintf(request, sizeof(request), "JER1 %s %s", id, challenge);
+    if (length < 0 || (size_t)length >= sizeof(request) || !mac(key, request, proof)) goto done;
+    int total = snprintf(request + length, sizeof(request) - (size_t)length, " %s\n", proof);
+    if (total <= 0 || (size_t)(length + total) >= sizeof(request) || !socket_write(socket, request, length + total) ||
+        !socket_line(socket, response, sizeof(response))) goto done;
+    length = snprintf(request, sizeof(request), "JER1 OK %s %s", id, challenge);
+    if (length <= 0 || (size_t)length >= sizeof(request) || !mac(key, request, proof) ||
+        strncmp(response, "OK ", 3) || !hex(response + 3, 64) || !equals_secret(response + 3, proof, 64)) goto done;
+    SecureZeroMemory(key, sizeof(key)); SecureZeroMemory(proof, sizeof(proof));
+    timeout = 0;
+    if (setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof(timeout))) goto done;
+    input = CreateThread(NULL, 0, editor_forward, &socket, 0, NULL);
+    if (!input) goto done;
+    char bytes[4096]; int got; DWORD written;
+    while ((got = recv(socket, bytes, sizeof(bytes), 0)) > 0 &&
+           WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), bytes, (DWORD)got, &written, NULL) && written == (DWORD)got) { }
+    SecureZeroMemory(bytes, sizeof(bytes));
+    ok = TRUE;
+done:
+    SecureZeroMemory(key, sizeof(key)); SecureZeroMemory(proof, sizeof(proof)); SecureZeroMemory(request, sizeof(request));
+    if (socket != INVALID_SOCKET) shutdown(socket, SD_BOTH);
+    if (input) { CancelSynchronousIo(input); WaitForSingleObject(input, INFINITE); CloseHandle(input); }
+    if (socket != INVALID_SOCKET) closesocket(socket);
+    WSACleanup();
+    return ok ? 0 : 1;
+}
+
 int jarvis_native_helper(int argc, WCHAR **argv)
 {
     WCHAR checked[MAX_PATH];
-    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-settings-read")) return read_settings(argv[2], argv[3]);
-    if (argc == 2 && !wcscmp(argv[1], L"--jarvis-exchange")) return exchange();
+    if (argc == 3 && !wcscmp(argv[1], L"--jarvis-editor-relay")) return editor_relay(argv[2]);
+    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-settings-read")) return read_private(argv[2], argv[3]);
+    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-private-read")) return read_private(argv[2], argv[3]);
+    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-private-write")) return write_private(argv[2], argv[3]);
+    if (argc == 3 && !wcscmp(argv[1], L"--jarvis-profile-lock")) return hold_profile(argv[2]);
+    if (argc == 2 && !wcscmp(argv[1], L"--jarvis-exchange")) return exchange(FALSE);
+    if (argc == 2 && !wcscmp(argv[1], L"--jarvis-observe")) return exchange(TRUE);
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-profile-check")) return ok_result(profile_check(argv[2]));
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-checkout")) return ok_result(checkout(argv[2], checked));
     if (argc == 4 && !wcscmp(argv[1], L"--jarvis-work-read")) return work_read(argv[2], argv[3], FALSE);

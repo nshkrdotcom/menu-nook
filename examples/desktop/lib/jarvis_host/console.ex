@@ -14,7 +14,7 @@ defmodule NookDesktop.JarvisHost.Console do
     cond do
       conn.query_params["trace"] == "1" -> trace_response(conn)
       conn.query_params["report"] == "1" -> report_response(conn)
-      Process.whereis(H.Session) && Process.whereis(@server) -> dispatch(conn)
+      Process.whereis(H.Session) && Process.whereis(H.ProfileOwner) -> dispatch(conn)
       true -> respond(conn, 503, "<p>Private Jarvis profile unavailable.</p>")
     end
   rescue
@@ -65,6 +65,7 @@ defmodule NookDesktop.JarvisHost.Console do
     cond do
       not local_read?(conn) ->
         respond(conn, 403, "<p>Work report is available only to the local development host.</p>")
+      current_format?() -> respond(conn, 403, "<p>Current-format private evidence requires native pairing.</p>")
       Enum.all?([@server, H.Registry, H.Checkout, H.Session, H.Activity], &is_pid(Process.whereis(&1))) and
           H.Checkout.status().configured ->
         render_product(conn, nil, "")
@@ -156,9 +157,46 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp dispatch(conn, params, session, token) do
     project = params["project"]
-    outcome = if params["action"] in ["scan", "brief", "pin", "checkpoint", "reminder", "draft", "edit", "simulate", "run", "forget", "note", "review_checkpoint", "forget_session", "work_permission", "checkout_permission"] and project not in H.Registry.ids(),
-      do: {:error, :unknown_project}, else: action(params["action"], project, params, token)
+    outcome = if current_format?() and params["action"] not in ~w(backup_create restore_preview restore_confirm clock_preview clock_confirm exact_answer semantic_answer synthesize_answer search_editor correct_task select_memory resume_task pause resume forget_preview forget_confirm timeline), do: {:error, :unsupported_command}, else: if(params["action"] in ["scan", "brief", "pin", "checkpoint", "reminder", "draft", "edit", "simulate", "run", "forget", "note", "review_checkpoint", "forget_session", "work_permission", "checkout_permission"] and project not in H.Registry.ids(),
+      do: {:error, :unknown_project}, else: action(params["action"], project, params, token))
+    conn = put_private(conn, :jarvis_owner, token)
     case outcome do
+      {:backup_created, snapshot} ->
+        respond(conn, 200, ["<h1>Managed backup created</h1><p>ID: ", e(snapshot.id), " · recording cut ", e(snapshot.cut),
+          "</p><p>Store this identifier for a stopped-profile restore. Backup validity depends on the current protected restriction guard.</p><a href='/jarvis'>Back</a>"])
+      {:restore_preview, preview} ->
+        respond(conn, 200, ["<h1>Confirm managed restore</h1><p>Backup ", e(preview.backup), " · saved cut ", e(preview.cut), " · current cut ", e(preview.current_cut),
+          "</p><p>Post-backup history will be lost; forward source frontiers and protected restrictions are preserved. The profile will reopen disarmed. Confirm the expiry clock first.</p>",
+          ordinary_form(session, nil, "restore_confirm", hidden("restore_id", preview.id), "Restore exact backup"), "<a href='/jarvis'>Cancel</a>"])
+      {:ok, :restart_required} -> respond(conn, 200, ["<h1>Restore staged</h1><p>The profile must reopen disarmed and verify the new store. Pair again to check its state.</p><a href='/jarvis'>Back</a>"])
+      {:clock_preview, preview} ->
+        respond(conn, 200, ["<h1>Confirm expiry clock</h1><p>Candidate UTC: ", e(DateTime.to_iso8601(DateTime.from_unix!(preview.candidate, :microsecond))),
+          " · previous protected floor: ", e(preview.floor), " µs</p>",
+          Enum.map(preview.due, fn [scope, class, count, bytes] -> ["<p>Due in ", e(scope), "/", e(class), ": ", e(count), " originals, ", e(bytes), " bytes (dependent records also withdrawn).</p>"] end),
+          ordinary_form(session, nil, "clock_confirm", hidden("clock_id", preview.id), "Confirm this UTC time"), "<p><a href='/jarvis'>Cancel</a></p>"])
+      {:forget_preview, preview} ->
+        respond(conn, 200, ["<h1>Confirm local restriction</h1><p>Original ID: ", e(preview.original),
+          " · overlapping originals: ", e(preview.originals), " · total affected artifacts: ", e(preview.affected),
+          ". This withdraws local evidence and dependent results; it does not certify external or physical erasure.</p>",
+          ordinary_form(session, nil, "forget_confirm", hidden("forget_id", preview.id), "Confirm exact restriction"),
+          "<p><a href='/jarvis'>Cancel</a></p>"])
+      {:timeline, timeline} ->
+        respond(conn, 200, ["<h1>Recent authorized timeline</h1><p>Cut ", e(timeline.cut), " · omitted ", e(timeline.omitted), "</p>",
+          Enum.map(timeline.entries, fn row -> ["<p>", e(row.id), " · ", e(row.kind), " · ", e(row.occurred_us), " µs</p>"] end),
+          if(timeline.next, do: ordinary_form(session, nil, "timeline", hidden("from_us", Integer.to_string(timeline.from_us)) <> hidden("until_us", Integer.to_string(timeline.until_us)) <> hidden("cursor", timeline.next), "Next page"), else: ""), "<a href='/jarvis'>Back</a>"])
+      {:task_resume, view} ->
+        respond(conn, 200, ["<h1>Resumption evidence</h1><p>", e(view.basis), " · cut ", e(view.cut), "</p>",
+          Enum.map(view.claims, fn c -> ["<p>", e(c.field), ": ", e(JSON.encode!(c.value)), "</p>"] end),
+          "<h2>Original support</h2>", Enum.map(view.originals, fn o -> ["<p>", e(o.id), " · ", e(o.kind), " · ", e(o.occurred_us), "</p>"] end),
+          "<p><a href='/jarvis'>Back to current work</a></p>"])
+      {:exact_answer, answer} ->
+        respond(conn, 200, ["<h1>Authorized evidence</h1><p>", e(answer.basis), " · ", e(answer.status), " · memory ", e(answer.memory), " · cut ", e(answer.cut), "</p>",
+          Enum.map(Map.get(answer, :claims, []), fn claim -> ["<p><strong>", e(claim.basis), ":</strong> ", e(claim.text), "</p>",
+            Enum.map(claim.citations, fn c -> ["<p>Evidence ", e(c.id), "/", e(c.part), " bytes ", e(hd(c.extent)), "–", e(List.last(c.extent)), "</p>"] end)] end),
+          Enum.map(Map.get(answer, :unresolved, []), fn question -> ["<p>Unresolved: ", e(question), "</p>"] end),
+          if(Map.has_key?(answer, :synthesis), do: ["<p>Synthesis: ", e(answer.synthesis), "</p>"], else: ""),
+          Enum.map(answer.entries, fn row -> ["<details open><summary>", e(row.id), " / ", e(row.part), " · bytes ", e(hd(row.extent)), "–", e(List.last(row.extent)), " · ", e(row.kind), " · ", e(Map.get(row, :fidelity, "unknown")), " · ", e(row.discovery), "</summary><pre>", e(row.bytes), "</pre></details>"] end),
+          "<p><a href='/jarvis'>Back to current work</a></p>"])
       {:originals, rows} ->
         conn |> put_private(:jarvis_owner, session.token)
         |> respond(200, [editor_rows(rows), "<a href='/jarvis'>Back to current work</a>"])
@@ -176,6 +214,7 @@ defmodule NookDesktop.JarvisHost.Console do
       _ -> %{}
     end
   end
+  defp reason_label(:persistence_pending), do: "disarmed locally; persistence pending"
   defp reason_label(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp reason_label(_), do: "operation unavailable"
 
@@ -187,6 +226,85 @@ defmodule NookDesktop.JarvisHost.Console do
           if disposition == :new, do: H.Registry.remove(id)
           error
       end
+    end
+  end
+  defp action("forget_preview", _, %{"original" => original}, token) do
+    case H.Session.forget_preview(token, original) do
+      {:ok, preview} -> {:forget_preview, preview}
+      error -> error
+    end
+  end
+  defp action("forget_confirm", _, %{"forget_id" => id}, token), do: H.Session.forget_confirm(token, id)
+  defp action("timeline", _, params, token) do
+    now = System.system_time(:microsecond) + 1
+    parsed = case params do
+      %{"from_us" => from, "until_us" => stop, "cursor" => cursor} ->
+        with {lo, ""} <- Integer.parse(from), {hi, ""} <- Integer.parse(stop),
+          true <- lo >= 0 and hi > lo and hi - lo <= 604_800_000_000 and byte_size(cursor) <= 2048,
+          do: {:ok, lo, hi, cursor}
+      _ -> {:ok, now - 604_800_000_000, now, nil}
+    end
+    with {:ok, from, until, cursor} <- parsed,
+         {:ok, timeline} <- H.Session.timeline(token, "desktop", %{from_us: from, until_us: until, cursor: cursor}) do
+      {:timeline, Map.merge(timeline, %{from_us: from, until_us: until})}
+    else
+      _ -> {:error, :invalid_cursor}
+    end
+  end
+  defp action("backup_create", _, _, token) do
+    case H.Session.backup_create(token) do
+      {:ok, snapshot} -> {:backup_created, snapshot}
+      error -> error
+    end
+  end
+  defp action("restore_preview", _, %{"backup" => backup}, token) do
+    case H.Session.restore_preview(token, backup) do
+      {:ok, preview} -> {:restore_preview, preview}
+      error -> error
+    end
+  end
+  defp action("restore_confirm", _, %{"restore_id" => id}, token), do: H.Session.restore_confirm(token, id)
+  defp action("clock_preview", _, _, token) do
+    case H.Session.clock_preview(token) do
+      {:ok, preview} -> {:clock_preview, preview}
+      error -> error
+    end
+  end
+  defp action("clock_confirm", _, %{"clock_id" => id}, token), do: H.Session.clock_confirm(token, id)
+  defp action("correct_task", _, %{"task" => task, "revision" => rev, "field" => field, "correction" => correction}, token) do
+    case H.Session.correct_task(token, "desktop", task, rev, %{field: field, value: correction}) do
+      {:ok, _} -> :ok
+      error -> error
+    end
+  end
+  defp action("select_memory", _, %{"task" => task, "revision" => revision, "claim" => claim}, token) do
+    case H.Session.select_memory(token, "desktop", task, revision, claim) do
+      {:ok, _} -> :ok
+      error -> error
+    end
+  end
+  defp action("resume_task", _, %{"task" => task}, token) do
+    case H.Session.resume_task(token, "desktop", task, 9_223_372_036_854_775_807, System.system_time(:microsecond)) do
+      {:ok, result} -> {:task_resume, result}
+      error -> error
+    end
+  end
+  defp action("synthesize_answer", _, %{"question" => question}, token) do
+    case H.Session.synthesize_answer(token, "desktop", question) do
+      {:ok, answer} -> {:exact_answer, answer}
+      error -> error
+    end
+  end
+  defp action("semantic_answer", _, %{"question" => question}, token) do
+    case H.Session.semantic_answer(token, "desktop", question) do
+      {:ok, answer} -> {:exact_answer, answer}
+      error -> error
+    end
+  end
+  defp action("exact_answer", _, %{"question" => question}, token) do
+    case H.Session.answer(token, "desktop", question) do
+      {:ok, answer} -> {:exact_answer, answer}
+      error -> error
     end
   end
   defp action("search_editor", _, %{"terms" => terms}, token) do
@@ -325,11 +443,32 @@ defmodule NookDesktop.JarvisHost.Console do
   defp render_page(conn, session, previews, project, notice) do
     conn = fetch_query_params(conn)
     cond do
+      current_format?() -> render_retained(conn, session, notice)
       conn.query_params["diagnostics"] == "1" or map_size(previews) > 0 -> render_diagnostics(conn, session, previews, project, notice)
       is_binary(conn.query_params["evidence"]) -> render_original(conn, session)
       is_binary(conn.query_params["memory"]) -> render_memory(conn, session)
       true -> render_product(conn, session, notice)
     end
+  end
+
+  defp current_format? do
+    is_pid(Process.whereis(H.ProfileOwner)) and H.ProfileOwner.current_format?()
+  end
+
+  defp render_retained(conn, session, notice) do
+    status = H.Activity.status()
+    body = ["<p>Private retained journal. Recording is authorized only by the native tray.</p><p>", e(notice), "</p>",
+      "<p>Gate: ", e(status.phase), " · ", if(status.persistence_pending, do: "disarm persistence pending", else: "no pending disarm"), "</p>",
+      if(status.phase == :armed, do: live_summary(session), else: ["<p>Recording is closed. Saved reads require their own grants.</p>", working_summary(session)]),
+      ordinary_form(session, nil, "pause", "", "Stop recording"),
+      ordinary_form(session, nil, "resume", "", "Allow a new native arm"),
+      ordinary_form(session, nil, "clock_preview", "", "Preview expiry clock (stopped only)"),
+      ordinary_form(session, nil, "timeline", "", "Recent authorized timeline"),
+      ordinary_form(session, nil, "forget_preview", input("original", "Original ID (stopped only)", 32), "Preview local restriction"),
+      ordinary_form(session, nil, "backup_create", "", "Create managed backup (stopped only)"),
+      ordinary_form(session, nil, "restore_preview", input("backup", "Backup ID (stopped only)", 32), "Preview managed restore"),
+      "<p><a href='/jarvis'>Refresh</a></p>"]
+    respond(conn, 200, body)
   end
 
   defp render_product(conn, session, notice) do
@@ -354,7 +493,7 @@ defmodule NookDesktop.JarvisHost.Console do
       if(session, do: live_summary(session), else: []),
       "<h2>Recent work</h2>", body,
       "<p>Interpretations describe observed changes, not verified test results or established intent.</p>",
-      controls, "<p><a href=\"/jarvis\">Refresh understanding</a> | <a href=\"/jarvis?diagnostics=1\">Settings and diagnostics</a></p>"]
+      controls, if(session, do: ordinary_form(session, nil, "clock_preview", "", "Preview expiry clock (recording must be stopped)"), else: []), "<p><a href=\"/jarvis\">Refresh understanding</a> | <a href=\"/jarvis?diagnostics=1\">Settings and diagnostics</a></p>"]
     respond(conn, 200, page_body)
   end
 
@@ -402,7 +541,36 @@ defmodule NookDesktop.JarvisHost.Console do
          editor_rows(rows)]
       _ -> []
     end
-    [activity, history]
+    [working_summary(session), activity, history]
+  end
+
+  defp working_summary(session) do
+    case H.Session.working(session.token, "desktop") do
+      {:ok, view} ->
+        ["<h2>Current work · retained context</h2>",
+          "<p>Measured through ", e(view.measured_through), " · interpreted through ", e(view.interpreted_through), "</p>",
+          if(is_map(view.measured), do: ["<p>Latest measured observation: ", e(view.measured["kind"]), " · ", e(view.measured["occurred_us"]), " UTC µs</p>"], else: "<p>No eligible measured context.</p>"),
+          if(is_map(view.interpreted), do: ["<h3>Inferred hypotheses (not verified outcomes)</h3>",
+            Enum.map(view.interpreted["changes"], fn claim -> ["<p>", e(claim["field"]), ": ", e(claim["value"]), " · ", e(claim["confidence"]), " · ", e(Enum.join(claim["refs"], ", ")), "</p>"] end)], else: "<p>No accepted interpretation. Recording and measured work do not depend on the model.</p>"),
+          "<h3>Unresolved inferred tasks</h3>", Enum.map(view.tasks, fn task -> ["<details><summary>", e(task.id), " · ", e(task.status), "</summary><pre>", e(JSON.encode!(task.body)), "</pre>",
+            Enum.map(task.claims, fn claim -> ["<p>", e(claim.field), ": ", e(JSON.encode!(claim.value)), "</p>"] end),
+            Enum.map(task.questions, fn question -> ["<p>Question (", e(question.status), "): ", e(JSON.encode!(question.value)), "</p>"] end),
+            ordinary_form(session, nil, "correct_task", hidden("task", task.id) <> hidden("revision", task.revision) <>
+              "<label>Field <select name='field'><option>objective</option><option>activity</option><option>blocker</option><option>resource</option><option>significance</option><option>disposition</option></select></label>" <> input("correction", "Owner correction", 1024), "Save correction"),
+            Enum.map(Enum.filter(task.claims, &(&1.field in ~w(objective blocker activity significance disposition))), fn claim ->
+              ordinary_form(session, nil, "select_memory", hidden("task", task.id) <> hidden("revision", task.revision) <> hidden("claim", claim.artifact), "Select " <> claim.field <> " for authorized memory")
+            end), ordinary_form(session, nil, "resume_task", hidden("task", task.id), "Review resumption evidence"), "</details>"] end),
+          ordinary_form(session, nil, "exact_answer", input("question", "Find original evidence", 1024), "Find evidence"),
+          ordinary_form(session, nil, "synthesize_answer", input("question", "Ask about authorized evidence", 1024), "Synthesize with enrolled local model"),
+          ordinary_form(session, nil, "semantic_answer", input("question", "Search selected local memory", 1024), "Send query to enrolled local memory service"),
+          "<h3>Memory projection</h3>", Enum.map(view.memory, fn [state, count] -> ["<p>", e(state), ": ", e(count), " segments</p>"] end),
+          "<h3>Interpretation coverage</h3>", Enum.map(view.units, fn [state, count, members] -> ["<p>", e(state), ": ", e(count), " units / ", e(members), " observations</p>"] end),
+          "<h3>Retention capacity</h3>", Enum.map(view.retention, fn [class, ttl, cap, mode, bytes, count] -> ["<p>", e(class), ": ", e(bytes), " / ", e(cap), " bytes; ", e(count), " originals; ", e(mode), if(ttl, do: " · finite retention", else: " · until deleted"), "</p>"] end),
+          "<h3>Source coverage</h3>", Enum.map(view.frontiers, fn [source, stream, next, retired] -> ["<p>", e(source), "/", e(stream), " · next ", e(next), " · retired through ", e(retired), "</p>"] end),
+          Enum.map(view.gaps, fn [source, stream, _, _, _, reason, _] -> ["<p>Gap: ", e(source), "/", e(stream), " · ", e(reason), "</p>"] end)]
+      {:error, :busy} -> "<p>Private journal busy; refresh for current work.</p>"
+      _ -> []
+    end
   end
 
   defp editor_rows([]), do: "<p>No matching editor originals.</p>"

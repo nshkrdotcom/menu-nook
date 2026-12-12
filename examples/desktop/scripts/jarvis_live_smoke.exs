@@ -8,6 +8,7 @@ defmodule NookJarvisLiveSmoke do
   def run do
     for app <- [:jarvis, :exqlite, :ollixir], do: {:ok, _} = Application.ensure_all_started(app)
     {:ok, config} = H.configuration()
+    if Map.get(config, :journal_format) == 1, do: raise("Historical checkout fixture is not a current-format qualification or administration entry point")
     [model] = config.qualified_models
     fixture = System.fetch_env!("NOOK_JARVIS_SMOKE_CHECKOUT")
     {:ok, registry} = H.Registry.start_link(config)

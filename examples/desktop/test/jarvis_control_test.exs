@@ -11,21 +11,22 @@ if Code.ensure_loaded?(Jarvis.ProfileGate) do
       code = H.id()
       stream = {"personal", "editor", "buffer"}
       spec = %{scope: "personal", locator: "doc", representation: "editor.text",
-               wire: 4096, decoded: 8192, items: 1}
+               wire: 4096, decoded: 8192, items: 2}
       grant = %{capture: spec, retain: true, owner_display: true, reader: parent}
       rules = for purpose <- ~w(capture retain owner_display index) do
         %{"purpose" => purpose, "representation" => spec.representation, "locator" => spec.locator}
       end
-      {:ok, db} = Exqlite.Sqlite3.open(Path.join(dir, "journal.db"))
-      on_exit(fn -> Exqlite.Sqlite3.close(db) end)
+      path = Path.join(dir, "journal.db")
       selected = JSON.encode!(%{"schema_version" => 1, "profile_id" => "p",
                                "locator" => "doc", "stream" => Tuple.to_list(stream)})
       digest = :crypto.hash(:sha256, selected)
-      journal = %{db: db, profile: "p", store: "s", guard: "g", digest: digest,
+      journal = %{db: nil, profile: "p", store: "s", guard: "g", digest: digest,
         stream: stream, locator: "doc", secret: :crypto.strong_rand_bytes(32),
-        rules: JSON.encode!(rules), policy_rev: 1, scope_epoch: 1}
-      :ok = Jarvis.Journal.configure(db)
-      {:ok, :created} = Jarvis.Journal.create(db, journal)
+        rules: JSON.encode!(rules), policy_rev: 1, scope_epoch: 1, expiry_clock: fn _ -> {:ok, 0} end}
+      :ok = Jarvis.Journal.Database.create(path, journal)
+      {:ok, db} = Jarvis.Journal.Database.open(path)
+      journal = %{journal | db: db}
+      on_exit(fn -> Jarvis.Journal.Database.close(db) end)
       exchange = fn key, request ->
         ["J4", "H", host, seq, _, challenge, verb | _] = String.split(request, " ")
         tail = case verb do
@@ -51,14 +52,16 @@ if Code.ensure_loaded?(Jarvis.ProfileGate) do
       gate = H.ProfileOwner.instance()
       {:ok, source} = H.LiveSource.open(gate, stream)
       assert source.binding.next_seq == 1
-      fetch = fn -> {:ok, %{buffer: "b", revision: "r1", domain: "d", position: 1,
-        resource: "doc", occurred_us: 42, text: "timeout=3"}} end
-      assert {:ok, %{status: :accepted, artifact: id}} =
+      fetch = fn -> {:ok, [%{buffer: "b", revision: "r1", domain: "d", position: 1,
+        resource: "doc", occurred_us: 42, text: "timeout=3"},
+        %{buffer: "b", revision: "r2", domain: "d", position: 2,
+          resource: "doc", occurred_us: 43, text: "retry=2"}]} end
+      assert {:ok, %{dispositions: [%{status: :accepted, artifact: id}, %{status: :accepted, artifact: other}], end_seq: 2}} =
         H.EditorEvidence.read(source, spec, 1, nil, "cursor", fetch)
       {:ok, replacement} = H.LiveSource.open(gate, stream)
-      assert replacement.binding.next_seq == 2
+      assert replacement.binding.next_seq == 3
       assert {:error, _} = H.EditorEvidence.read(source, spec, 1, nil, "cursor", fn -> flunk("stale reader") end)
-      assert {:ok, %{artifact: ^id, next_seq: 2}} =
+      assert {:ok, %{dispositions: [%{artifact: ^id}, %{artifact: ^other}], next_seq: 3}} =
         H.EditorEvidence.read(replacement, spec, 1, nil, "cursor", fetch)
       assert {:ok, [%{id: ^id, text: "timeout=3"}]} = H.Session.history(session.token, "timeout")
       assert {:ok, []} = H.Session.history(session.token, "absent")
@@ -112,18 +115,20 @@ if Code.ensure_loaded?(Jarvis.ProfileGate) do
       assert_receive :confirmed, 2_000
       assert {:ok, session} = H.Session.pair(code)
       assert {:ok, source} = H.LiveSource.open(gate, stream)
-      read = fn {^boot, 7} ->
+      read = fn %{boot: ^boot, epoch: 7, next_seq: 1} ->
         send(parent, :opened)
         rows = for {id, role} <- [{"a", "invoke"}, {"b", "blocker"}, {"c", "invoke"}] do
           %{ref: id, role: role, occurrence: id, target: "export", frame: nil}
         end
         {:ok, JSON.encode!(%{boot: boot, epoch: 7, window: "window", events: rows,
-                             relation: "retry", refs: ~w(a b c)})}
+                             relation: "retry", refs: ~w(a b c), first_seq: 1})}
       end
       assert {:error, _} = H.LiveSource.read(source, %{spec | locator: "other"}, read)
-      assert {:ok, handle} = H.LiveSource.read(source, spec, read)
+      assert {:ok, %{handle: handle, status: :volatile, first_seq: 1, end_seq: 3, next_seq: 4} = receipt} = H.LiveSource.read(source, spec, read)
       assert_received :opened
       refute_received :opened
+      assert {:ok, ^receipt} = H.LiveSource.read(source, spec, read)
+      assert_received :opened
       assert {:ok, %{relation: :retry, completion: :unknown}} = H.Session.view(session.token, handle)
       assert :ok = H.Activity.pause()
       assert {:error, _} = H.Session.view(session.token, handle)

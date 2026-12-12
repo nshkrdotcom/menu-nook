@@ -34,50 +34,8 @@ defmodule NookDesktop do
   end
 
   defp jarvis_children do
-    case System.get_env("NOOK_JARVIS_PROJECT") do
-      nil ->
-        if Code.ensure_loaded?(Jarvis.ProfileGate), do: [NookDesktop.JarvisHost.Availability], else: []
-
-      project_id ->
-        path = System.fetch_env!("NOOK_JARVIS_DB")
-        unless Code.ensure_loaded?(Jarvis) and Code.ensure_loaded?(Exqlite.Sqlite3) do
-          raise "NOOK_JARVIS_DB requires the staged paired build"
-        end
-
-        unless Path.type(path) == :absolute and File.dir?(Path.dirname(path)) do
-          raise "NOOK_JARVIS_DB must be an absolute path in an existing private directory"
-        end
-
-        {:ok, project} = NookDesktop.JarvisConfig.project(project_id)
-
-        [
-          {Jarvis,
-           name: NookDesktop.Jarvis,
-           profile: "desktop",
-           sources: ["desktop"],
-           projects: [project],
-           store: {Jarvis.Store.SQLite, path},
-           routes: project_routes()},
-          {NookDesktop.JarvisBridge,
-           project: project, auto_brief: System.get_env("NOOK_JARVIS_AUTO_BRIEF") == "1"}
-        ]
-    end
+    if Code.ensure_loaded?(Jarvis.ProfileGate), do: [NookDesktop.JarvisHost.Availability], else: []
   end
-
-  defp project_routes do
-    {:ok, models} = NookDesktop.JarvisConfig.models(
-      System.get_env("NOOK_JARVIS_OLLAMA_MODELS") || System.get_env("NOOK_JARVIS_OLLAMA_MODEL")
-    )
-    qualified = if System.get_env("NOOK_JARVIS_STRUCTURED_REVIEW_QUALIFIED") == "1" and length(models) == 1,
-      do: models, else: []
-    NookDesktop.JarvisConfig.routes(models, qualified)
-  end
-
-  def jarvis_enabled?, do: is_pid(Process.whereis(NookDesktop.JarvisBridge))
-  def jarvis_stream_open(owner), do: NookDesktop.JarvisBridge.open(owner)
-  def jarvis_stream_sample(owner, epoch, activity), do: NookDesktop.JarvisBridge.sample(owner, epoch, activity)
-  def jarvis_stream_close(owner), do: NookDesktop.JarvisBridge.close(owner)
-  def jarvis_status, do: NookDesktop.JarvisBridge.status()
 
   def start_dashboard do
     case NookDesktop.DashboardEndpoint.start_link() do
@@ -124,17 +82,7 @@ defmodule NookDesktop do
       }
     end)
 
-    legacy = with_private_status(legacy)
-
-    if jarvis_enabled?() do
-      case NookDesktop.JarvisBridge.menu() do
-        %{status: status, actions: actions} ->
-          %{legacy | status: status, actions: legacy.actions ++ actions}
-        _ -> legacy
-      end
-    else
-      legacy
-    end
+    with_private_status(legacy)
   end
 
   defp with_private_status(legacy) do
@@ -192,8 +140,6 @@ defmodule NookDesktop do
     Nook.Provider.notify(instance, "Desktop Lab (BEAM)", "Live WebSocket push from Elixir!")
     :ok
   end
-
-  def invoke("jarvis." <> _ = action, nil), do: NookDesktop.JarvisBridge.invoke(action)
 
   def invoke(_, _), do: {:error, :unknown_action}
 end
