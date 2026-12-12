@@ -5,6 +5,7 @@ param(
     [string]$Exports,
     [string]$Editors,
     [string]$SourcePurposes,
+    [switch]$RetainDesktopActivity,
     [string]$ContextModelDigest,
     [string]$HindsightImageDigest,
     [string]$HindsightOpenApiDigest,
@@ -44,6 +45,7 @@ $options = @{
     Editors = $Editors
     Exports = $Exports
     SourcePurposes = $SourcePurposes
+    RetainDesktopActivity = $RetainDesktopActivity
     ContextModelDigest = $ContextModelDigest
     Hindsight = $memory
     AutoReview = [bool]$AutoReview

@@ -93,7 +93,7 @@ defmodule NookDesktop.JarvisHost do
          true <-
            Enum.all?(
              Map.keys(config),
-             &(&1 in ~w(git model auto_review structured_review work_grant journal_format exports editors context_model_digest hindsight source_purposes))
+             &(&1 in ~w(git model auto_review structured_review work_grant journal_format exports editors context_model_digest hindsight source_purposes retain_desktop_activity))
            ) and
              config["journal_format"] == 1 and is_binary(git) and
              (is_nil(model) or is_binary(model)) and

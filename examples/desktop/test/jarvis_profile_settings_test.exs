@@ -58,6 +58,7 @@ defmodule NookDesktop.JarvisProfileSettingsTest do
           Path.expand("../scripts/jarvis-profile.ps1", __DIR__),
           "-Git",
           "git.exe",
+          "-RetainDesktopActivity",
           "-SourcePurposes",
           path,
           "-Model",
@@ -74,7 +75,15 @@ defmodule NookDesktop.JarvisProfileSettingsTest do
       config = %{dir: dir, helper: nil, models: ["qwen3:14b"], qualified_models: ["qwen3:14b"]}
       profile = JournalProfile.configured(config, settings)
       assert %{interpret: %{route: %{model_digest: ^digest}}} = profile.live_grants[stream]
-      refute profile.live_grants[{"desktop", "native", "measured"}][:interpret]
+      measured = {"desktop", "native", "measured"}
+      assert profile.sources[measured].retain_activity
+      refute JournalProfile.configured(config, %{}).sources[measured].retain_activity
+
+      assert_raise MatchError, fn ->
+        JournalProfile.configured(config, %{"retain_desktop_activity" => "true"})
+      end
+
+      refute profile.live_grants[measured][:interpret]
       refute profile.live_grants[stream].project
       refute profile.live_grants[stream].saved_read
 

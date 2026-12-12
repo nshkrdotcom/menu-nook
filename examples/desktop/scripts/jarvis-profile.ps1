@@ -6,6 +6,7 @@ param(
     [string]$Editors,
     [string]$Exports,
     [string]$SourcePurposes,
+    [switch]$RetainDesktopActivity,
     [string]$ContextModelDigest,
     [hashtable]$Hindsight,
     [switch]$AutoReview,
@@ -24,6 +25,7 @@ $profileData = @{
     git = $Git
     model = $(if ($Model) { $Model })
     journal_format = 1
+    retain_desktop_activity = [bool]$RetainDesktopActivity
     auto_review = [bool]$AutoReview
     structured_review = [bool]$StructuredReview
     context_model_digest = $(if ($ContextModelDigest) { $ContextModelDigest })

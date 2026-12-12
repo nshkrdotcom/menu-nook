@@ -5,12 +5,22 @@ defmodule NookDesktop.JarvisHost.NativeSource do
   @max_seq 9_223_372_036_854_775_807
 
   def init(
-        %{transport: %{key: key, session: session, helper: helper}, boot: boot, epoch: epoch},
+        %{
+          transport: %{key: key, session: session, helper: helper} = transport,
+          boot: boot,
+          epoch: epoch,
+          retain_activity: retain
+        },
         {"desktop", "native", "measured"},
         %{generation: _}
       )
-      when is_binary(key) and is_binary(session) and is_binary(helper) do
-    {:ok, %{key: key, session: session, helper: helper, boot: boot, epoch: epoch}}
+      when is_binary(key) and is_binary(session) and is_binary(helper) and is_boolean(retain) do
+    {:ok,
+     Map.merge(transport, %{
+       boot: boot,
+       epoch: epoch,
+       verb: if(retain, do: "collect", else: "read")
+     })}
   end
 
   def init(
@@ -42,7 +52,7 @@ defmodule NookDesktop.JarvisHost.NativeSource do
   end
 
   def next(state, _cursor, spec) do
-    case request(state, "read", [0, 0, 0, 0]) do
+    case request(state, state.verb, [0, 0, 0, 0]) do
       {:ok, %{status: "page", body: bytes, first: first, count: count}}
       when byte_size(bytes) <= spec.wire ->
         # Transport and page range must independently agree before admission.

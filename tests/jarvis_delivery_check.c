@@ -99,6 +99,14 @@ static void repack(void)
 
 int main(void)
 {
+    FILE *vector = tmpfile();
+    JarvisDelivery log;
+    JarvisPage page;
+    assert(vector && delivery_open(&log, vector, stream, quota));
+    assert(delivery_save(&log, 1, 1, (const unsigned char *)"123456789", 9));
+    assert(delivery_read(&log, &page, actual, sizeof(actual)));
+    assert(page.checksum == 0xcbf43926u);
+    fclose(vector);
     repack();
     exercise(480000);
     exercise(1048576 + 17);

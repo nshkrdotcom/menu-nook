@@ -224,7 +224,25 @@ foreground sampling and Windows UI Automation. Pair the console and open
 **Current activity** to see recent opaque window IDs, button invocations
 and observation times. A new arm assigns new IDs. **Pause desktop observation**
 revokes the reader and clears live results. These samples carry no title,
-typed text or image and stay out of the journal.
+typed text or image. Live samples stay out of the journal.
+
+On a new profile, `scripts/enable-jarvis.ps1 -RetainDesktopActivity` (with
+the required `-Git` path) separately permits saving button invocations
+and recognized status changes. The default is off. After tray resume and
+the first authorized collection request, the retained reader records
+time, per-arm window and control IDs, and event type. Earlier activity
+cannot be promoted. Pause discards pending in-memory events. Committed
+pages survive restart and drain in order. The native source also reports
+arm state and gaps. Foreground samples remain volatile. Use a fresh
+profile for this development build. The delivery checksum and protected
+settings format changed.
+
+Run `./scripts/build-desktop.ps1 -Test` to check both settings on Windows.
+The tests create a non-input desktop, exercise Windows UI Automation,
+and run the native J5 handler through a packet port. They use a temporary
+JD4 file deleted on close and a disposable profile removed after the test.
+One case closes the journal before acknowledgement and checks replay.
+They leave the installed tray and personal profile alone.
 
 Only buttons that expose invocation events and an eligible automation ID
 can be identified. The reader recognizes exact English ItemStatus changes

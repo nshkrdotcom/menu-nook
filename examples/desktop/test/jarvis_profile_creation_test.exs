@@ -1,6 +1,7 @@
 defmodule NookDesktop.JarvisProfileCreationTest do
   use ExUnit.Case, async: true, group: :desktop_application
   alias NookDesktop.JarvisHost.JournalProfile
+  alias Jarvis.Journal
   alias Jarvis.Journal.Database
   alias NookDesktop.JarvisHost, as: H
 
@@ -307,8 +308,140 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     assert :ok = Database.close(again.db)
   end
 
+  if match?({:win32, _}, :os.type()) do
+    test "live-only button actions never enter the retained stream" do
+      config = fixture()
+      {reader, spec} = native_reader(config)
+      page = read_native(reader, spec)
+      assert [%{kind: "desktop.lifecycle"}, %{reason: "unavailable"}] = page.items
+      assert {:ok, ^reader} = H.NativeSource.ack(reader, page)
+      assert :empty = H.NativeSource.next(reader, %{}, spec)
+    end
+
+    test "a button sequence survives journal reopen before native acknowledgement" do
+      config = JournalProfile.configured(fixture(), %{"retain_desktop_activity" => true})
+      {reader, spec} = native_reader(config)
+      assert {:ok, lock} = H.ProfileLock.open(config)
+
+      try do
+        {p, gen} = open_writer(config, lock)
+        initial = read_native(reader, spec)
+        commit_page(p, gen, initial)
+        assert {:ok, ^reader} = H.NativeSource.ack(reader, initial)
+        first = read_native(reader, spec)
+        receipt = commit_page(p, gen, first)
+        close_writer(p, gen)
+
+        {p, gen} = open_writer(config, lock)
+        assert ^first = read_native(reader, spec)
+        assert ^receipt = commit_page(p, gen, first)
+        assert {:ok, ^reader} = H.NativeSource.ack(reader, first)
+
+        remaining =
+          for _ <- 1..3 do
+            page = read_native(reader, spec)
+            result = commit_page(p, gen, page)
+            assert {:ok, ^reader} = H.NativeSource.ack(reader, page)
+            result
+          end
+
+        assert :empty = H.NativeSource.next(reader, %{}, spec)
+        close_writer(p, gen)
+        check_actions(config, [receipt | remaining])
+      after
+        H.ProfileLock.close(lock)
+      end
+    end
+
+    defp check_actions(config, receipts) do
+      assert {:ok, p} = JournalProfile.open(config)
+
+      actions =
+        for %{dispositions: [%{status: :accepted, artifact: id}]} <- receipts do
+          %{bytes: bytes} = Journal.Evidence.verified_part(p.db, "desktop", id, "fields")
+          JSON.decode!(bytes)
+        end
+
+      assert Enum.map(actions, & &1["role"]) == ~w(invoke blocker invoke queue_ack)
+      assert [_] = Enum.uniq_by(actions, &{&1["window"], &1["target"]})
+      assert :ok = Database.close(p.db)
+    end
+
+    defp open_writer(config, lock) do
+      assert {:ok, profile} = JournalProfile.open(config)
+
+      profile =
+        Map.put(profile, :available_bytes, fn -> H.ProfileLock.available(lock, config) end)
+
+      assert {:ok, p} = Journal.boot(profile)
+      assert {:ok, _} = Journal.arm(p)
+      assert {:ok, %{generation: gen}} = Journal.handoff(p)
+      {p, gen}
+    end
+
+    defp close_writer(p, gen) do
+      assert {:ok, :ok} = Journal.disarm(p, %{p.stream => gen})
+      assert :ok = Database.close(p.db)
+    end
+
+    defp commit_page(p, gen, page) do
+      deadline = System.monotonic_time(:millisecond) + 5_000
+
+      assert {:ok, receipt} =
+               Journal.admit(
+                 p,
+                 gen,
+                 page.first,
+                 page.previous,
+                 page.following,
+                 page.items,
+                 System.system_time(:microsecond),
+                 deadline
+               )
+
+      receipt
+    end
+
+    @measured {"desktop", "native", "measured"}
+    defp native_reader(config) do
+      exe = Path.join(Path.dirname(config.helper), "jarvis-focus-check.exe")
+
+      port =
+        Port.open({:spawn_executable, exe}, [
+          :binary,
+          {:packet, 4},
+          {:args, ["--journal"]},
+          :exit_status
+        ])
+
+      assert_receive {^port, {:data, boot}}, 5000
+
+      exchange = fn _, input ->
+        Port.command(port, input)
+        assert_receive {^port, {:data, result}}, 12_000
+        {:ok, result}
+      end
+
+      transport = %{
+        helper: exe,
+        key: String.duplicate("a", 64),
+        session: String.duplicate("b", 32),
+        exchange: exchange
+      }
+
+      source = Map.merge(config.sources[@measured], %{transport: transport, boot: boot, epoch: 7})
+      assert {:ok, reader} = H.NativeSource.init(source, @measured, %{generation: 1})
+      {reader, config.live_grants[@measured].capture}
+    end
+
+    defp read_native(reader, spec) do
+      assert {:ok, bytes, ^reader} = H.NativeSource.next(reader, %{}, spec)
+      assert {:ok, page} = H.RetainedPage.decode(bytes, @measured, spec)
+      page
+    end
+  end
+
   defp add_gap(config, p) do
-    alias Jarvis.Journal
     assert {:ok, lock} = H.ProfileLock.open(config)
 
     try do

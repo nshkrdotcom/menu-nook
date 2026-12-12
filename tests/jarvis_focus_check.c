@@ -34,6 +34,50 @@ static SRWLOCK fixture_lock = SRWLOCK_INIT;
 static JarvisObserve fixture;
 static char fixture_key[65];
 static Invocation actions[4];
+static BOOL journal_mode;
+static JarvisDelivery delivery;
+static ULONGLONG observed_epoch;
+static BOOL gap_saved;
+
+/* The pair test drives the actual J5 handler over a packet port. All binding
+   material and windows belong to this disposable fixture. */
+static BOOL reply(void)
+{
+    char request[JARVIS_OBSERVE_REQUEST], response[JARVIS_OBSERVE_REPLY];
+    JarvisObserve frame;
+    DWORD length, size;
+    if (fread(&length, sizeof(length), 1, stdin) != 1) return FALSE;
+    length = _byteswap_ulong(length);
+    if (!length || length >= sizeof(request) || fread(request, 1, length, stdin) != length ||
+        !observation_answer(&delivery, request, length, response, &size, &frame, last_key)) return FALSE;
+    length = _byteswap_ulong(size);
+    return fwrite(&length, 1, sizeof(length), stdout) == sizeof(length) &&
+        fwrite(response, 1, size, stdout) == size && !fflush(stdout);
+}
+
+static BOOL start_journal(void)
+{
+    WCHAR folder[MAX_PATH], path[MAX_PATH];
+    if (!GetTempPathW(MAX_PATH, folder) ||
+        FAILED(StringCchPrintfW(path, MAX_PATH, L"%s%hs.jd4", folder, fixture.boot))) return FALSE;
+    HANDLE file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_NEW,
+        FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (file == INVALID_HANDLE_VALUE) return FALSE;
+    int fd = _open_osfhandle((intptr_t)file, _O_RDWR | _O_BINARY);
+    if (fd < 0) { CloseHandle(file); return FALSE; }
+    FILE *stream = _fdopen(fd, "r+b");
+    if (!stream || !delivery_open(&delivery, stream, desktop_stream, DELIVERY_LIMIT)) return FALSE;
+    memcpy(boot, fixture.boot, sizeof(boot));
+    memset(host_session, 'b', 32);
+    memset(last_key, 'a', 64);
+    revision = fixture.epoch;
+    unlocked = TRUE;
+    paused = FALSE;
+    observation_tick(&delivery, &observed_epoch, &gap_saved);
+    DWORD length = _byteswap_ulong(32);
+    return fwrite(&length, 1, 4, stdout) == 4 && fwrite(boot, 1, 32, stdout) == 32 &&
+        !fflush(stdout) && reply();
+}
 
 static BOOL fixture_window(ActivityWindow *window)
 {
@@ -47,6 +91,11 @@ static void fixture_observed(const ActivityWindow *window, ActivityRole role, co
     LONG index = received_count;
     if (index < 4 && identify_action(window, ids, count, &fixture, fixture_key, &actions[index])) {
         actions[index].role = role;
+        if (journal_mode) {
+            EnterCriticalSection(&guard);
+            accept_action_locked(&actions[index], retaining);
+            LeaveCriticalSection(&guard);
+        }
         if (InterlockedIncrement(&received_count) == 4) SetEvent(received);
     }
     ReleaseSRWLockExclusive(&fixture_lock);
@@ -67,6 +116,7 @@ static int check_automation(HWND window)
     fixture.epoch = watch.epoch;
     fixture.verb = OBS_LIVE;
     if (!random_hex(fixture_key, 32) || !random_hex(fixture.boot, 16)) return 32;
+    if (journal_mode && !start_journal()) return 36;
     desktop = GetThreadDesktop(GetCurrentThreadId());
     received = CreateEventW(NULL, TRUE, FALSE, NULL);
     ActivityMonitor input = {CreateEventW(NULL, TRUE, FALSE, NULL), fixture_window, fixture_observed};
@@ -108,9 +158,14 @@ static int check_automation(HWND window)
         char body[1024];
         if (!observe_live(body, sizeof(body), &fixture, event->window, event->role,
             event->target, event->utc)) return 34;
-        puts(body);
+        if (journal_mode) observation_tick(&delivery, &observed_epoch, &gap_saved);
+        else puts(body);
     }
-    puts("Private Windows UI Automation invocation, blocker, retry and queue events passed");
+    if (journal_mode) {
+        if (delivery.pages != (retaining ? 5u : 1u)) return 37;
+        while (reply()) {}
+        fclose(delivery.file);
+    } else puts("Private Windows UI Automation invocation, blocker, retry and queue events passed");
     return 0;
 }
 
@@ -156,19 +211,22 @@ static int check_windows(void)
         strstr(page, "Synthetic") || !strstr(page, "\"role\":\"invoke\"")) return 19;
     for (unsigned i = 1; i <= 33; ++i) {
         action.utc = i;
-        enqueue_invocation(&action);
+        accept_action_locked(&action, TRUE);
     }
     for (unsigned i = 1; i <= 33; ++i) {
         if (!next_invocation(i, &delivered) || delivered.utc != i ||
             !!*delivered.target != (i <= 32)) return 20;
         if (!next_invocation(i, &delivered) || delivered.utc != i) return 21;
     }
-    if (next_invocation(34, &delivered)) return 22;
-    enqueue_invocation(&action);
+    if (next_invocation(34, &delivered) || retained.count || retained.lost_at) return 22;
+    set_retention_locked(TRUE);
+    accept_action_locked(&action, FALSE);
+    if (retained.count) return 35;
+    accept_action_locked(&action, TRUE);
     EnterCriticalSection(&guard);
     revoke_locked();
     LeaveCriticalSection(&guard);
-    if (next_invocation(1, &delivered)) return 23;
+    if (next_invocation(1, &delivered) || retaining || retained.count) return 23;
     ++f.epoch;
     if (!window_identity(first, &f, key, again) || !strcmp(a, again)) return 10;
     int status = check_automation(first);
@@ -178,8 +236,13 @@ static int check_windows(void)
     return 0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    journal_mode = argc == 2 && !strcmp(argv[1], "--journal");
+    if (journal_mode) {
+        _setmode(_fileno(stdin), _O_BINARY);
+        _setmode(_fileno(stdout), _O_BINARY);
+    }
     WCHAR name[64];
     if (FAILED(StringCchPrintfW(name, 64, L"NookFocus%lu", GetCurrentProcessId()))) return 1;
     HDESK old = GetThreadDesktop(GetCurrentThreadId());
@@ -205,6 +268,6 @@ int main(void)
     DeleteCriticalSection(&guard);
     SetThreadDesktop(old);
     CloseDesktop(test);
-    if (!result) puts("Private desktop window identity and arm isolation passed");
+    if (!result && !journal_mode) puts("Private desktop window identity and arm isolation passed");
     return result;
 }

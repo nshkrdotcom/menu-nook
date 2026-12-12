@@ -47,9 +47,16 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
       Map.put(grants, key, %{capture: spec, retain: true, owner_display: true, extract: true})
 
     live = {"desktop", "native", "live"}
+
     activity = %{
-      capture: %{scope: "desktop", locator: :foreground, representation: "activity.events",
-                 wire: 1024, decoded: 4096, items: 1},
+      capture: %{
+        scope: "desktop",
+        locator: :foreground,
+        representation: "activity.events",
+        wire: 1024,
+        decoded: 4096,
+        items: 1
+      },
       live_apply: true,
       owner_display: true
     }
@@ -63,8 +70,13 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
 
     {grants, route} = context_route(config, grants, settings["context_model_digest"])
     memory = memory_route(config, settings["hindsight"])
-    sources = sources |> Map.put(key, %{adapter: H.NativeSource})
-                      |> Map.put(live, %{adapter: H.NativeSource})
+    retain = Map.get(settings, "retain_desktop_activity", false)
+    true = is_boolean(retain)
+
+    sources =
+      sources
+      |> Map.put(key, %{adapter: H.NativeSource, retain_activity: retain})
+      |> Map.put(live, %{adapter: H.NativeSource})
 
     Map.merge(config, %{
       memory: memory,
@@ -87,7 +99,8 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
           key = {scope, source, stream}
           true = map_size(entry) == 2 and Map.has_key?(grants, key) and not Map.has_key?(acc, key)
 
-          allowed = if grants[key][:live_apply], do: ["interpret"], else: ~w(interpret project saved_read)
+          allowed =
+            if grants[key][:live_apply], do: ["interpret"], else: ~w(interpret project saved_read)
 
           true =
             is_list(purposes) and Enum.uniq(purposes) == purposes and
@@ -563,6 +576,7 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
             Map.take(c.memory, [:image, :openapi, :fingerprint])
             |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
         ),
+      "retain_desktop_activity" => c.sources[{"desktop", "native", "measured"}].retain_activity,
       "live_interpret" => c.live_grants[{"desktop", "native", "live"}].interpret_granted,
       "context_route" => if(c.context_route, do: Jarvis.Cognition.Route.public(c.context_route)),
       "streams" =>

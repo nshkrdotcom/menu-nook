@@ -16,6 +16,7 @@ try {
     $env:MIX_TARGET = if ($Generic) { 'generic' } else { 'host' }
     $env:MIX_ENV = if ($Test) { 'test' } else { 'prod' }
     if ($Test -and !$Generic) {
+        & (Join-Path $root 'tests\jarvis_focus_check.ps1')
         $env:NOOK_TEST_HELPER = Join-Path $root 'out\menu-nook.exe'
         if (!(Test-Path -LiteralPath $env:NOOK_TEST_HELPER -PathType Leaf)) {
             & (Join-Path $root 'build.ps1')

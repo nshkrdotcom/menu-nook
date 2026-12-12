@@ -34,11 +34,14 @@ static uint64_t get(const unsigned char *p, unsigned bytes)
 
 static uint32_t crc(uint32_t v, const unsigned char *p, uint32_t n)
 {
+    /* IEEE CRC-32, including the initial/final complement used by
+       :erlang.crc32/1. Accept the previous finalized CRC for chaining. */
+    v = ~v;
     while (n--) {
         v ^= *p++;
         for (unsigned i = 0; i < 8; ++i) v = (v >> 1) ^ ((v & 1) ? 0xedb88320u : 0);
     }
-    return v;
+    return ~v;
 }
 
 static bool fail(JarvisDelivery *d)

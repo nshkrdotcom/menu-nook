@@ -52,11 +52,19 @@ typedef struct {
     ActivityRole role;
     uint64_t utc, first;
 } Invocation;
-static struct {
+typedef struct {
     Invocation items[32];
     unsigned start, count;
     uint64_t lost_at;
-} invocations;
+} ActionQueue;
+static ActionQueue invocations, retained;
+static BOOL retaining;
+
+static void set_retention_locked(BOOL enabled_for_arm)
+{
+    retaining = enabled_for_arm;
+    if (!retaining) SecureZeroMemory(&retained, sizeof(retained));
+}
 
 static void clear_card_locked(void)
 {
@@ -87,6 +95,7 @@ static BOOL random_hex(char *output, ULONG bytes)
 static void revoke_locked(void)
 {
     paused = TRUE;
+    set_retention_locked(FALSE);
     SecureZeroMemory(&invocations, sizeof(invocations));
     arm_until = pair_until = 0;
     SecureZeroMemory(pair_id, sizeof(pair_id));
@@ -496,7 +505,11 @@ static BOOL observation_binding(const JarvisObserve *f, const char *key, BOOL co
     if (ok && consume) {
         ULONGLONG *last = f->verb == OBS_LIVE ? &last_live_request : &last_observation_request;
         ok = f->sequence > *last;
-        if (ok) *last = f->sequence;
+        if (ok) {
+            *last = f->sequence;
+            if (f->verb == OBS_COLLECT || f->verb == OBS_READ)
+                set_retention_locked(f->verb == OBS_COLLECT);
+        }
     }
     LeaveCriticalSection(&guard);
     return ok;
@@ -534,16 +547,39 @@ static BOOL window_identity(HWND window, const JarvisObserve *f, const char *key
     return TRUE;
 }
 
-static void enqueue_invocation(const Invocation *event)
+static void enqueue_invocation(ActionQueue *q, const Invocation *event)
 {
-    if (invocations.lost_at) return;
-    if (invocations.count == ARRAYSIZE(invocations.items)) {
-        invocations.lost_at = event->utc;
+    if (q->lost_at) return;
+    if (q->count == ARRAYSIZE(q->items)) {
+        q->lost_at = event->utc;
         return;
     }
-    unsigned tail = (invocations.start + invocations.count) % ARRAYSIZE(invocations.items);
-    invocations.items[tail] = *event;
-    ++invocations.count;
+    unsigned tail = (q->start + q->count) % ARRAYSIZE(q->items);
+    q->items[tail] = *event;
+    ++q->count;
+}
+
+static void accept_action_locked(const Invocation *event, BOOL eligible)
+{
+    enqueue_invocation(&invocations, event);
+    if (eligible && retaining) enqueue_invocation(&retained, event);
+}
+
+static void remove_head(ActionQueue *q)
+{
+    SecureZeroMemory(&q->items[q->start], sizeof(Invocation));
+    q->start = (q->start + 1) % ARRAYSIZE(q->items);
+    --q->count;
+}
+
+static void mark_loss(ActionQueue *q)
+{
+    if (q->lost_at && q->count < ARRAYSIZE(q->items)) {
+        Invocation gap = {0};
+        gap.utc = q->lost_at;
+        q->lost_at = 0;
+        enqueue_invocation(q, &gap);
+    }
 }
 
 static BOOL next_invocation(uint64_t first, Invocation *event)
@@ -555,18 +591,11 @@ static BOOL next_invocation(uint64_t first, Invocation *event)
                 SecureZeroMemory(&invocations, sizeof(invocations));
                 invocations.lost_at = observation_time();
             } else {
-                SecureZeroMemory(head, sizeof(*head));
-                invocations.start = (invocations.start + 1) % ARRAYSIZE(invocations.items);
-                --invocations.count;
+                remove_head(&invocations);
             }
         }
     }
-    if (invocations.lost_at && invocations.count < ARRAYSIZE(invocations.items)) {
-        Invocation gap = {0};
-        gap.utc = invocations.lost_at;
-        invocations.lost_at = 0;
-        enqueue_invocation(&gap);
-    }
+    mark_loss(&invocations);
     if (!invocations.count) return FALSE;
     Invocation *head = &invocations.items[invocations.start];
     head->first = first;
@@ -619,6 +648,7 @@ static void observed_action(const ActivityWindow *binding, ActivityRole role, co
     EnterCriticalSection(&guard);
     expire_locked(GetTickCount64());
     BOOL active = unlocked && !paused && !arm_until && *last_key && revision == binding->epoch;
+    BOOL eligible = retaining;
     if (active) {
         f.epoch = revision;
         memcpy(f.boot, boot, sizeof(f.boot));
@@ -634,7 +664,7 @@ static void observed_action(const ActivityWindow *binding, ActivityRole role, co
     if (!ok || binding->window != GetForegroundWindow()) return;
     EnterCriticalSection(&guard);
     expire_locked(GetTickCount64());
-    if (unlocked && !paused && !arm_until && f.epoch == revision) enqueue_invocation(&event);
+    if (unlocked && !paused && !arm_until && f.epoch == revision) accept_action_locked(&event, eligible);
     LeaveCriticalSection(&guard);
 }
 
@@ -645,7 +675,7 @@ static BOOL observation_answer(JarvisDelivery *delivery, char *request, DWORD le
     if (!len || len >= JARVIS_OBSERVE_REQUEST || request[len - 1] != '\n' || memchr(request, 0, len)) return FALSE;
     request[len - 1] = 0;
     char *provided = strrchr(request, ' ');
-    if (!provided || !hex(provided + 1, 64) || !read_key(key)) return FALSE;
+    if (!provided || !hex(provided + 1, 64)) return FALSE;
     *provided++ = 0;
     if (!mac(key, request, expected) || !equals_secret(provided, expected, 64) ||
         !observe_decode(request, strlen(request), f) || !observation_binding(f, key, TRUE)) return FALSE;
@@ -673,7 +703,7 @@ static BOOL observation_answer(JarvisDelivery *delivery, char *request, DWORD le
         page.count = 1;
         status = "live";
     } else if (delivery->fault) status = "unavailable";
-    else if (f->verb == OBS_READ && delivery->pages) {
+    else if ((f->verb == OBS_READ || f->verb == OBS_COLLECT) && delivery->pages) {
         if (delivery_read(delivery, &page, (unsigned char *)payload, JARVIS_OBSERVE_BODY)) status = "page";
         else status = "unavailable";
     } else if (f->verb == OBS_ACK) {
@@ -696,13 +726,41 @@ static BOOL observation_answer(JarvisDelivery *delivery, char *request, DWORD le
     return TRUE;
 }
 
+/* Only the observation server consumes this queue. Keep the head until JD4
+   commits it, and never hold the consent lock across a filesystem operation. */
+static void save_action(JarvisDelivery *d, ULONGLONG epoch)
+{
+    Invocation event = {0};
+    EnterCriticalSection(&guard);
+    expire_locked(GetTickCount64());
+    if (retaining && epoch == revision) {
+        mark_loss(&retained);
+        if (retained.count) event = retained.items[retained.start];
+    }
+    LeaveCriticalSection(&guard);
+    if (!event.utc) return;
+    char bytes[1024];
+    size_t n = observe_action(bytes, sizeof(bytes), boot, d->next,
+        *event.window ? event.window : NULL, event.role, *event.target ? event.target : NULL, event.utc);
+    if (n && delivery_save(d, d->next, 1, (const unsigned char *)bytes, (uint32_t)n)) {
+        EnterCriticalSection(&guard);
+        if (retaining && epoch == revision && retained.count) remove_head(&retained);
+        LeaveCriticalSection(&guard);
+    }
+    SecureZeroMemory(bytes, sizeof(bytes));
+}
+
 static void observation_tick(JarvisDelivery *d, ULONGLONG *observed_epoch, BOOL *gap_saved)
 {
     EnterCriticalSection(&guard);
     expire_locked(GetTickCount64());
     ULONGLONG epoch = unlocked && !paused && !arm_until ? revision : 0;
     LeaveCriticalSection(&guard);
-    if (!epoch || epoch == *observed_epoch || d->fault) return;
+    if (!epoch || d->fault) return;
+    if (epoch == *observed_epoch) {
+        save_action(d, epoch);
+        return;
+    }
     uint64_t utc = observation_time();
     if (!utc) return;
     char bytes[2048];
@@ -750,7 +808,7 @@ static DWORD WINAPI observation_server(LPVOID unused)
             DWORD n = 0, size = 0, wrote = 0;
             JarvisObserve f;
             if (io(pipe, FALSE, request, sizeof(request), &n, 700, stop_event) &&
-                observation_answer(&d, request, n, response, &size, &f, key) &&
+                read_key(key) && observation_answer(&d, request, n, response, &size, &f, key) &&
                 observation_binding(&f, key, FALSE) &&
                 io(pipe, TRUE, response, size, &wrote, 700, stop_event) && wrote == size) {
                 char ack[2]; (void)io(pipe, FALSE, ack, sizeof(ack), &n, 700, stop_event);
