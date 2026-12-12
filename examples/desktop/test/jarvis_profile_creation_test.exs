@@ -407,6 +407,48 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     end
 
     @tag :slow
+    @tag timeout: 90_000
+    test "the paired live reader interprets Windows actions without retaining them" do
+      {model, digest} = NookDesktop.ControlFixture.local_model()
+      base = %{fixture() | model: model, models: [model], qualified_models: [model]}
+
+      config =
+        JournalProfile.configured(base, %{
+          "context_model_digest" => digest,
+          "source_purposes" => [
+            %{"stream" => ["desktop", "native", "live"], "purposes" => ["interpret"]}
+          ]
+        })
+
+      {_host, session} = start_paired_host(config)
+      activity = fn -> H.Session.activity(session.token) end
+
+      await_host(
+        fn ->
+          match?({:ok, [%{model: :accepted, measured: %{role: :queue_ack}}]}, activity.())
+        end,
+        600
+      )
+
+      assert {:ok,
+              [
+                %{
+                  relation: :queued,
+                  completion: :unknown,
+                  refs: ~w(f4 f5),
+                  measured: %{recent: rows}
+                }
+              ]} = activity.()
+
+      assert Enum.map(rows, & &1.role) == [:focus, :invoke, :blocker, :invoke, :queue_ack]
+
+      assert {:ok, %{measured: %{"kind" => "desktop.lifecycle"}, tasks: []}} =
+               H.Session.working(session.token, "desktop")
+
+      assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
+    end
+
+    @tag :slow
     @tag timeout: 120_000
     test "local Qwen interprets the retained native episode without an owner request" do
       {model, digest} = NookDesktop.ControlFixture.local_model()

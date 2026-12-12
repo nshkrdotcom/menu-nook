@@ -470,20 +470,13 @@ defmodule NookDesktop.JarvisControlTest do
             events: [event]
           })
 
-        live_reply(key, host, boot, seq, pos, payload)
+        signed =
+          "J5 N #{host} #{boot} 7 #{seq} live #{pos} 1 #{byte_size(payload)} 0\n" <> payload
 
-      {:live_bytes, payload} ->
-        live_reply(key, host, boot, seq, pos, payload)
+        {:ok, signed <> H.Wire.mac(key, signed)}
     after
       1500 -> {:error, :timeout}
     end
-  end
-
-  defp live_reply(key, host, boot, seq, pos, payload) do
-    signed =
-      "J5 N #{host} #{boot} 7 #{seq} live #{pos} 1 #{byte_size(payload)} 0\n" <> payload
-
-    {:ok, signed <> H.Wire.mac(key, signed)}
   end
 
   defp local_profile(dir) do
@@ -507,73 +500,6 @@ defmodule NookDesktop.JarvisControlTest do
 
     profile = H.JournalProfile.configured(base, settings)
     {base, stream, profile}
-  end
-
-  @tag :live
-  @tag :slow
-  @tag :tmp_dir
-  @tag timeout: 120_000
-  @tag reason:
-         "Windows UI Automation events from a private desktop exercise the host reader and local route."
-  test "a Windows button and its matching status settle through the automatic host reader", %{
-    tmp_dir: dir
-  } do
-    exe = Path.join(Path.dirname(System.fetch_env!("NOOK_TEST_HELPER")), "jarvis-focus-check.exe")
-    {output, 0} = System.cmd(exe, [])
-    pages = output |> String.split(~r/\r?\n/) |> Enum.filter(&String.starts_with?(&1, "{"))
-    assert [_, _, _, _] = pages
-    %{"boot" => boot} = JSON.decode!(hd(pages))
-    {base, stream, profile} = local_profile(dir)
-    code = H.id()
-    host = self()
-
-    config =
-      Map.merge(base, %{
-        exchange: native_exchange(boot, code, host),
-        live_grants: Map.take(profile.live_grants, [stream]),
-        sources: Map.take(profile.sources, [stream])
-      })
-
-    start_supervised!({H.Supervisor, config})
-    assert_receive {:focus_request, "1", worker}, 3000
-    {:ok, session} = H.Session.pair(code)
-    listen(host)
-
-    for {page, seq} <- Enum.with_index(pages, 2) do
-      send(worker, {:live_bytes, page})
-      next = Integer.to_string(seq)
-      assert_receive {:focus_request, ^next, ^worker}, 3000
-    end
-
-    assert %{
-             model: :accepted,
-             relation: :queued,
-             refs: ~w(f3 f4),
-             completion: :unknown,
-             measured: %{
-               recent: [
-                 %{role: :invoke},
-                 %{role: :blocker},
-                 %{role: :invoke},
-                 %{role: :queue_ack}
-               ]
-             }
-           } =
-             await_latest(session.token, System.monotonic_time(:millisecond) + 30_000)
-
-    assert :ok = H.Activity.pause()
-  end
-
-  defp await_latest(token, deadline) do
-    case H.Session.activity(token) do
-      {:ok, [%{model: status} = view]} when status not in [:pending, :busy] ->
-        view
-
-      _ ->
-        remaining = max(0, deadline - System.monotonic_time(:millisecond))
-        assert_receive :settled, remaining
-        await_latest(token, deadline)
-    end
   end
 
   defp listen(host) do

@@ -98,7 +98,7 @@ static BOOL start_journal(void)
         ULONGLONG deadline = GetTickCount64() + 8000;
         do {
             EnterCriticalSection(&guard);
-            BOOL ready = retaining && last_live_request;
+            BOOL ready = last_observation_request && last_live_request;
             if (ready) {
                 fixture.epoch = revision;
                 memcpy(fixture_key, last_key, sizeof(fixture_key));
