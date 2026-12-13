@@ -4,6 +4,29 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
 
   alias NookDesktop.JarvisHost.SourceWorker
 
+  test "only identical enrolled document URIs share a resource across editor bindings" do
+    alias NookDesktop.JarvisHost.EditorSource
+    first = %{"id" => String.duplicate("a", 32), "uri" => "file:///project/a.txt"}
+    second = %{first | "id" => String.duplicate("b", 32)}
+    other = %{"id" => String.duplicate("c", 32), "uri" => "file:///other/a.txt"}
+
+    enroll = fn selections ->
+      {descriptors, grants, sources} = EditorSource.enrollment(%{}, selections)
+      assert map_size(sources) == 3
+
+      Map.new(descriptors, fn d ->
+        assert d.locator == grants[d.stream].capture.locator
+        refute d.locator =~ "a.txt"
+        {sources[d.stream].id, d.locator}
+      end)
+    end
+
+    resources = enroll.([first, second, other])
+    assert resources[first["id"]] == resources[second["id"]]
+    refute resources[first["id"]] == resources[other["id"]]
+    assert resources == enroll.([other, second, first])
+  end
+
   def next(test, :cursor, :spec) do
     send(test, :body_read)
     :exhausted

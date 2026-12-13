@@ -4,6 +4,10 @@ defmodule NookDesktop.JarvisHost.EditorSource do
   @max_body 32_768
 
   def enrollment(config, selections) when is_list(selections) and length(selections) <= 4 do
+    # Give an exact URI one opaque resource within this enrollment. Binding
+    # IDs still identify individual readers, receipts, grants and cursors.
+    bindings = Enum.group_by(selections, & &1["uri"], & &1["id"])
+
     Enum.reduce(selections, {[], %{}, %{}}, fn selection, {ds, gs, ss} ->
       %{"id" => id, "uri" => uri} = selection
 
@@ -11,6 +15,7 @@ defmodule NookDesktop.JarvisHost.EditorSource do
         map_size(selection) == 2 and is_binary(id) and Regex.match?(~r/\A[0-9a-f]{32}\z/, id) and
           is_binary(uri) and byte_size(uri) in 1..2048 and String.starts_with?(uri, "file:///")
 
+      resource = Jarvis.Core.SourceItem.resource_id("editor", {uri, Enum.sort(bindings[uri])})
       key = {"desktop", id, "editor"}
       false = Map.has_key?(gs, key)
 
@@ -18,21 +23,27 @@ defmodule NookDesktop.JarvisHost.EditorSource do
         H.JournalProfile.descriptor(
           key,
           "editor",
-          id,
+          resource,
           "editor.text",
           ~w(capture retain owner_display index extract answer)
         )
 
       spec = %{
         scope: "desktop",
-        locator: id,
+        locator: resource,
         representation: "editor.text",
         wire: 65_536,
         decoded: 131_072,
         items: 1
       }
 
-      source = %{adapter: __MODULE__, config: Map.take(config, [:dir, :helper]), id: id, uri: uri}
+      source = %{
+        adapter: __MODULE__,
+        config: Map.take(config, [:dir, :helper]),
+        id: id,
+        uri: uri,
+        resource: resource
+      }
 
       {ds ++ [d],
        Map.put(gs, key, %{
@@ -291,7 +302,7 @@ defmodule NookDesktop.JarvisHost.EditorSource do
       "kind" => "editor.lifecycle",
       "key" => s.session,
       "revision" => "#{operation}:#{position}",
-      "resource" => s.id,
+      "resource" => s.resource,
       "representation" => "editor.text",
       "occurred_us" => time,
       "time_basis" => "observed_by_host",
@@ -314,7 +325,7 @@ defmodule NookDesktop.JarvisHost.EditorSource do
         "kind" => "editor.change",
         "key" => s.session,
         "revision" => version,
-        "resource" => s.id,
+        "resource" => s.resource,
         "representation" => "editor.text",
         "occurred_us" => time,
         "time_basis" => "observed_by_host",

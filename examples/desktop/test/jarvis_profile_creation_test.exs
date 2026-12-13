@@ -821,7 +821,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       )
 
       assert {:ok, %{tasks: [%{id: task, claims: [stage]}]}} = view.()
-      if diversion, do: interrupt_export(config, diversion, session, task, view)
+      if diversion, do: interrupt_export(config, diversion, session, task)
       assert "+" = native_command(host, "acknowledge")
 
       await_host(
@@ -866,7 +866,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       {config, task, before, linked, second}
     end
 
-    defp interrupt_export(config, editor, session, task, view) do
+    defp interrupt_export(config, editor, session, task) do
       before = resume_task(session, task)
 
       send_editor_note(
@@ -875,18 +875,53 @@ defmodule NookDesktop.JarvisProfileCreationTest do
         "Cedarhouse garden plan. Transplant the tomato seedlings into larger pots."
       )
 
-      assert {:ok, %{entries: [%{id: original}]}} =
-               H.Session.answer(session.token, "desktop", "cedarhouse")
+      {other, original} = await_editor_task(session, "cedarhouse")
+      refute other == task
+      assert resume_task(session, task).revision == before.revision
+      assert [%{id: ^original}] = resume_task(session, other).originals
+    end
+
+    defp stop_host do
+      assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
+      await_host(fn -> not H.Activity.status().persistence_pending end)
+      stop_supervised!(H.Supervisor)
+      stop_supervised!(Agent)
+    end
+
+    @tag :slow
+    @tag timeout: 150_000
+    test "an exact document continues one inferred task across signed editor bindings and restart" do
+      first = %{"id" => H.id(), "uri" => "file:///synthetic/garden.txt"}
+      second = %{first | "id" => H.id()}
+      config = retained_config(editors: [{first, ["interpret"]}, {second, ["interpret"]}])
+      {_host, session} = start_paired_host(config, :editor)
+      plan = "Cedarhouse garden plan. Transplant the tomato seedlings into larger pots."
+      send_editor_note(config, first, plan)
+      {task, original} = await_editor_task(session, "cedarhouse")
+      before = resume_task(session, task)
+      assert [%{id: ^original}] = before.originals
+      stop_host()
+
+      {_host, reopened} = start_paired_host(config, :editor)
+      send_editor_note(config, second, plan <> " Check transplant drainage before watering.")
+      {continued, next} = await_editor_task(reopened, "drainage")
+      assert continued == task
+      current = resume_task(reopened, task)
+      refute current.revision == before.revision
+      assert [%{id: ^next}, %{id: ^original}] = current.originals
+      assert resume_task(reopened, task, before.cut).originals == before.originals
+      stop_host()
+    end
+
+    defp await_editor_task(session, term) do
+      assert {:ok, %{entries: [%{id: id}]}} = H.Session.answer(session.token, "desktop", term)
+      view = fn -> H.Session.working(session.token, "desktop") end
 
       await_host(
         fn ->
           case view.() do
             {:ok,
-             %{
-               measured: %{"original" => ^original},
-               measured_through: cut,
-               interpreted_through: cut
-             }} ->
+             %{measured: %{"original" => ^id}, measured_through: cut, interpreted_through: cut}} ->
               true
 
             {:ok, %{units: %{"pending" => %{failed: n}}}} when n > 0 ->
@@ -896,21 +931,20 @@ defmodule NookDesktop.JarvisProfileCreationTest do
               false
           end
         end,
-        800
+        900
       )
 
-      assert resume_task(session, task).revision == before.revision
       assert {:ok, %{tasks: tasks}} = view.()
 
-      assert [other] = Enum.reject(tasks, &(&1.id == task))
-      assert [%{id: ^original}] = resume_task(session, other.id).originals
-    end
+      matches =
+        for task <- tasks,
+            Enum.any?(resume_task(session, task.id).claims, fn claim ->
+              Enum.any?(claim.excerpts, &(&1.id == id))
+            end),
+            do: task.id
 
-    defp stop_host do
-      assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
-      await_host(fn -> not H.Activity.status().persistence_pending end)
-      stop_supervised!(H.Supervisor)
-      stop_supervised!(Agent)
+      assert [task] = matches
+      {task, id}
     end
 
     @tag :live
