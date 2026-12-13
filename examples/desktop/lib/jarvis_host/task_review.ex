@@ -208,6 +208,7 @@ defmodule NookDesktop.JarvisHost.TaskReview do
       "<h2>Where to resume</h2>",
       guidance(next),
       "<h2>What changed in this revision</h2>",
+      Enum.find_value(latest, [], &editor_change(&1.excerpts)),
       if(latest == [],
         do: "<p>No current claim comes from this revision.</p>",
         else: claims(latest)
@@ -218,6 +219,54 @@ defmodule NookDesktop.JarvisHost.TaskReview do
       )
     ]
   end
+
+  # Compare the two cited buffers, never a truncated excerpt or a
+  # different document. Citation order need not be chronological.
+  defp editor_change([%{resource: key} = a, %{resource: key} = b]) do
+    if complete_buffer?(a) and complete_buffer?(b) and a.occurred_us != b.occurred_us and
+         a.bytes != b.bytes do
+      {old, new} = if a.occurred_us < b.occurred_us, do: {a, b}, else: {b, a}
+
+      [
+        "<h3>Observed editor changes</h3><p>",
+        time(old.occurred_us),
+        " to ",
+        time(new.occurred_us),
+        ". Removed text is struck through. Added text is underlined.</p><pre>",
+        Enum.map(buffer_diff(old.bytes, new.bytes), &render_change/1),
+        "</pre>"
+      ]
+    end
+  end
+
+  defp editor_change(_), do: nil
+
+  defp complete_buffer?(%{
+         kind: "editor.change",
+         part: "text",
+         fidelity: "source_text",
+         full_bytes: size,
+         extent: [0, size],
+         bytes: bytes
+       }),
+       do: size == byte_size(bytes)
+
+  defp complete_buffer?(_), do: false
+
+  defp buffer_diff(old, new) do
+    split = fn text -> String.split(text, ~r/(\s+)/u, include_captures: true, trim: true) end
+    a = split.(old)
+    b = split.(new)
+
+    # Bound quadratic work on dense text. Fall back to whole-buffer replacement.
+    if length(a) + length(b) <= 512,
+      do: List.myers_difference(a, b),
+      else: [del: [old], ins: [new]]
+  end
+
+  defp render_change({:eq, words}), do: escape(Enum.join(words))
+  defp render_change({:del, words}), do: ["<del>", escape(Enum.join(words)), "</del>"]
+  defp render_change({:ins, words}), do: ["<ins>", escape(Enum.join(words)), "</ins>"]
 
   def claims(items) do
     Enum.map(items, fn %{field: field, value: value} = claim ->

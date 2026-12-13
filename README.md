@@ -325,6 +325,12 @@ The delayed queue case confirms the disposable profile clock through the
 owner interface, starts a second session and links an editor passage to the
 existing task. A second restart checks the new advice and both originals.
 The garden plan must remain searchable and absent from the export evidence.
+A separate case opens a plan through two enrolled editor bindings with the
+same exact document URI, restarting between them. The host assigns a shared
+opaque resource within this enrollment while each binding keeps its own
+permissions and receipts. The test requires the local model to continue one
+task with both originals cited and the console to highlight the new sentence.
+The comparison describes two observed buffers. Saving the file is a separate event.
 The test sends standard LSP notifications for a synthetic URI, closes the
 relay and removes the profile on exit. No editor extension or global
 environment change is required. Run the full host command above or select

@@ -910,6 +910,17 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       refute current.revision == before.revision
       assert [%{id: ^next}, %{id: ^original}] = current.originals
       assert resume_task(reopened, task, before.cut).originals == before.originals
+      start_console()
+
+      page =
+        post_console(reopened, %{
+          "action" => "resume_task",
+          "task" => task,
+          "cut" => "",
+          "through" => ""
+        })
+
+      assert page =~ ~r/<ins>\s*Check transplant drainage before watering\.<\/ins>/
       stop_host()
     end
 

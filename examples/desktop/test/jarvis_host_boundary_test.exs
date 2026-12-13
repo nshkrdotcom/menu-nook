@@ -266,6 +266,48 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     refute TaskReview.guidance(:insufficient) =~ "before retrying"
   end
 
+  test "a revision compares only complete cited buffers of the same document in time order" do
+    alias NookDesktop.JarvisHost.TaskReview
+
+    editor = fn id, time, bytes ->
+      %{
+        id: id,
+        occurred_us: time,
+        bytes: bytes,
+        extent: [0, byte_size(bytes)],
+        full_bytes: byte_size(bytes),
+        resource: "document",
+        kind: "editor.change",
+        fidelity: "source_text",
+        part: "text"
+      }
+    end
+
+    first = editor.("a", 1, "Keep café old")
+    last = editor.("b", 2, "Keep café <new>")
+
+    render = fn prior, revision ->
+      claim = %{
+        field: "activity",
+        value: %{"value" => "Review", "revision" => "r2"},
+        excerpts: [last, prior]
+      }
+
+      IO.iodata_to_binary(
+        TaskReview.resumption(%{revision: revision, claims: [claim], guidance: :insufficient})
+      )
+    end
+
+    html = render.(first, "r2")
+    assert html =~ "<del>old</del>"
+    assert html =~ "<ins>&lt;new&gt;</ins>"
+    refute html =~ "<new>"
+    refute render.(%{first | resource: "other"}, "r2") =~ "<ins>"
+    refute render.(%{first | full_bytes: 9000}, "r2") =~ "<ins>"
+    refute render.(%{first | occurred_us: 2}, "r2") =~ "<ins>"
+    refute render.(first, "r3") =~ "<ins>"
+  end
+
   test "task review distinguishes owner declarations and escapes interpreted content" do
     alias NookDesktop.JarvisHost.TaskReview
 
