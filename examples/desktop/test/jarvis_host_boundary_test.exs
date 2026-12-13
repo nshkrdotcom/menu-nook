@@ -162,6 +162,8 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     assert html =~ "Local results are limited"
     assert html =~ "4 of 6 eligible segments"
     assert html =~ "3 returned source references"
+    assert TaskReview.discovery(:owner_link) =~ "linked by you"
+    assert TaskReview.discovery(:semantic_candidate) =~ "memory search"
     assert html =~ "2 were unavailable or skipped"
     assert html =~ "complete source references"
 

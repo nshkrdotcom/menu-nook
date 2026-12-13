@@ -43,6 +43,10 @@ defmodule NookDesktop.JarvisHost.TaskReview do
     end
   end
 
+  def discovery(:owner_link), do: "Passage linked by you to the recalled task"
+  def discovery(:semantic_candidate), do: "Found by memory search"
+  def discovery(:lexical), do: "Found by local text search"
+
   def coverage(answer) do
     [
       "<p>",

@@ -521,7 +521,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       withdraw_and_check(reopened, config, hd(queued).id, task, before.cut)
     end
 
-    defp retained_config(editors \\ []) do
+    defp retained_config(editors \\ [], memory \\ nil) do
       {model, digest} = NookDesktop.ControlFixture.local_model()
 
       base = %{
@@ -531,17 +531,27 @@ defmodule NookDesktop.JarvisProfileCreationTest do
           qualified_models: [model]
       }
 
+      extra = if memory, do: ["project"], else: []
+
+      if memory do
+        File.write!(
+          Path.join(base.dir, "hindsight.key"),
+          System.fetch_env!("HINDSIGHT_API_TENANT_API_KEY")
+        )
+      end
+
       JournalProfile.configured(base, %{
         "context_model_digest" => digest,
         "retain_desktop_activity" => true,
+        "hindsight" => memory,
         "editors" => editors,
         "source_purposes" => [
           %{
             "stream" => Tuple.to_list(@measured),
-            "purposes" => ["interpret", "answer", "saved_read"]
+            "purposes" => extra ++ ["interpret", "answer", "saved_read"]
           }
           | Enum.map(editors, fn %{"id" => id} ->
-              %{"stream" => ["desktop", id, "editor"], "purposes" => ["saved_read"]}
+              %{"stream" => ["desktop", id, "editor"], "purposes" => extra ++ ["saved_read"]}
             end)
         ]
       })
@@ -550,8 +560,135 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     @tag :slow
     @tag timeout: 120_000
     test "a delayed queue acknowledgement continues the already interpreted retry" do
+      {config, task, before, linked, _} = linked_sessions(nil)
+      stop_host()
+      {_host, reopened} = start_paired_host(config, :disarmed)
+      confirm_fixture_time(reopened)
+      assert resume_task(reopened, task, before.cut).claims == before.claims
+      recovered = resume_task(reopened, task)
+      assert recovered.revision == linked.revision
+      assert recovered.claims == linked.claims
+      assert recovered.guidance == :review_resource
+      assert length(recovered.originals) == length(before.originals) + 1
+      assert [%{kind: "editor.change"} | _] = recovered.originals
+    end
+
+    @question "Which submission awaited processing? What reconciliation remains?"
+
+    @tag :hindsight
+    @tag timeout: 420_000
+    test "paired memory distinguishes direct recall from locally linked evidence across sessions" do
+      memory = %{
+        "image" => System.fetch_env!("TRIAL_BUILD"),
+        "openapi" => System.fetch_env!("TRIAL_SPEC")
+      }
+
+      {config, task, _, linked, session} = linked_sessions(memory)
+      assert {:ok, %{entries: []}} = H.Session.answer(session.token, "desktop", @question)
+      select_claim(session, task, linked, "resource")
+      answer = await_memory(session, 2, 150)
+      assert Enum.any?(answer.entries, &(&1.discovery == :semantic_candidate))
+
+      assert Enum.all?(answer.entries, fn
+               %{discovery: :semantic_candidate} -> true
+               %{discovery: :owner_link, kind: "editor.change"} -> true
+               _ -> false
+             end)
+
+      expected =
+        for c <- linked.claims, c.field in ["activity", "resource"], e <- c.excerpts, do: e.id
+
+      report_recall(@question, answer)
+
+      for question <- [
+            "Which submission awaited processing?",
+            "What reconciliation remains?",
+            "How should I balance the batch before another attempt?",
+            "Where do penguins nest?"
+          ] do
+        assert {:ok, result} = H.Session.semantic_answer(session.token, "desktop", question)
+        report_recall(question, result)
+      end
+
+      check_memory_removal(config, task, linked, session)
+
+      assert Enum.sort(Enum.map(answer.entries, & &1.id)) == Enum.sort(expected),
+             "Recalled #{inspect(Enum.map(answer.entries, & &1.kind))} across #{inspect(answer.memory_coverage)}"
+    end
+
+    defp report_recall(question, result) do
+      hits = Enum.map(result.entries, &{&1.discovery, &1.kind})
+      IO.puts("#{question} #{inspect(hits)} #{inspect(result.memory_coverage)}")
+    end
+
+    defp check_memory_removal(config, task, linked, session) do
+      correction = %{field: "resource", value: "These notes belong to a different export"}
+
+      assert {:ok, _} =
+               H.Session.correct_task(session.token, "desktop", task, linked.revision, correction)
+
+      assert {:ok, %{entries: remaining, memory_coverage: %{eligible: 1}}} =
+               H.Session.semantic_answer(session.token, "desktop", @question)
+
+      assert length(remaining) == 2
+      refute Enum.any?(remaining, &(&1.kind == "editor.change"))
+      await_banks(session, ["retired", 1], 45)
+      stop_host()
+      {_host, stopped} = start_paired_host(config, :disarmed)
+      confirm_fixture_time(stopped)
+      assert {:ok, preview} = H.Session.forget_preview(stopped.token, hd(remaining).id)
+      assert :ok = H.Session.forget_confirm(stopped.token, preview.id)
+      stop_supervised!(H.Supervisor)
+      stop_supervised!(Agent)
+      {_host, fresh} = start_paired_host(config, :editor)
+
+      assert {:ok, %{entries: [], memory: :no_eligible_generation}} =
+               H.Session.semantic_answer(fresh.token, "desktop", @question)
+
+      await_banks(fresh, ["retired", 2], 45)
+    end
+
+    defp select_claim(session, task, view, field) do
+      claim = Enum.find(view.claims, &(&1.field == field))
+
+      assert {:ok, %{selection: _}} =
+               H.Session.select_memory(
+                 session.token,
+                 "desktop",
+                 task,
+                 view.revision,
+                 claim.artifact
+               )
+    end
+
+    defp await_memory(session, count, attempts) do
+      await_banks(session, ["ready", count], attempts)
+
+      assert {:ok, %{memory: :available, memory_coverage: %{queried: ^count}} = answer} =
+               H.Session.semantic_answer(session.token, "desktop", @question)
+
+      answer
+    end
+
+    defp await_banks(session, expected, attempts) do
+      assert {:ok, view} = H.Session.working(session.token, "desktop")
+
+      cond do
+        expected in view.memory ->
+          :ok
+
+        attempts == 0 ->
+          flunk("Expected #{inspect(expected)} in #{inspect(view.memory)}")
+
+        true ->
+          Process.sleep(1000)
+          await_banks(session, expected, attempts - 1)
+      end
+    end
+
+    defp linked_sessions(memory) do
       editor = %{"id" => H.id(), "uri" => "file:///synthetic/export-notes.txt"}
-      config = retained_config([editor])
+      config = retained_config([editor], memory)
       {host, session} = start_paired_host(config, :split)
       view = fn -> H.Session.working(session.token, "desktop") end
 
@@ -590,6 +727,12 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
       assert List.last(retry).id == hd(queued).id
       before = resume_task(session, task)
+
+      if memory do
+        select_claim(session, task, before, "activity")
+        assert %{entries: [_, _]} = await_memory(session, 1, 150)
+      end
+
       stop_host()
       {_host, second} = start_paired_host(config, :editor)
       note = "Reconcile the atlasbatch export before retrying."
@@ -600,16 +743,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
       assert resume_task(second, task).revision == before.revision
       linked = link_editor_evidence(second, task)
-      stop_host()
-      {_host, reopened} = start_paired_host(config, :disarmed)
-      confirm_fixture_time(reopened)
-      assert resume_task(reopened, task, before.cut).claims == before.claims
-      recovered = resume_task(reopened, task)
-      assert recovered.revision == linked.revision
-      assert recovered.claims == linked.claims
-      assert recovered.guidance == :review_resource
-      assert length(recovered.originals) == length(before.originals) + 1
-      assert [%{kind: "editor.change"} | _] = recovered.originals
+      {config, task, before, linked, second}
     end
 
     defp stop_host do

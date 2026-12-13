@@ -316,6 +316,13 @@ relay and removes the profile on exit. No editor extension or global
 environment change is required. Run the full host command above or select
 the case by its name in `test/jarvis_profile_creation_test.exs`.
 
+For the optional Hindsight comparison, use the same shell and stage, save
+`$stage = (Get-Location).Path` and change to the paired Jarvis root. Run
+`uv run --locked --script scripts/qualify_hindsight.py --desktop-stage $stage`.
+To keep output across an interrupted console, set `$log = (Resolve-Path '../../../').Path + '/paired-hindsight.log'` in the staged desktop directory before changing to Jarvis. Append `2>&1 | Tee-Object -FilePath $log` to the uv command. This overwrites only the ignored trial log under Menu Nook `out`.
+Jarvis `docs/QUALIFICATION.md` lists the locked service, disposable database,
+test-only key, cleanup and cache requirements. Keep port 8888 free.
+
 Ollama may keep the already installed model in memory until its normal idle
 timeout. The test leaves the installed profile and the interactive desktop untouched.
 

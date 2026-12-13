@@ -519,7 +519,7 @@ defmodule NookDesktop.JarvisHost.Console do
           " · ",
           e(Map.get(row, :fidelity, "unknown")),
           " · ",
-          e(row.discovery),
+          TaskReview.discovery(row.discovery),
           "</summary><pre>",
           e(row.bytes),
           "</pre>",
