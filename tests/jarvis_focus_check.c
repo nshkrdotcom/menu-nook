@@ -67,7 +67,7 @@ static BOOL reply(void)
 {
     char request[JARVIS_OBSERVE_REQUEST], response[JARVIS_OBSERVE_REPLY];
     JarvisObserve frame;
-    DWORD length, size;
+    DWORD length, size = 0;
     if (fread(&length, sizeof(length), 1, stdin) != 1) return FALSE;
     length = _byteswap_ulong(length);
     if (!length || length >= sizeof(request) || fread(request, 1, length, stdin) != length) return FALSE;
@@ -79,9 +79,13 @@ static BOOL reply(void)
             if (strcmp(request, "pair")) jarvis_native_toggle_pause();
             char digest[65];
             char new_code[33];
-            if (editor_only && !random_hex(new_code, 16)) return FALSE;
-            if (!mac(NULL, editor_only ? new_code : fixture.boot, digest)) return FALSE;
-            if (editor_only) memcpy(response, new_code, 32);
+            BOOL rearm = editor_only || defer_queue;
+            if (rearm && !random_hex(new_code, 16)) return FALSE;
+            if (!mac(NULL, rearm ? new_code : fixture.boot, digest)) return FALSE;
+            if (rearm) {
+                memcpy(response, new_code, 32);
+                size = 32;
+            }
             EnterCriticalSection(&guard);
             watch.epoch = revision;
             memcpy(pair_id, digest, 32);
@@ -104,8 +108,7 @@ static BOOL reply(void)
             LeaveCriticalSection(&guard);
             if (!cleared) return FALSE;
         } else return FALSE;
-        if (!strcmp(request, "editor")) size = 32;
-        else { response[0] = '+'; size = 1; }
+        if (!size) { response[0] = '+'; size = 1; }
     } else if (!observation_answer(&delivery, request, length, response, &size, &frame, last_key))
         return FALSE;
     length = _byteswap_ulong(size);
@@ -126,7 +129,8 @@ static BOOL start_journal(void)
         DWORD size = _byteswap_ulong(32);
         if (fwrite(&size, 1, 4, stdout) != 4 || fwrite(boot, 1, 32, stdout) != 32 ||
             fflush(stdout) || !reply()) return FALSE;
-        if (jarvis_native_paused() || editor_only) {
+        while (jarvis_native_paused()) if (!reply()) return FALSE;
+        if (editor_only) {
             while (reply()) {}
             return FALSE;
         }

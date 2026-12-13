@@ -490,7 +490,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
     @tag :live
     test "an unavailable pinned model leaves the Windows episode visible and pending" do
-      config = retained_config([], nil, {"qwen3:14b", String.duplicate("0", 64)})
+      config = retained_config(identity: {"qwen3:14b", String.duplicate("0", 64)})
       {_host, session} = start_paired_host(config)
       view = fn -> H.Session.working(session.token, "desktop") end
 
@@ -582,12 +582,12 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       withdraw_and_check(reopened, config, hd(queued).id, task, before.cut)
     end
 
-    defp retained_config(
-           editors \\ [],
-           memory \\ nil,
-           identity \\ NookDesktop.ControlFixture.local_model()
-         ) do
-      {model, digest} = identity
+    defp retained_config(options \\ []) do
+      {model, digest} =
+        Keyword.get_lazy(options, :identity, &NookDesktop.ControlFixture.local_model/0)
+
+      memory = options[:memory]
+      editors = Keyword.get(options, :editors, [])
 
       base = %{
         fixture("Menu Nook/Jarvis")
@@ -609,14 +609,14 @@ defmodule NookDesktop.JarvisProfileCreationTest do
         "context_model_digest" => digest,
         "retain_desktop_activity" => true,
         "hindsight" => memory,
-        "editors" => editors,
+        "editors" => Enum.map(editors, &elem(&1, 0)),
         "source_purposes" => [
           %{
             "stream" => Tuple.to_list(@measured),
             "purposes" => extra ++ ["interpret", "answer", "saved_read"]
           }
-          | Enum.map(editors, fn %{"id" => id} ->
-              %{"stream" => ["desktop", id, "editor"], "purposes" => extra ++ ["saved_read"]}
+          | Enum.map(editors, fn {%{"id" => id}, purposes} ->
+              %{"stream" => ["desktop", id, "editor"], "purposes" => ["saved_read" | purposes]}
             end)
         ]
       })
@@ -624,8 +624,9 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
     @tag :slow
     @tag timeout: 120_000
-    test "a delayed queue acknowledgement continues the already interpreted retry" do
-      {config, task, before, linked, _} = linked_sessions(nil)
+    test "a delayed queue acknowledgement resumes the retry across an unrelated editor interruption" do
+      diversion = %{"id" => H.id(), "uri" => "file:///synthetic/garden.txt"}
+      {config, task, before, linked, _} = linked_sessions(nil, diversion)
       stop_host()
       {_host, reopened} = start_paired_host(config, :disarmed)
       confirm_fixture_time(reopened)
@@ -641,6 +642,11 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       assert recovered.guidance == :review_resource
       assert length(recovered.originals) == length(before.originals) + 1
       assert [%{kind: "editor.change"} | _] = recovered.originals
+
+      assert {:ok, %{entries: [%{id: unrelated}]}} =
+               H.Session.answer(reopened.token, "desktop", "cedarhouse")
+
+      refute Enum.any?(recovered.originals, &(&1.id == unrelated))
 
       page =
         post_console(reopened, %{
@@ -776,9 +782,11 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       end
     end
 
-    defp linked_sessions(memory) do
+    defp linked_sessions(memory, diversion \\ nil) do
       editor = %{"id" => H.id(), "uri" => "file:///synthetic/export-notes.txt"}
-      config = retained_config([editor], memory)
+      notes = {editor, if(memory, do: ["project"], else: [])}
+      editors = if diversion, do: [notes, {diversion, ["interpret"]}], else: [notes]
+      config = retained_config(editors: editors, memory: memory)
       {host, session} = start_paired_host(config, :split)
       view = fn -> H.Session.working(session.token, "desktop") end
 
@@ -793,6 +801,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       )
 
       assert {:ok, %{tasks: [%{id: task, claims: [stage]}]}} = view.()
+      if diversion, do: interrupt_export(config, diversion, session, task, view)
       assert "+" = native_command(host, "acknowledge")
 
       await_host(
@@ -810,7 +819,8 @@ defmodule NookDesktop.JarvisProfileCreationTest do
         800
       )
 
-      assert {:ok, %{tasks: [%{id: ^task, claims: [%{field: "activity"}, ^stage]}]}} = view.()
+      assert {:ok, %{tasks: tasks}} = view.()
+      assert %{claims: [%{field: "activity"}, ^stage]} = Enum.find(tasks, &(&1.id == task))
 
       assert %{guidance: :check_queue, claims: [%{excerpts: queued}, %{excerpts: retry}]} =
                resume_task(session, task)
@@ -836,6 +846,46 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       {config, task, before, linked, second}
     end
 
+    defp interrupt_export(config, editor, session, task, view) do
+      before = resume_task(session, task)
+
+      send_editor_note(
+        config,
+        editor,
+        "Cedarhouse garden plan. Transplant the tomato seedlings into larger pots."
+      )
+
+      assert {:ok, %{entries: [%{id: original}]}} =
+               H.Session.answer(session.token, "desktop", "cedarhouse")
+
+      await_host(
+        fn ->
+          case view.() do
+            {:ok,
+             %{
+               measured: %{"original" => ^original},
+               measured_through: cut,
+               interpreted_through: cut
+             }} ->
+              true
+
+            {:ok, %{units: %{"pending" => %{failed: n}}}} when n > 0 ->
+              flunk("Editor interpretation failed")
+
+            _ ->
+              false
+          end
+        end,
+        800
+      )
+
+      assert resume_task(session, task).revision == before.revision
+      assert {:ok, %{tasks: tasks}} = view.()
+
+      assert [other] = Enum.reject(tasks, &(&1.id == task))
+      assert [%{id: ^original}] = resume_task(session, other.id).originals
+    end
+
     defp stop_host do
       assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
       await_host(fn -> not H.Activity.status().persistence_pending end)
@@ -846,7 +896,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     @tag :live
     test "signed editor relay indexes a fresh document through the automatic reader" do
       editor = %{"id" => H.id(), "uri" => "file:///synthetic/export-notes.txt"}
-      config = retained_config([editor])
+      config = retained_config(editors: [{editor, []}])
       {_host, session} = start_paired_host(config, :editor)
       note = "Reconcile the atlasbatch export before retrying."
       send_editor_note(config, editor, note)
@@ -1036,10 +1086,10 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
     defp start_paired_host(config, mode \\ :armed)
 
-    defp start_paired_host(config, :editor) do
+    defp start_paired_host(config, mode) when mode in [:editor, :split] do
       {host, stopped} = start_paired_host(config, :disarmed)
       confirm_fixture_time(stopped)
-      code = native_command(host, "editor")
+      code = native_command(host, Atom.to_string(mode))
       assert byte_size(code) == 32
       await_host(fn -> match?(%{live: true, transport_paused: false}, H.Activity.status()) end)
       {host, await_pair(code, 80)}
@@ -1075,7 +1125,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       assert "+" =
                native_command(
                  host,
-                 %{armed: "resume", disarmed: "pair", split: "split"}[mode]
+                 %{armed: "resume", disarmed: "pair"}[mode]
                )
 
       if mode != :disarmed,
