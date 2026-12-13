@@ -82,9 +82,16 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
 
   test "wire authenticates direction, version, fresh challenge and exact fields" do
     challenge = String.duplicate("e", 32)
-    body = "J4 N #{@host} 1 #{@boot} #{challenge} 7 arming"
+    counts = "ffffffff" <> String.duplicate("00000000", 19) <> "00000003"
+    body = "J4 N #{@host} 1 #{@boot} #{challenge} 7 arming #{counts}"
     check = fn raw -> Wire.response(@key, @host, 1, @boot, challenge, raw) end
-    assert {:ok, %{state: :arming, epoch: 7}} = check.(frame(body))
+
+    assert {:ok,
+            %{
+              state: :arming,
+              epoch: 7,
+              metrics: %{"focus_changes" => 4_294_967_295, "retained_depth" => 3}
+            }} = check.(frame(body))
 
     for bad <- [
           String.replace(body, "J4 N", "J2 N"),
@@ -93,6 +100,9 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
           String.replace(body, challenge, @boot),
           body <> " alias",
           body <> " ",
+          body <> "0",
+          String.replace(body, counts, "00"),
+          String.replace(body, counts, String.upcase(counts)),
           String.replace(body, "arming", "active")
         ] do
       assert {:error, :invalid_frame} = check.(frame(bad))

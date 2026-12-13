@@ -53,6 +53,25 @@ typedef struct {
     uint64_t lost_at;
 } ActionQueue;
 static ActionQueue invocations, retained;
+static volatile LONG metrics[STAT_COUNT];
+
+void jarvis_count(ActivityMetric metric)
+{
+    InterlockedIncrement(&metrics[metric]);
+}
+
+/* Counters are cumulative for this tray process. Sample queue depths under
+   the existing guard. No allocation or I/O in a UI Automation callback. */
+static void sample_metrics(char *out)
+{
+    static const char hex_digits[] = "0123456789abcdef";
+    for (int i = 0; i < STAT_COUNT; ++i) {
+        DWORD value = i == STAT_LIVE_DEPTH ? invocations.count :
+            i == STAT_RETAINED_DEPTH ? retained.count : (DWORD)InterlockedCompareExchange(&metrics[i], 0, 0);
+        for (int shift = 28; shift >= 0; shift -= 4) *out++ = hex_digits[(value >> shift) & 15];
+    }
+    *out = 0;
+}
 static BOOL retaining;
 
 static void set_retention_locked(BOOL enabled_for_arm)
@@ -343,8 +362,10 @@ static BOOL answer(char *request, DWORD len, char response[FRAME])
     }
     last_exchange = now;
     const char *state = !unlocked ? "locked" : arm_until ? "arming" : paused ? "disarmed" : "armed";
-    HRESULT formatted = StringCchPrintfA(body, ARRAYSIZE(body), "J4 N %s %llu %s %s %llu %s",
-        host_session, (unsigned long long)f.sequence, boot, f.challenge, revision, state);
+    char counts[STAT_COUNT * 8 + 1];
+    sample_metrics(counts);
+    HRESULT formatted = StringCchPrintfA(body, ARRAYSIZE(body), "J4 N %s %llu %s %s %llu %s %s",
+        host_session, (unsigned long long)f.sequence, boot, f.challenge, revision, state, counts);
     LeaveCriticalSection(&guard);
     ok = SUCCEEDED(formatted) && mac(key, body, expected) &&
         SUCCEEDED(StringCchPrintfA(response, FRAME, "%s %s\n", body, expected));
@@ -551,9 +572,9 @@ static BOOL window_identity(HWND window, const JarvisObserve *f, const char *key
 
 static void enqueue_invocation(ActionQueue *q, const Invocation *event)
 {
-    if (q->lost_at) return;
-    if (q->count == ARRAYSIZE(q->items)) {
-        q->lost_at = event->utc;
+    if (q->lost_at || q->count == ARRAYSIZE(q->items)) {
+        jarvis_count(STAT_OVERFLOW);
+        if (!q->lost_at) q->lost_at = event->utc;
         return;
     }
     unsigned tail = (q->start + q->count) % ARRAYSIZE(q->items);
@@ -564,7 +585,11 @@ static void enqueue_invocation(ActionQueue *q, const Invocation *event)
 static void accept_action_locked(const Invocation *event, BOOL eligible)
 {
     enqueue_invocation(&invocations, event);
-    if (eligible && retaining) enqueue_invocation(&retained, event);
+    jarvis_count(STAT_ACTIONS);
+    if (eligible && retaining) {
+        jarvis_count(STAT_RETAINED);
+        enqueue_invocation(&retained, event);
+    }
 }
 
 static void remove_head(ActionQueue *q)
@@ -664,16 +689,17 @@ static void observed_action(const ActivityWindow *binding, ActivityRole role, co
         memcpy(key, last_key, sizeof(key));
     }
     LeaveCriticalSection(&guard);
-    if (!active) return;
+    if (!active) { jarvis_count(STAT_STALE); return; }
     Invocation event = {0};
     event.role = role;
     BOOL ok = current_window(binding) &&
         identify_action(binding, ids, count, &f, key, &event);
     SecureZeroMemory(key, sizeof(key));
-    if (!ok || !current_window(binding)) return;
+    if (!ok || !current_window(binding)) { jarvis_count(STAT_STALE); return; }
     EnterCriticalSection(&guard);
     expire_locked(GetTickCount64());
     if (unlocked && !paused && !arm_until && f.epoch == revision) accept_action_locked(&event, eligible);
+    else jarvis_count(STAT_STALE);
     LeaveCriticalSection(&guard);
 }
 
@@ -722,8 +748,10 @@ static void CALLBACK foreground_changed(HWINEVENTHOOK hook, DWORD event, HWND wi
                                         LONG object, LONG child, DWORD thread, DWORD time)
 {
     (void)object; (void)child; (void)thread; (void)time;
-    if (hook == focus_hook && event == EVENT_SYSTEM_FOREGROUND && window)
+    if (hook == focus_hook && event == EVENT_SYSTEM_FOREGROUND && window) {
+        jarvis_count(STAT_FOCUS_CHANGES);
         record_foreground(window, focus_epoch);
+    }
 }
 
 static void track_foreground(ULONGLONG epoch)
@@ -735,6 +763,7 @@ static void track_foreground(ULONGLONG epoch)
     if (epoch)
         focus_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
             NULL, foreground_changed, 0, 0, WINEVENT_OUTOFCONTEXT);
+    if (epoch && !focus_hook) jarvis_count(STAT_HOOK_ERRORS);
 }
 
 static BOOL observation_answer(JarvisDelivery *delivery, char *request, DWORD len,
@@ -806,9 +835,10 @@ static void save_action(JarvisDelivery *d, ULONGLONG epoch)
         *event.window ? event.window : NULL, event.role, *event.target ? event.target : NULL, event.utc);
     if (n && delivery_save(d, d->next, 1, (const unsigned char *)bytes, (uint32_t)n)) {
         EnterCriticalSection(&guard);
+        jarvis_count(STAT_SAVED);
         if (retaining && epoch == revision && retained.count) remove_head(&retained);
         LeaveCriticalSection(&guard);
-    }
+    } else jarvis_count(STAT_SAVE_ERRORS);
     SecureZeroMemory(bytes, sizeof(bytes));
 }
 
@@ -913,6 +943,7 @@ BOOL jarvis_native_start(HWND window)
     automation = (ActivityMonitor){stop_event, active_window, observed_action};
     observation_thread = CreateThread(NULL, 0, observation_server, NULL, 0, NULL);
     automation_thread = CreateThread(NULL, 0, jarvis_uia_monitor, &automation, 0, NULL);
+    if (!automation_thread) jarvis_count(STAT_UIA_ERRORS);
     (void)window; /* tray owns WTS registration and watchdog */
     return TRUE;
 }

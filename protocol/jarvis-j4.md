@@ -11,10 +11,22 @@ Positive decimals are canonical signed int64 values.
 
 ```
 J4 H host seq boot challenge verb epoch_arg
-J4 N host seq boot challenge epoch state
+J4 N host seq boot challenge epoch state counts
 J4 H host seq boot challenge card epoch state revision project review label text
 J4 N host seq boot challenge epoch card revision accepted
 ```
+
+The authenticated state reply ends its body with 21 fixed-width unsigned
+32-bit values, each eight lowercase hex digits, high digit first, concatenated
+in this order.
+
+```
+focus_changes hook_errors uia_errors subscribed subscription_errors status_errors invocations statuses unrecognized_status wrong_process unsupported_control protected_control invalid_identity stale actions retained overflow saved save_errors live_depth retained_depth
+```
+
+The final two fields are queue depths. Other fields count since tray start
+and wrap modulo 2^32. Counts are observational and confer no authority.
+The card acknowledgement is unchanged.
 
 Hello uses a zero boot and argument 0. Poll uses the returned boot and 0.
 Only confirm_arm with the arming epoch completes the handshake. Disarm sends
@@ -33,7 +45,8 @@ During maintenance the host sends disarm instead of poll.
 Open Jarvis goes directly to the loopback console. Local GET requests share
 a form session tied to the current desktop binding. It ends on lock,
 disconnect or epoch change. POST requires same-origin and a fresh form.
-The J4 channel does not transmit activity, notifications or source content.
+The counters carry no individual activity, notifications or source content.
+
 ### V1-D003 native Git completion and failure reporting
 
 For Git helper commands, success requires both complete stdout EOF and a

@@ -16,9 +16,8 @@ defmodule NookDesktop.JarvisHost.Trace do
   def snapshot(limit \\ 256) do
     processes =
       for {label, name} <- [
-            {"runtime", NookDesktop.Jarvis},
-            {"checkout", H.Checkout},
-            {"registry", H.Registry},
+            {"profile_owner", H.ProfileOwner},
+            {"source_manager", H.SourceManager},
             {"activity", H.Activity},
             {"session", H.Session},
             {"trace", Jarvis.Diagnostics}
@@ -26,7 +25,9 @@ defmodule NookDesktop.JarvisHost.Trace do
           into: %{},
           do: {label, Jarvis.Diagnostics.process_health(name)}
 
-    Jarvis.Diagnostics.snapshot(limit) |> Map.put("processes", processes)
+    Jarvis.Diagnostics.snapshot(limit)
+    |> Map.put("processes", processes)
+    |> Map.put("desktop", H.DesktopTrace.snapshot())
   end
 
   @doc false

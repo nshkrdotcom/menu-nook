@@ -41,10 +41,14 @@ class Listener final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
         BOOL password = TRUE;
         CONTROLTYPEID type = 0;
         int pid = 0;
-        if (!sender || FAILED(sender->get_CachedProcessId(&pid)) || (DWORD)pid != window_.process ||
-            FAILED(sender->get_CachedControlType(&type)) || !actionable(type) ||
-            FAILED(sender->get_CachedIsPassword(&password)) || password) return;
+        if (!sender || FAILED(sender->get_CachedProcessId(&pid)) || (DWORD)pid != window_.process)
+            return jarvis_count(STAT_WRONG_PROCESS);
+        if (FAILED(sender->get_CachedControlType(&type)) || !actionable(type))
+            return jarvis_count(STAT_UNSUPPORTED_CONTROL);
+        if (FAILED(sender->get_CachedIsPassword(&password)) || password)
+            return jarvis_count(STAT_PROTECTED_CONTROL);
 
+        bool valid = false;
         VARIANT id;
         VariantInit(&id);
         if (SUCCEEDED(sender->GetCachedPropertyValue(UIA_RuntimeIdPropertyId, &id)) &&
@@ -52,13 +56,16 @@ class Listener final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
             ULONG count = id.parray->rgsabound[0].cElements;
             void *data = nullptr;
             if (count && count <= 32 && SUCCEEDED(SafeArrayAccessData(id.parray, &data))) {
+                valid = true;
                 AcquireSRWLockShared(&lock_);
                 if (observed_) observed_(&window_, role, static_cast<int *>(data), count);
+                else jarvis_count(STAT_STALE);
                 ReleaseSRWLockShared(&lock_);
                 SafeArrayUnaccessData(id.parray);
             }
         }
         VariantClear(&id);
+        if (!valid) jarvis_count(STAT_INVALID_IDENTITY);
     }
 
 public:
@@ -72,15 +79,22 @@ public:
     }
     HRESULT STDMETHODCALLTYPE HandleAutomationEvent(IUIAutomationElement *sender, EVENTID event) override
     {
-        if (event == UIA_Invoke_InvokedEventId) publish(sender, ACT_INVOKE);
+        if (event == UIA_Invoke_InvokedEventId) {
+            jarvis_count(STAT_INVOCATIONS);
+            publish(sender, ACT_INVOKE);
+        }
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE HandlePropertyChangedEvent(IUIAutomationElement *sender,
         PROPERTYID property, VARIANT change) override
     {
         ActivityRole role;
-        if (property == UIA_ItemStatusPropertyId && change.vt == VT_BSTR &&
-            jarvis_uia_status(change.bstrVal, SysStringLen(change.bstrVal), &role)) publish(sender, role);
+        if (property == UIA_ItemStatusPropertyId) {
+            jarvis_count(STAT_STATUSES);
+            if (change.vt == VT_BSTR && jarvis_uia_status(change.bstrVal, SysStringLen(change.bstrVal), &role))
+                publish(sender, role);
+            else jarvis_count(STAT_UNRECOGNIZED_STATUS);
+        }
         return S_OK;
     }
 };
@@ -104,17 +118,23 @@ DWORD monitor(const ActivityMonitor& input)
         ActivityWindow window = {};
         if (!input.current(&window)) continue;
         ComPtr<IUIAutomationElement> root;
-        if (FAILED(uia->ElementFromHandle(window.window, &root)) || !root) continue;
+        if (FAILED(uia->ElementFromHandle(window.window, &root)) || !root) {
+            jarvis_count(STAT_UIA_ERRORS);
+            continue;
+        }
         auto listener = Make<Listener>(window, input.observed);
         if (!listener) return 1;
         if (FAILED(uia->AddAutomationEventHandler(UIA_Invoke_InvokedEventId, root.Get(),
             TreeScope_Subtree, cache.Get(), listener.Get()))) {
+            jarvis_count(STAT_SUBSCRIPTION_ERRORS);
             listener->close();
             continue;
         }
+        jarvis_count(STAT_SUBSCRIBED);
         PROPERTYID status = UIA_ItemStatusPropertyId;
         bool subscribed = SUCCEEDED(uia->AddPropertyChangedEventHandlerNativeArray(root.Get(),
             TreeScope_Subtree, cache.Get(), listener.Get(), &status, 1));
+        if (!subscribed) jarvis_count(STAT_STATUS_ERRORS);
         ActivityWindow now = {};
         while (WaitForSingleObject(input.stop, 100) == WAIT_TIMEOUT &&
                input.current(&now) && same_window(window, now)) {}
@@ -128,8 +148,12 @@ DWORD monitor(const ActivityMonitor& input)
 
 DWORD WINAPI jarvis_uia_monitor(void *param)
 {
-    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
+        jarvis_count(STAT_UIA_ERRORS);
+        return 1;
+    }
     DWORD result = monitor(*static_cast<ActivityMonitor *>(param));
+    if (result) jarvis_count(STAT_UIA_ERRORS);
     CoUninitialize();
     return result;
 }

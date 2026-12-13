@@ -142,6 +142,7 @@ defmodule NookDesktop.JarvisHost.Supervisor do
   def init(%{journal_format: 1} = config) do
     children = [
       {Jarvis.Diagnostics, []},
+      {H.DesktopTrace, config: config},
       {H.ProfileOwner, config},
       {DynamicSupervisor, strategy: :one_for_one, name: H.SourceSupervisor},
       {H.SourceManager, config},

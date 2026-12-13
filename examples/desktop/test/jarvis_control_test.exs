@@ -121,7 +121,7 @@ defmodule NookDesktop.JarvisControlTest do
             "1 armed"
         end
 
-      body = "J4 N #{host} #{seq} #{boot} #{challenge} #{tail}"
+      body = "J4 N #{host} #{seq} #{boot} #{challenge} #{ControlFixture.tail(verb, tail)}"
       {:ok, body <> " " <> H.Wire.mac(key, body) <> "\n"}
     end
 
@@ -357,7 +357,7 @@ defmodule NookDesktop.JarvisControlTest do
             "7 card #{revision} accepted"
         end
 
-      body = "J4 N #{host} #{seq} #{boot} #{challenge} #{tail}"
+      body = "J4 N #{host} #{seq} #{boot} #{challenge} #{ControlFixture.tail(verb, tail)}"
       {:ok, body <> " " <> H.Wire.mac(key, body) <> "\n"}
     end
 
@@ -442,7 +442,7 @@ defmodule NookDesktop.JarvisControlTest do
         ["J4", "H", host, seq, _, challenge, verb | _] ->
           tail = control_reply(verb, request)
 
-          body = "J4 N #{host} #{seq} #{boot} #{challenge} #{tail}"
+          body = "J4 N #{host} #{seq} #{boot} #{challenge} #{ControlFixture.tail(verb, tail)}"
           {:ok, body <> " " <> H.Wire.mac(key, body) <> "\n"}
 
         ["J5", "H", host, ^boot, "7", seq, "live", pos, "0", "0", "0", _] ->

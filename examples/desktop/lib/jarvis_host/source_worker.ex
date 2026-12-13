@@ -44,8 +44,13 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
       send(self(), :read)
       {:noreply, %{s | lease: lease, cursor: cursor, adapter_state: adapter_state}}
     else
-      {:error, :busy} -> later(s, :open, 100, :busy)
-      _ -> {:stop, :normal, s}
+      {:error, :busy} ->
+        H.DesktopTrace.source(s.key, {:error, :busy})
+        later(s, :open, 100, :busy)
+
+      error ->
+        H.DesktopTrace.source(s.key, error)
+        {:stop, :normal, s}
     end
   end
 
@@ -54,12 +59,16 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
 
     case Jarvis.reserve_page(s.gate, s.lease, s.spec) do
       {:ok, ticket} ->
-        read(s, ticket) |> schedule()
+        {outcome, _} = result = read(s, ticket)
+        H.DesktopTrace.source(s.key, outcome)
+        schedule(result)
 
       {:error, :busy} ->
+        H.DesktopTrace.source(s.key, {:error, :busy})
         later(s, :read, 100, :busy)
 
       {:error, :capacity} ->
+        H.DesktopTrace.source(s.key, {:error, :capacity})
         later(s, :read, 1000, :capacity)
 
       _ ->
@@ -94,6 +103,7 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
 
     case Jarvis.observe_live(s.gate, ticket, first, packet) do
       {:ok, %{status: :volatile, first_seq: ^first, next_seq: seq}} ->
+        H.DesktopTrace.source(s.key, {:live, packet})
         {{:ok, :volatile}, %{s | cursor: %{s.cursor | next_seq: seq}, adapter_state: next}}
 
       error ->
@@ -132,6 +142,7 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
            Jarvis.admit(s.gate, ticket, page.first, page.previous, page.following, page.items),
          {:ok, cursor} <- Jarvis.Contracts.RetainedReceipt.advance(receipt, page, s.cursor),
          {:ok, next} <- s.source.adapter.ack(s.adapter_state, page) do
+      H.DesktopTrace.source(s.key, {:page, length(page.items)})
       {{:ok, receipt.status}, %{s | adapter_state: next, cursor: cursor}}
     else
       error -> {error, s}

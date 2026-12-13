@@ -437,8 +437,24 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       await_host(fn -> match?({:ok, %{entries: [_, _, _, _]}}, search.()) end)
       assert {:ok, %{entries: hits}} = search.()
       assert Enum.all?(hits, &(JSON.decode!(&1.bytes)["window"] == a))
+
+      await_host(fn ->
+        match?(
+          %{
+            state: :armed,
+            native: %{"actions" => 4, "saved" => 4},
+            host: %{invoke: 2, blocker: 1, queue_ack: 1}
+          },
+          H.Trace.snapshot()["desktop"]
+        )
+      end)
+
+      %{native: native, host: host_counts} = H.DesktopTrace.snapshot()
+      assert native["invocations"] >= 2 and native["statuses"] >= 2
+      assert host_counts.items >= 4 and host_counts.pages > 0
       assert "+" = native_command(host, "lock")
       await_host(fn -> match?({:error, _}, activity.()) end)
+      await_host(fn -> H.DesktopTrace.snapshot().state == :locked end)
 
       await_host(fn ->
         match?(%{transport_paused: true, persistence_pending: false}, H.Activity.status())
@@ -528,6 +544,13 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       start_console()
       page = console_page(session)
       assert page =~ "Control reported queued"
+
+      assert Enum.any?(
+               H.Trace.snapshot()["events"],
+               &(&1["event"] == "inference_finished" and
+                   &1["reason"] == "model_identity_unavailable")
+             )
+
       assert page =~ "4 observations pending interpretation"
       assert page =~ "last interpretation attempt failed for 4"
       assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
@@ -558,6 +581,12 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       )
 
       assert {:ok, %{tasks: [%{id: task}]}} = view.()
+
+      assert Enum.any?(
+               H.Trace.snapshot()["events"],
+               &(&1["event"] == "interpretation_finished" and &1["task_revisions"] == 1)
+             )
+
       before = resume_task(session, task)
       assert before.guidance == :check_queue
 

@@ -5,6 +5,17 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* The order is the J4 counter layout. Only counts cross this boundary. */
+typedef enum {
+    STAT_FOCUS_CHANGES, STAT_HOOK_ERRORS, STAT_UIA_ERRORS, STAT_SUBSCRIBED,
+    STAT_SUBSCRIPTION_ERRORS, STAT_STATUS_ERRORS, STAT_INVOCATIONS, STAT_STATUSES,
+    STAT_UNRECOGNIZED_STATUS, STAT_WRONG_PROCESS, STAT_UNSUPPORTED_CONTROL, STAT_PROTECTED_CONTROL,
+    STAT_INVALID_IDENTITY, STAT_STALE, STAT_ACTIONS, STAT_RETAINED,
+    STAT_OVERFLOW, STAT_SAVED, STAT_SAVE_ERRORS, STAT_LIVE_DEPTH,
+    STAT_RETAINED_DEPTH, STAT_COUNT
+} ActivityMetric;
+void jarvis_count(ActivityMetric metric);
+
 /* The foreground owner supplies the epoch. Only normalized command events and
    bounded automation identities cross this boundary. */
 typedef struct {

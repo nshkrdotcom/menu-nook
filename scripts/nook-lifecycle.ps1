@@ -194,6 +194,7 @@ function Start-NookDemo($Nook, $Enrollment) {
         $start.EnvironmentVariables['MENU_NOOK_ERRORS'] = $errors
         $start.EnvironmentVariables['RELEASE_DISTRIBUTION'] = 'none'
         $start.EnvironmentVariables['NOOK_EXAMPLE_TOKEN'] = $Enrollment.Token
+        $start.EnvironmentVariables['MENU_NOOK_TRACE_DIR'] = Join-Path $Nook.Root 'out'
         $start.EnvironmentVariables['NOOK_EXAMPLE_PORT'] = [string]$Enrollment.Port
         $start.EnvironmentVariables['NOOK_EXAMPLE_INSTANCE'] = 'desktop-example'
         $start.EnvironmentVariables['ERL_AFLAGS'] = '+S 2:2 +SDcpu 1'

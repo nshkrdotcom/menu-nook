@@ -7,6 +7,8 @@ defmodule NookDesktop.JarvisHost.Wire do
     "locked" => :locked,
     "stopping" => :stopping
   }
+  @metrics ~w(focus_changes hook_errors uia_errors subscribed subscription_errors status_errors invocations statuses unrecognized_status wrong_process unsupported_control protected_control invalid_identity stale actions retained overflow saved save_errors live_depth retained_depth)
+  @bytes length(@metrics) * 4
   @zero String.duplicate("0", 32)
   @max 9_223_372_036_854_775_807
 
@@ -25,14 +27,17 @@ defmodule NookDesktop.JarvisHost.Wire do
 
     with <<body::binary-size(^size), " ", proof::binary-size(64), "\n">> <- raw,
          true <- Plug.Crypto.secure_compare(mac(key, body), proof),
-         ["J4", "N", ^host, ^number, boot, ^challenge, decimal, state] <-
+         ["J4", "N", ^host, ^number, boot, ^challenge, decimal, state, counts] <-
            :binary.split(body, " ", [:global]),
          true <- hex?(host, 32) and hex?(challenge, 32) and hex?(boot, 32) and boot != @zero,
          true <- is_nil(expected) or boot == expected,
          {epoch, ""} when epoch in 1..@max <- Integer.parse(decimal),
          true <- Integer.to_string(epoch) == decimal,
+         true <- byte_size(counts) == @bytes * 2,
+         {:ok, sample} <- Base.decode16(counts, case: :lower),
          {:ok, mode} <- Map.fetch(@states, state) do
-      {:ok, %{boot: boot, epoch: epoch, state: mode}}
+      metrics = Map.new(Enum.zip(@metrics, for(<<value::32 <- sample>>, do: value)))
+      {:ok, %{boot: boot, epoch: epoch, state: mode, metrics: metrics}}
     else
       _ -> {:error, :invalid_frame}
     end

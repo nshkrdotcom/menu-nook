@@ -297,6 +297,8 @@ defmodule NookDesktop.JarvisHost.Activity do
            result in [:ok, :confirm_arm] or
              (result == {:error, :persistence_pending} and
                 state in [:disarmed, :locked, :stopping]) do
+      H.DesktopTrace.observe(frame)
+
       H.SourceManager.observe(frame, s.gate, %{
         key: s.key,
         session: s.session,
@@ -347,6 +349,7 @@ defmodule NookDesktop.JarvisHost.Activity do
   end
 
   defp lost(s) do
+    H.DesktopTrace.disconnected()
     Jarvis.native_state(s.gate, :stop)
     H.SourceManager.observe(nil, s.gate)
     H.Session.observe(nil, s.gate)

@@ -109,6 +109,7 @@ static BOOL start_journal(void)
 {
     memcpy(boot, fixture.boot, sizeof(boot));
     if (host_mode) {
+        ZeroMemory((void *)metrics, sizeof(metrics));
         enabled = unlocked = paused = TRUE;
         automation.current = fixture_window;
         stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);

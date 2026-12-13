@@ -7,6 +7,11 @@ if Mix.target() == :host do
 
     import ExUnit.Assertions, only: [assert: 1]
 
+    def counts, do: String.duplicate("00000000", 21)
+
+    def tail("card", value), do: value
+    def tail(_, value), do: value <> " " <> counts()
+
     def checkout do
       assert match?({:win32, _}, :os.type())
       git = System.find_executable("git.exe") || raise "Git for Windows must be on PATH"
@@ -117,7 +122,7 @@ if Mix.target() == :host do
 
       fn key, request ->
         ["J4", "H", host, seq, _, challenge, _, _, _] = String.split(request, " ")
-        body = "J4 N #{host} #{seq} #{boot} #{challenge} 1 disarmed"
+        body = "J4 N #{host} #{seq} #{boot} #{challenge} 1 disarmed #{counts()}"
         send(parent, :poll_seen)
         {:ok, body <> " " <> H.Wire.mac(key, body) <> "\n"}
       end
