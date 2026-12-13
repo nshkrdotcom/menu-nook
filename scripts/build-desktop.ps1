@@ -29,6 +29,7 @@ try {
         $path = $stage.Desktop
         $output = $stage.Output
     }
+    Write-Host "Desktop stage $path"
     Push-Location $path
     try {
         & mix deps.get --check-locked

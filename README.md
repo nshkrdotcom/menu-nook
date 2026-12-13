@@ -282,6 +282,7 @@ the encoder and checks the resulting grants through the paired host.
 The live activity check requires a running local Ollama on loopback port
 11434 with `qwen3:14b` already present at the digest in
 `examples/desktop/test/test_helper.exs`. It makes no model downloads.
+The paired HTTP client uses the Mint entry from Jarvis. See Jarvis `docs/QUALIFICATION.md` for the coordinated lockfile update. Rebuild the dependency table with `./scripts/build-desktop.ps1 -Test -Dialyzer` when a lock changes.
 Run `./scripts/build-desktop.ps1 -Test`. Use the paired stage printed
 by the script. From its `examples/desktop` directory in the same build
 toolchain run the following in a fresh PowerShell process.

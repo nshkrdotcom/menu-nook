@@ -6,9 +6,11 @@ defmodule NookDesktop.JarvisProfileCreationTest do
   alias NookDesktop.JarvisHost, as: H
 
   if match?({:win32, _}, :os.type()) do
-    @moduletag :live
+    @profile_tags [live: true]
     @moduletag reason:
                  "Protected profile publication and restore require Windows ACLs and the signed NOOK_TEST_HELPER."
+  else
+    @profile_tags []
   end
 
   defp fixture(location \\ "profile") do
@@ -69,6 +71,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     )
   end
 
+  @tag @profile_tags
   test "expiry confirmation binds one session and advances the protected floor" do
     config = fixture()
     start_supervised!({H.ProfileOwner, config})
@@ -87,6 +90,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     assert {:ok, %{floor: ^cut}} = H.Session.clock_preview(second.token)
   end
 
+  @tag @profile_tags
   test "stopped settings confirmation is session-bound and reopens the selected revision" do
     config = fixture()
     owner = start_supervised!({H.ProfileOwner, config}, restart: :temporary)
@@ -105,6 +109,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     assert :ok = Database.close(p.db)
   end
 
+  @tag @profile_tags
   test "profile reopen checks independent guard and immutable settings" do
     config = fixture()
     guard = config.guard_dir
@@ -119,6 +124,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
   end
 
   @tag timeout: 90_000
+  @tag @profile_tags
   test "settings activation survives reply loss and a revision-two restore" do
     config = fixture()
     assert {:ok, lock} = H.ProfileLock.open(config)
@@ -176,6 +182,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
   end
 
   @tag timeout: 90_000
+  @tag @profile_tags
   test "only a fresh stopped review can retire the selected managed backup" do
     config = fixture()
     start_supervised!({H.ProfileOwner, config})
@@ -207,6 +214,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
   end
 
   @tag timeout: 90_000
+  @tag @profile_tags
   test "an interrupted snapshot stays visible but cannot be restored or silently deleted" do
     config = fixture()
     assert {:ok, p} = JournalProfile.open(config)
@@ -251,6 +259,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
   end
 
   @tag timeout: 90_000
+  @tag @profile_tags
   test "an interrupted retirement can finish without restoring or deleting unrelated bytes" do
     config = fixture()
     assert {:ok, p} = JournalProfile.open(config)
@@ -280,6 +289,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     assert :ok = Database.close(p.db)
   end
 
+  @tag @profile_tags
   test "managed restore authenticates an exact snapshot and publishes a fresh store" do
     config = fixture()
     root = config.dir
@@ -311,6 +321,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
   if match?({:win32, _}, :os.type()) do
     @measured {"desktop", "native", "measured"}
+    @tag :live
     test "live-only button actions never enter the retained stream" do
       config = fixture()
       {reader, spec} = native_reader(config)
@@ -320,6 +331,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       assert :empty = H.NativeSource.next(reader, %{}, spec)
     end
 
+    @tag :live
     test "a button sequence survives journal reopen before native acknowledgement" do
       config =
         JournalProfile.configured(fixture(), %{
@@ -362,6 +374,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       end
     end
 
+    @tag :live
     test "the current host observes private window changes and serves committed native actions" do
       config =
         JournalProfile.configured(fixture(), %{
@@ -753,6 +766,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       stop_supervised!(Agent)
     end
 
+    @tag :live
     test "signed editor relay indexes a fresh document through the automatic reader" do
       editor = %{"id" => H.id(), "uri" => "file:///synthetic/export-notes.txt"}
       config = retained_config([editor])
@@ -1133,6 +1147,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     end
   end
 
+  @tag @profile_tags
   test "protected creation intent recovers before manifest publication" do
     config = fixture()
     root = config.dir
