@@ -866,16 +866,12 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       {config, task, before, linked, second}
     end
 
+    @garden "Cedarhouse garden plan. Transplant the tomato seedlings into larger pots."
+
     defp interrupt_export(config, editor, session, task) do
       before = resume_task(session, task)
 
-      send_editor_note(
-        config,
-        editor,
-        "Cedarhouse garden plan. Transplant the tomato seedlings into larger pots."
-      )
-
-      {other, original} = await_editor_task(session, "cedarhouse")
+      {other, original} = interpret_note(config, editor, session, @garden, "cedarhouse")
       refute other == task
       assert resume_task(session, task).revision == before.revision
       assert [%{id: ^original}] = resume_task(session, other).originals
@@ -895,16 +891,14 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       second = %{first | "id" => H.id()}
       config = retained_config(editors: [{first, ["interpret"]}, {second, ["interpret"]}])
       {_host, session} = start_paired_host(config, :editor)
-      plan = "Cedarhouse garden plan. Transplant the tomato seedlings into larger pots."
-      send_editor_note(config, first, plan)
-      {task, original} = await_editor_task(session, "cedarhouse")
+      {task, original} = interpret_note(config, first, session, @garden, "cedarhouse")
       before = resume_task(session, task)
       assert [%{id: ^original}] = before.originals
       stop_host()
 
       {_host, reopened} = start_paired_host(config, :editor)
-      send_editor_note(config, second, plan <> " Check transplant drainage before watering.")
-      {continued, next} = await_editor_task(reopened, "drainage")
+      expanded = @garden <> " Check transplant drainage before watering."
+      {continued, next} = interpret_note(config, second, reopened, expanded, "drainage")
       assert continued == task
       current = resume_task(reopened, task)
       refute current.revision == before.revision
@@ -924,38 +918,69 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       stop_host()
     end
 
-    defp await_editor_task(session, term) do
-      assert {:ok, %{entries: [%{id: id}]}} = H.Session.answer(session.token, "desktop", term)
-      view = fn -> H.Session.working(session.token, "desktop") end
+    def interpretation_event(
+          _,
+          _,
+          %{conf: %{name: {Jarvis.WorkQueue, gate, _}}, job: %{queue: "cognition"}, state: state},
+          {gate, pid, ref}
+        ) do
+      send(pid, {ref, state})
+    end
 
-      await_host(
-        fn ->
-          case view.() do
-            {:ok,
-             %{measured: %{"original" => ^id}, measured_through: cut, interpreted_through: cut}} ->
-              true
+    def interpretation_event(_, _, _, _), do: :ok
 
-            {:ok, %{units: %{"pending" => %{failed: n}}}} when n > 0 ->
-              flunk("Editor interpretation failed")
+    defp interpret_note(config, editor, session, note, term) do
+      ref = make_ref()
+      events = [[:oban, :job, :stop], [:oban, :job, :exception]]
 
-            _ ->
-              false
+      :ok =
+        :telemetry.attach_many(
+          ref,
+          events,
+          &__MODULE__.interpretation_event/4,
+          {H.ProfileOwner.instance(), self(), ref}
+        )
+
+      try do
+        send_editor_note(config, editor, note)
+        assert {:ok, %{entries: [%{id: id}]}} = H.Session.answer(session.token, "desktop", term)
+        await_citation(session, id, ref, System.monotonic_time(:millisecond) + 55_000)
+      after
+        :telemetry.detach(ref)
+      end
+    end
+
+    # Other streams may advance the measured head after the note. Require
+    # the specific original as direct claim support, regardless of later work.
+    defp await_citation(session, id, ref, deadline) do
+      receive do
+        {^ref, :snoozed} ->
+          await_citation(session, id, ref, deadline)
+
+        {^ref, state} ->
+          assert state == :success, "Interpretation job ended with #{state}"
+          assert {:ok, view} = H.Session.working(session.token, "desktop")
+
+          matches =
+            for task <- view.tasks,
+                claim <- task.claims,
+                citation <- claim.value["support"],
+                citation["original"] == id,
+                do: task.id
+
+          case Enum.uniq(matches) do
+            [task] -> {task, id}
+            [] -> await_citation(session, id, ref, deadline)
+            _ -> flunk("Multiple tasks claimed the editor note")
           end
-        end,
-        900
-      )
+      after
+        max(0, deadline - System.monotonic_time(:millisecond)) ->
+          assert {:ok, view} = H.Session.working(session.token, "desktop")
 
-      assert {:ok, %{tasks: tasks}} = view.()
-
-      matches =
-        for task <- tasks,
-            Enum.any?(resume_task(session, task.id).claims, fn claim ->
-              Enum.any?(claim.excerpts, &(&1.id == id))
-            end),
-            do: task.id
-
-      assert [task] = matches
-      {task, id}
+          flunk(
+            "Missing editor claim, coverage #{inspect(Map.take(view, [:units, :collecting, :measured_through, :interpreted_through]))}"
+          )
+      end
     end
 
     @tag :live
