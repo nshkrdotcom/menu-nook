@@ -1,4 +1,4 @@
-// A synthetic Windows application button with an explicit UI Automation
+// A synthetic Windows application command with an explicit UI Automation
 // provider. Its click is the only source of invocation and status events.
 #include <windows.h>
 #include <UIAutomation.h>
@@ -10,8 +10,9 @@ using namespace Microsoft::WRL;
 namespace {
 class Button final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IRawElementProviderSimple> {
     HWND window_;
+    CONTROLTYPEID type_;
 public:
-    explicit Button(HWND window) : window_(window) {}
+    Button(HWND window, CONTROLTYPEID type) : window_(window), type_(type) {}
     HRESULT STDMETHODCALLTYPE get_ProviderOptions(ProviderOptions *options) override
     {
         *options = ProviderOptions_ServerSideProvider;
@@ -27,7 +28,7 @@ public:
         VariantInit(result);
         if (id == UIA_ControlTypePropertyId) {
             result->vt = VT_I4;
-            result->lVal = UIA_ButtonControlTypeId;
+            result->lVal = type_;
         } else if (id == UIA_IsPasswordPropertyId) {
             result->vt = VT_BOOL;
             result->boolVal = VARIANT_FALSE;
@@ -54,9 +55,16 @@ LRESULT CALLBACK button_proc(HWND window, UINT message, WPARAM w, LPARAM l, UINT
 }
 }
 
-extern "C" BOOL fixture_attach(HWND window)
+extern "C" BOOL fixture_attach(HWND window, const WCHAR *kind)
 {
-    auto provider = Make<Button>(window);
+    CONTROLTYPEID type = UIA_ButtonControlTypeId;
+    if (kind) {
+        if (!wcscmp(kind, L"--link")) type = UIA_HyperlinkControlTypeId;
+        else if (!wcscmp(kind, L"--menu")) type = UIA_MenuItemControlTypeId;
+        else if (!wcscmp(kind, L"--split")) type = UIA_SplitButtonControlTypeId;
+        else return FALSE;
+    }
+    auto provider = Make<Button>(window, type);
     if (!provider || !SetWindowSubclass(window, button_proc, 1,
         reinterpret_cast<DWORD_PTR>(provider.Get()))) return FALSE;
     provider.Detach();

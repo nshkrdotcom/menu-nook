@@ -227,7 +227,7 @@ account, pairing code, recording switch or clock confirmation during startup.
 
 Observation starts automatically on an unlocked desktop, stops on lock or
 connection loss and restarts with new window IDs on recovery. Foreground
-samples stay in memory. Fresh profiles retain supported button invocations
+samples stay in memory. Fresh profiles retain supported command invocations
 and recognized status changes with time and opaque identifiers for local
 interpretation and search. These events contain no typed text, window
 titles, images or clipboard contents. The ordinary diagnostic capture
@@ -247,15 +247,19 @@ named pipes with disposable profiles removed after the tests.
 One case closes the journal before acknowledgement and checks replay.
 They leave the installed tray and personal profile alone.
 
-Only buttons that expose invocation events and an eligible automation ID
-can be identified. The reader recognizes exact English ItemStatus changes
-to Queued, Blocked or Failed on the same button. A queue acknowledgement
+The reader accepts invocation events from buttons, split buttons, links and
+menu items with a bounded UI Automation runtime ID. The foreground process
+must match and the provider must report that the control is not a password
+field. It recognizes exact English ItemStatus changes to Queued, Blocked
+or Failed on the same control. A queue acknowledgement
 leaves completion unknown. A gap marks overflow or an unverifiable window.
 The tray registers for Windows foreground changes during an active arm.
-Queued changes and button actions share a bounded live sequence. Only repeated
+Queued changes and control actions share a bounded live sequence. Only repeated
 samples are coalesced. Delayed notifications that no longer match the current
 window produce gaps. Short switches can still be missed during registration
-or if notifications are unavailable. The private desktop test uses windows
+or if notifications are unavailable. Focus alone does not trigger interpretation.
+Recorder lifecycle entries stay on the timeline without replacing the most
+recent work action. The private desktop test uses windows
 activated by the fixture thread, including one with display exclusion, and
 checks that local pause revokes reads. Interactive notification delivery
 still needs verification. Controls without the required notifications remain

@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* The foreground owner supplies the epoch. Only normalized button events and
+/* The foreground owner supplies the epoch. Only normalized command events and
    bounded automation identities cross this boundary. */
 typedef struct {
     HWND window;

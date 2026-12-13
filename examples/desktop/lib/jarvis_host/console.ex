@@ -1215,6 +1215,18 @@ defmodule NookDesktop.JarvisHost.Console do
     ]
   end
 
+  defp model_note(%{model: :not_applicable}), do: []
+
+  defp model_note(row) do
+    [
+      "<small>Local model ",
+      e(row.model),
+      " · ",
+      e(Enum.join(row.refs ++ row.frame_refs, ", ")),
+      "</small>"
+    ]
+  end
+
   defp live_summary(session) do
     activity =
       case H.Session.activity(session.token) do
@@ -1234,11 +1246,8 @@ defmodule NookDesktop.JarvisHost.Console do
                 recent_observations(row.measured.recent),
                 "<p>",
                 label,
-                "</p><small>Local model ",
-                e(row.model),
-                " · ",
-                e(Enum.join(row.refs ++ row.frame_refs, ", ")),
-                "</small>"
+                "</p>",
+                model_note(row)
               ]
             end)
           ]

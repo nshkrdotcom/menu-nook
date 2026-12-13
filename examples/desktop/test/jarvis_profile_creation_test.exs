@@ -423,6 +423,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
                Enum.take(events, -3)
 
       assert length(Enum.uniq([a, b, c])) == 3
+      refute console_page(session) =~ "Local model disabled"
       times = Enum.map(events, & &1.observed_us)
       assert times == Enum.sort(times)
 
@@ -448,6 +449,9 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       await_host(fn -> match?(%{phase: :armed}, H.Activity.status()) end)
       assert {:ok, fresh, _} = H.Session.open()
       refute fresh.token == session.token
+
+      assert {:ok, %{measured: %{"fields" => %{"role" => "queue_ack"}}}} =
+               H.Session.working(fresh.token, "desktop")
     end
 
     @tag :slow
@@ -492,9 +496,12 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
       assert Enum.map(rows, & &1.role) == [:focus, :invoke, :blocker, :invoke, :queue_ack]
 
-      assert {:ok, %{measured: %{"kind" => "desktop.lifecycle"}, tasks: []}} =
+      assert {:ok, %{measured: nil, measured_through: 0, units: units, tasks: []}} =
                H.Session.working(session.token, "desktop")
 
+      assert units == %{}
+      start_console()
+      assert console_page(session) =~ "No work action recorded yet"
       assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
     end
 

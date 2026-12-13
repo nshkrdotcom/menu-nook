@@ -24,6 +24,12 @@ BOOL jarvis_uia_status(const WCHAR *text, UINT length, ActivityRole *role)
 }
 
 namespace {
+bool actionable(CONTROLTYPEID type)
+{
+    return type == UIA_ButtonControlTypeId || type == UIA_SplitButtonControlTypeId ||
+        type == UIA_MenuItemControlTypeId || type == UIA_HyperlinkControlTypeId;
+}
+
 class Listener final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
     IUIAutomationEventHandler, IUIAutomationPropertyChangedEventHandler> {
     SRWLOCK lock_ = SRWLOCK_INIT;
@@ -36,7 +42,7 @@ class Listener final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
         CONTROLTYPEID type = 0;
         int pid = 0;
         if (!sender || FAILED(sender->get_CachedProcessId(&pid)) || (DWORD)pid != window_.process ||
-            FAILED(sender->get_CachedControlType(&type)) || type != UIA_ButtonControlTypeId ||
+            FAILED(sender->get_CachedControlType(&type)) || !actionable(type) ||
             FAILED(sender->get_CachedIsPassword(&password)) || password) return;
 
         VARIANT id;

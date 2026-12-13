@@ -1,7 +1,8 @@
 /* Run only on a new non-input desktop. No observation of a user's windows. */
 #include "../src/jarvis_native.c"
 
-BOOL fixture_attach(HWND window);
+BOOL fixture_attach(HWND window, const WCHAR *kind);
+static const WCHAR *command_kind;
 void fixture_invoke(HWND window);
 void fixture_status(HWND window, BOOL retry);
 static BOOL defer_queue;
@@ -192,7 +193,7 @@ static int check_automation(HWND window)
 {
     HWND button = CreateWindowExW(0, L"BUTTON", L"Synthetic export", WS_CHILD | WS_VISIBLE,
         5, 5, 100, 25, window, NULL, GetModuleHandleW(NULL), NULL);
-    if (!button || !fixture_attach(button)) return 25;
+    if (!button || !fixture_attach(button, command_kind)) return 25;
     watch = (ActivityWindow){window, GetCurrentProcessId(), 7};
     fixture.epoch = watch.epoch;
     fixture.verb = OBS_LIVE;
@@ -339,6 +340,7 @@ int wmain(int argc, WCHAR **argv)
     host_mode = argc == 3 && !wcscmp(argv[1], L"--host");
     if (host_mode && FAILED(StringCchCopyW(profile, MAX_PATH, argv[2]))) return 38;
     journal_mode = host_mode || (argc == 2 && !wcscmp(argv[1], L"--journal"));
+    if (!journal_mode && argc == 2) command_kind = argv[1];
     if (journal_mode) {
         _setmode(_fileno(stdin), _O_BINARY);
         _setmode(_fileno(stdout), _O_BINARY);

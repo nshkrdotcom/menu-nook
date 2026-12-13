@@ -99,6 +99,9 @@ defmodule NookDesktop.JarvisHost.TaskReview do
     ]
   end
 
+  def measurement(%{measured: nil}), do: waiting_for_work()
+  def measurement(%{measured: %{"kind" => "desktop.lifecycle"}}), do: waiting_for_work()
+
   def measurement(view) do
     [
       "<h2>Current work &middot; retained context</h2>",
@@ -115,10 +118,14 @@ defmodule NookDesktop.JarvisHost.TaskReview do
     ]
   end
 
+  defp waiting_for_work do
+    "<h2>Current work</h2><p>No work action recorded yet. Window switches alone don’t identify a task.</p>"
+  end
+
   defp observation(%{"kind" => kind, "occurred_us" => us} = measured) do
     label =
       case get_in(measured, ["fields", "role"]) do
-        "invoke" -> "Button invoked"
+        "invoke" -> "Control invoked"
         "blocker" -> "Control reported a blocker"
         "queue_ack" -> "Control reported queued"
         _ -> escape(kind)
