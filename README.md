@@ -309,8 +309,13 @@ directory. A private window selector confines this test to synthetic windows.
 The test checks retry and queue citations through a paired session, corrects
 a claim, restarts disarmed, compares both revisions and withdraws the
 shared invocation. A second case holds the UI Automation status until the
-first retry has been interpreted. It checks that the later acknowledgement
-updates that task and preserves the original retry claim. Interactive foreground selection and the installed tray
+first retry has been interpreted. Before releasing the status, the test
+opens an unrelated garden plan through a separately enrolled editor relay.
+It requires one independent task citing the plan. The later acknowledgement
+must update the export task and preserve its retry claim. A separate case
+uses an absent model digest to check that the console keeps the four measured
+actions visible and marks the unsuccessful attempt without inferring a task.
+Interactive foreground selection and the installed tray
 still need a separate check. ExUnit removes the disposable profile.
 The cross-session editor check uses the same paired build, the signed
 `--jarvis-editor-relay` helper and a disposable profile in a temporary
@@ -319,6 +324,7 @@ Only the relay child receives `LOCALAPPDATA` set to that temporary root.
 The delayed queue case confirms the disposable profile clock through the
 owner interface, starts a second session and links an editor passage to the
 existing task. A second restart checks the new advice and both originals.
+The garden plan must remain searchable and absent from the export evidence.
 The test sends standard LSP notifications for a synthetic URI, closes the
 relay and removes the profile on exit. No editor extension or global
 environment change is required. Run the full host command above or select
@@ -330,6 +336,10 @@ For the optional Hindsight comparison, use the same shell and stage, save
 To keep output across an interrupted console, set `$log = (Resolve-Path '../../../').Path + '/paired-hindsight.log'` in the staged desktop directory before changing to Jarvis. Append `2>&1 | Tee-Object -FilePath $log` to the uv command. This overwrites only the ignored trial log under Menu Nook `out`.
 Jarvis `docs/QUALIFICATION.md` lists the locked service, disposable database,
 test-only key, cleanup and cache requirements. Keep port 8888 free.
+After both memory segments are published the disposable server returns
+HTTP 503 for recall while the test searches for the editor note. The
+console must identify local search results and count both failed requests.
+The same run restores recall and checks correction, withdrawal and deletion.
 
 Ollama may keep the already installed model in memory until its normal idle
 timeout. The test leaves the installed profile and the interactive desktop untouched.
@@ -349,6 +359,15 @@ Run `./scripts/verify.ps1 -Dialyzer` from this repository with a sibling
 Jarvis checkout to check the paired host, generic dashboard and native
 fixtures. This check uses disposable profiles. It does not install the app
 or qualify a real model, interactive recording or sign-in startup.
+
+The native clipboard fixture requires exclusive creation of a separate
+window station. [Windows derives its name from the logon session](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createwindowstationw).
+Error 183 means that station already exists. The fixture fails before
+opening the clipboard. Use a fresh logon session with the same build
+prerequisites for that check. The paired host, generic tests and Dialyzer
+run independently of clipboard access with
+`./scripts/build-desktop.ps1 -Test -Dialyzer` and
+`./scripts/build-desktop.ps1 -Generic -Test`.
 
 For the Windows identity check alone, run `./build.ps1` and then
 `./tests/jarvis_focus_check.ps1` at the repository root with the same
