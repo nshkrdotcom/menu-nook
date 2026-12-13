@@ -89,12 +89,12 @@ static BOOL reply(void)
         } else if (!strcmp(request, "lock")) {
             jarvis_native_sample(WTS_SESSION_LOCK);
             EnterCriticalSection(&guard);
-            BOOL cleared = !unlocked && paused && !invocations.count && !retained.count;
+            BOOL cleared = desktop_state == DESKTOP_LOCKED && paused && !invocations.count && !retained.count;
             LeaveCriticalSection(&guard);
             if (!cleared) return FALSE;
         } else if (!strcmp(request, "unlock")) {
             EnterCriticalSection(&guard);
-            unlocked = TRUE;
+            desktop_state = DESKTOP_UNLOCKED;
             LeaveCriticalSection(&guard);
         } else return FALSE;
         if (!size) { response[0] = '+'; size = 1; }
@@ -110,7 +110,8 @@ static BOOL start_journal(void)
     memcpy(boot, fixture.boot, sizeof(boot));
     if (host_mode) {
         ZeroMemory((void *)metrics, sizeof(metrics));
-        enabled = unlocked = paused = TRUE;
+        enabled = paused = TRUE;
+        desktop_state = DESKTOP_UNLOCKED;
         automation.current = fixture_window;
         stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
         server_thread = CreateThread(NULL, 0, server, NULL, 0, NULL);
@@ -150,7 +151,7 @@ static BOOL start_journal(void)
     memset(host_session, 'b', 32);
     memset(last_key, 'a', 64);
     revision = fixture.epoch;
-    unlocked = TRUE;
+    desktop_state = DESKTOP_UNLOCKED;
     paused = FALSE;
     observation_tick(&delivery, &observed_epoch, &gap_saved);
     DWORD length = _byteswap_ulong(32);
@@ -359,7 +360,15 @@ int wmain(int argc, WCHAR **argv)
     jarvis_native_sample(0);
     if (!paused || arm_until) return 11;
     jarvis_native_revoke();
-    if (unlocked || !paused || arm_until) return 13;
+    if (desktop_state != DESKTOP_UNKNOWN || !paused || arm_until) return 13;
+    WTSINFOEXW info = {0};
+    if (session_state(&info) != DESKTOP_UNKNOWN) return 39;
+    info.Level = 1;
+    info.Data.WTSInfoExLevel1.SessionState = WTSDisconnected;
+    if (session_state(&info) != DESKTOP_INACTIVE) return 40;
+    info.Data.WTSInfoExLevel1.SessionState = WTSActive;
+    info.Data.WTSInfoExLevel1.SessionFlags = WTS_SESSIONSTATE_LOCK;
+    if (session_state(&info) != DESKTOP_LOCKED) return 41;
     enabled = FALSE;
     if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return 31;
     int result = check_windows();

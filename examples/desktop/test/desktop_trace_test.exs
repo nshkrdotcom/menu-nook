@@ -15,7 +15,7 @@ defmodule NookDesktop.DesktopTraceTest do
     live = {"desktop", "native", "live"}
 
     DesktopTrace.observe(%{
-      state: :locked,
+      reported_state: :locked,
       boot: "secret-marker",
       metrics: %{"actions" => 0},
       epoch: 8

@@ -37,7 +37,7 @@ defmodule NookDesktop.JarvisHost.DesktopTrace do
      }}
   end
 
-  def observe(%{state: state, metrics: metrics, epoch: epoch, boot: boot}) do
+  def observe(%{reported_state: state, metrics: metrics, epoch: epoch, boot: boot}) do
     tray = :crypto.hash(:sha256, boot) |> binary_part(0, 8) |> Base.encode16(case: :lower)
 
     :ets.insert(__MODULE__, [

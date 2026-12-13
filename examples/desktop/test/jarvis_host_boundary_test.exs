@@ -93,6 +93,11 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
               metrics: %{"focus_changes" => 4_294_967_295, "retained_depth" => 3}
             }} = check.(frame(body))
 
+    for reason <- [:locked, :inactive, :unknown] do
+      assert {:ok, %{state: :locked, reported_state: ^reason}} =
+               check.(frame(String.replace(body, "arming", Atom.to_string(reason))))
+    end
+
     for bad <- [
           String.replace(body, "J4 N", "J2 N"),
           String.replace(body, "J4 N", "J4 H"),

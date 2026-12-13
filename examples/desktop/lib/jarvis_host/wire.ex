@@ -5,6 +5,8 @@ defmodule NookDesktop.JarvisHost.Wire do
     "arming" => :arming,
     "disarmed" => :disarmed,
     "locked" => :locked,
+    "inactive" => :inactive,
+    "unknown" => :unknown,
     "stopping" => :stopping
   }
   @metrics ~w(focus_changes hook_errors uia_errors subscribed subscription_errors status_errors invocations statuses unrecognized_status wrong_process unsupported_control protected_control invalid_identity stale actions retained overflow saved save_errors live_depth retained_depth)
@@ -37,7 +39,11 @@ defmodule NookDesktop.JarvisHost.Wire do
          {:ok, sample} <- Base.decode16(counts, case: :lower),
          {:ok, mode} <- Map.fetch(@states, state) do
       metrics = Map.new(Enum.zip(@metrics, for(<<value::32 <- sample>>, do: value)))
-      {:ok, %{boot: boot, epoch: epoch, state: mode, metrics: metrics}}
+      # Every unavailable desktop closes the gate. Preserve the cause for diagnostics.
+      gate_state = if mode in [:inactive, :unknown], do: :locked, else: mode
+
+      {:ok,
+       %{boot: boot, epoch: epoch, state: gate_state, reported_state: mode, metrics: metrics}}
     else
       _ -> {:error, :invalid_frame}
     end

@@ -30,8 +30,10 @@ The card acknowledgement is unchanged.
 
 Hello uses a zero boot and argument 0. Poll uses the returned boot and 0.
 Only confirm_arm with the arming epoch completes the handshake. Disarm sends
-the last observed epoch. States are locked, disarmed, arming, armed and
-stopping. Bound control to 512 bytes and presentation to 8192. Cards use
+the last observed epoch. States are locked, inactive, unknown, disarmed, arming, armed
+and stopping. Inactive indicates a non-active Windows session. Unknown
+means the desktop could not be verified. Both close the gate exactly as
+locked does. Bound control to 512 bytes and presentation to 8192. Cards use
 recording, pending, ready, paused or rearm. Only ready carries a project,
 review digest, hex UTF-8 label or text. Empty fields use a dash. No delta
 encoding. Receipt indicates acceptance only. Stop clears the card locally.

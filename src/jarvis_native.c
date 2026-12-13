@@ -30,7 +30,14 @@
 static CRITICAL_SECTION guard;
 static HANDLE stop_event, server_thread, observation_thread;
 static ULONGLONG last_observation_request, last_live_request;
-static BOOL enabled, paused, unlocked;
+static BOOL enabled, paused;
+typedef enum { DESKTOP_UNKNOWN, DESKTOP_INACTIVE, DESKTOP_LOCKED, DESKTOP_UNLOCKED } DesktopState;
+static DesktopState desktop_state;
+
+static BOOL unlocked(void)
+{
+    return desktop_state == DESKTOP_UNLOCKED;
+}
 static WCHAR profile[MAX_PATH];
 static char boot[33], last_key[65], host_session[33];
 static ULONGLONG revision, last_request, arm_until;
@@ -351,17 +358,19 @@ static BOOL answer(char *request, DWORD len, char response[FRAME])
     if (f.verb == J4_DISARM && (!paused || arm_until)) revoke_locked();
     /* Each fresh desktop or provider connection gets a new epoch. The host
        must prepare its journal before any observation can be delivered. */
-    if (f.verb == J4_POLL && unlocked && paused && !arm_until) {
+    if (f.verb == J4_POLL && unlocked() && paused && !arm_until) {
         ++revision;
         arm_until = now + CONSENT_TTL;
     }
     if (f.verb == J4_CONFIRM) {
-        if (!unlocked || f.epoch != revision || !arm_until) goto unlock;
+        if (!unlocked() || f.epoch != revision || !arm_until) goto unlock;
         paused = FALSE;
         arm_until = 0;
     }
     last_exchange = now;
-    const char *state = !unlocked ? "locked" : arm_until ? "arming" : paused ? "disarmed" : "armed";
+    const char *state = desktop_state == DESKTOP_INACTIVE ? "inactive" :
+        desktop_state == DESKTOP_UNKNOWN ? "unknown" :
+        desktop_state == DESKTOP_LOCKED ? "locked" : arm_until ? "arming" : paused ? "disarmed" : "armed";
     char counts[STAT_COUNT * 8 + 1];
     sample_metrics(counts);
     HRESULT formatted = StringCchPrintfA(body, ARRAYSIZE(body), "J4 N %s %llu %s %s %llu %s %s",
@@ -522,7 +531,7 @@ static BOOL observation_binding(const JarvisObserve *f, const char *key, BOOL co
 {
     EnterCriticalSection(&guard);
     expire_locked(GetTickCount64());
-    BOOL ok = unlocked && !paused && !arm_until && revision == f->epoch &&
+    BOOL ok = unlocked() && !paused && !arm_until && revision == f->epoch &&
         !strcmp(boot, f->boot) && !strcmp(host_session, f->host) &&
         *last_key && equals_secret(last_key, key, 64);
     if (ok && consume) {
@@ -634,7 +643,7 @@ static BOOL active_window(ActivityWindow *binding)
 {
     EnterCriticalSection(&guard);
     expire_locked(GetTickCount64());
-    binding->epoch = unlocked && !paused && !arm_until && *last_key ? revision : 0;
+    binding->epoch = unlocked() && !paused && !arm_until && *last_key ? revision : 0;
     LeaveCriticalSection(&guard);
     if (!binding->epoch) return FALSE;
     binding->window = GetForegroundWindow();
@@ -681,7 +690,7 @@ static void observed_action(const ActivityWindow *binding, ActivityRole role, co
     char key[65];
     EnterCriticalSection(&guard);
     expire_locked(GetTickCount64());
-    BOOL active = unlocked && !paused && !arm_until && *last_key && revision == binding->epoch;
+    BOOL active = unlocked() && !paused && !arm_until && *last_key && revision == binding->epoch;
     BOOL eligible = retaining;
     if (active) {
         f.epoch = revision;
@@ -698,7 +707,7 @@ static void observed_action(const ActivityWindow *binding, ActivityRole role, co
     if (!ok || !current_window(binding)) { jarvis_count(STAT_STALE); return; }
     EnterCriticalSection(&guard);
     expire_locked(GetTickCount64());
-    if (unlocked && !paused && !arm_until && f.epoch == revision) accept_action_locked(&event, eligible);
+    if (unlocked() && !paused && !arm_until && f.epoch == revision) accept_action_locked(&event, eligible);
     else jarvis_count(STAT_STALE);
     LeaveCriticalSection(&guard);
 }
@@ -728,7 +737,7 @@ static void record_foreground(HWND expected, ULONGLONG epoch)
     char key[65] = {0};
     EnterCriticalSection(&guard);
     expire_locked(GetTickCount64());
-    if (unlocked && !paused && !arm_until && *last_key && revision == epoch) {
+    if (unlocked() && !paused && !arm_until && *last_key && revision == epoch) {
         frame.epoch = epoch;
         memcpy(frame.boot, boot, sizeof(frame.boot));
         memcpy(key, last_key, sizeof(key));
@@ -739,7 +748,7 @@ static void record_foreground(HWND expected, ULONGLONG epoch)
     SecureZeroMemory(key, sizeof(key));
     EnterCriticalSection(&guard);
     expire_locked(GetTickCount64());
-    if (event.utc && unlocked && !paused && !arm_until && revision == epoch)
+    if (event.utc && unlocked() && !paused && !arm_until && revision == epoch)
         enqueue_invocation(&invocations, &event);
     LeaveCriticalSection(&guard);
 }
@@ -783,7 +792,7 @@ static BOOL observation_answer(JarvisDelivery *delivery, char *request, DWORD le
     if (f->verb == OBS_LIVE) {
         Invocation event = {0};
         EnterCriticalSection(&guard);
-        BOOL pending = unlocked && !paused && !arm_until && revision == f->epoch &&
+        BOOL pending = unlocked() && !paused && !arm_until && revision == f->epoch &&
             next_invocation(f->first, &event);
         LeaveCriticalSection(&guard);
         if (!pending) event = focus_sample(f, key, NULL);
@@ -846,7 +855,7 @@ static void observation_tick(JarvisDelivery *d, ULONGLONG *observed_epoch, BOOL 
 {
     EnterCriticalSection(&guard);
     expire_locked(GetTickCount64());
-    ULONGLONG epoch = unlocked && !paused && !arm_until ? revision : 0;
+    ULONGLONG epoch = unlocked() && !paused && !arm_until ? revision : 0;
     LeaveCriticalSection(&guard);
     if (!epoch || d->fault) return;
     if (epoch == *observed_epoch) {
@@ -931,7 +940,7 @@ BOOL jarvis_native_start(HWND window)
     stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
     revision = 1;
     paused = TRUE;
-    unlocked = FALSE;
+    desktop_state = DESKTOP_UNKNOWN;
     arm_until = 0;
     enabled = TRUE;
     if (!stop_event || !(server_thread = CreateThread(NULL, 0, server, NULL, 0, NULL))) {
@@ -967,14 +976,30 @@ void jarvis_native_stop(HWND window)
 
 BOOL jarvis_native_enabled(void) { return enabled; }
 
-void jarvis_native_revoke(void)
+static void revoke_desktop(DesktopState state)
 {
     if (!enabled) return;
     EnterCriticalSection(&guard);
-    unlocked = FALSE;
+    desktop_state = state;
     revoke_locked();
     LeaveCriticalSection(&guard);
     track_foreground(0);
+}
+
+void jarvis_native_revoke(void)
+{
+    revoke_desktop(DESKTOP_UNKNOWN);
+}
+
+static DesktopState session_state(const WTSINFOEXW *info)
+{
+    if (info->Level != 1) return DESKTOP_UNKNOWN;
+    if (info->Data.WTSInfoExLevel1.SessionState != WTSActive) return DESKTOP_INACTIVE;
+    LONG flags = info->Data.WTSInfoExLevel1.SessionFlags;
+    if (flags == WTS_SESSIONSTATE_LOCK) return DESKTOP_LOCKED;
+    LASTINPUTINFO input = {sizeof(input), 0};
+    if (flags == WTS_SESSIONSTATE_UNLOCK && GetLastInputInfo(&input)) return DESKTOP_UNLOCKED;
+    return DESKTOP_UNKNOWN;
 }
 
 void jarvis_native_sample(UINT event)
@@ -982,43 +1007,27 @@ void jarvis_native_sample(UINT event)
     if (!enabled) return;
     if (event == WTS_SESSION_LOCK || event == WTS_CONSOLE_DISCONNECT ||
         event == WTS_REMOTE_DISCONNECT || event == WTS_SESSION_LOGOFF) {
-        jarvis_native_revoke();
+        revoke_desktop(event == WTS_SESSION_LOCK ? DESKTOP_LOCKED : DESKTOP_INACTIVE);
         return;
     }
     EnterCriticalSection(&guard);
     expire_locked(GetTickCount64());
     ULONGLONG before = revision;
     LeaveCriticalSection(&guard);
-    const char *state = "unknown";
-    BOOL active = FALSE;
-    if (event == WTS_SESSION_LOCK) state = "locked";
-    else if (event == WTS_CONSOLE_DISCONNECT || event == WTS_REMOTE_DISCONNECT || event == WTS_SESSION_LOGOFF) state = "unknown";
-    else {
-        LPWSTR buffer = NULL;
-        DWORD size = 0;
-        if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx, &buffer, &size) &&
-            buffer && size >= sizeof(WTSINFOEXW)) {
-            WTSINFOEXW *info = (WTSINFOEXW *)buffer;
-            if (info->Level == 1 && info->Data.WTSInfoExLevel1.SessionState == WTSActive) {
-                LONG flags = info->Data.WTSInfoExLevel1.SessionFlags;
-                if (flags == WTS_SESSIONSTATE_LOCK) state = "locked";
-                else if (flags == WTS_SESSIONSTATE_UNLOCK) {
-                    LASTINPUTINFO input = {sizeof(input), 0};
-                    if (GetLastInputInfo(&input)) {
-                        active = GetTickCount() - input.dwTime < 30u * 1000u;
-                        state = active ? "active" : "idle";
-                    }
-                }
-            }
-        }
-        if (buffer) WTSFreeMemory(buffer);
-    }
+
+    LPWSTR buffer = NULL;
+    DWORD size = 0;
+    DesktopState state = DESKTOP_UNKNOWN;
+    if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx, &buffer, &size) &&
+        buffer && size >= sizeof(WTSINFOEXW)) state = session_state((WTSINFOEXW *)buffer);
+    if (buffer) WTSFreeMemory(buffer);
+
     EnterCriticalSection(&guard);
     if (before == revision) {
-        unlocked = !strcmp(state, "active") || !strcmp(state, "idle");
-        if (!unlocked && (!paused || arm_until)) revoke_locked();
+        desktop_state = state;
+        if (!unlocked() && (!paused || arm_until)) revoke_locked();
     }
-    ULONGLONG epoch = unlocked && !paused && !arm_until && *last_key ? revision : 0;
+    ULONGLONG epoch = unlocked() && !paused && !arm_until && *last_key ? revision : 0;
     LeaveCriticalSection(&guard);
     track_foreground(epoch);
 }
@@ -1038,7 +1047,7 @@ void jarvis_native_status(WCHAR *out, size_t cap)
 {
     if (!enabled || !cap) return;
     EnterCriticalSection(&guard);
-    const WCHAR *state = !unlocked ? L"Locked" : paused ? L"Connecting" : !card_fresh_locked() ? L"Recording" :
+    const WCHAR *state = desktop_state == DESKTOP_LOCKED ? L"Locked" : !unlocked() ? L"Waiting for desktop" : paused ? L"Connecting" : !card_fresh_locked() ? L"Recording" :
         !strcmp(review_card.state, "pending") ? L"Review pending" :
         !strcmp(review_card.state, "ready") ? L"Review ready" : L"Recording";
     if (!paused && last_card_at && !strcmp(review_card.state, "paused")) state = L"Host paused";
