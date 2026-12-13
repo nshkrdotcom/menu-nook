@@ -11,7 +11,7 @@
 #include <wchar.h>
 #include <wtsapi32.h>
 
-enum { TRAY_CALLBACK = WM_APP + 1, TRAY_ID = 1, MENU_OPEN = 100, MENU_EXIT, MENU_JARVIS_PAUSE, MENU_JARVIS_OPEN, MENU_JARVIS_CARD,
+enum { TRAY_CALLBACK = WM_APP + 1, TRAY_ID = 1, MENU_OPEN = 100, MENU_EXIT, MENU_JARVIS_OPEN,
     JARVIS_TIMER = 40, JARVIS_WATCHDOG = 42 };
 
 static Settings settings;
@@ -21,6 +21,36 @@ static BOOL icon_added;
 static HICON base_icon, pending_icon, ready_icon;
 static unsigned long change_count;
 static BOOL watcher_ok;
+static HANDLE dashboard_start;
+static ULONGLONG next_start;
+static BOOL open_when_ready;
+
+/* Only the tray thread changes these fields. Launch uses the same serialized
+   lifecycle as Control and never blocks the Windows message loop. */
+static void ensure_jarvis(HWND window)
+{
+    if (dashboard_start && WaitForSingleObject(dashboard_start, 0) == WAIT_OBJECT_0) {
+        CloseHandle(dashboard_start);
+        dashboard_start = NULL;
+    }
+    if (jarvis_native_connected()) {
+        next_start = 0;
+        if (open_when_ready) {
+            open_when_ready = FALSE;
+            jarvis_native_open(window);
+        }
+    } else if (!dashboard_start && GetTickCount64() >= next_start) {
+        next_start = GetTickCount64() + 10000;
+        dashboard_start = CreateThread(NULL, 0, control_ensure_dashboard, NULL, 0, NULL);
+    }
+}
+
+static void open_jarvis(HWND window)
+{
+    capture_stop();
+    open_when_ready = TRUE;
+    ensure_jarvis(window);
+}
 
 static void update_tooltip(BOOL watching)
 {
@@ -108,9 +138,7 @@ static void show_menu(HWND window)
         providers_add_menu(menu);
         if (jarvis_native_enabled()) {
             AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-            AppendMenuW(menu, MF_STRING, MENU_JARVIS_CARD, L"Pick up where you left off");
-            AppendMenuW(menu, MF_STRING, MENU_JARVIS_OPEN, L"Pair Jarvis console");
-            AppendMenuW(menu, MF_STRING, MENU_JARVIS_PAUSE, jarvis_native_paused() ? L"Resume desktop observation" : L"Pause desktop observation");
+            AppendMenuW(menu, MF_STRING, MENU_JARVIS_OPEN, L"Open Jarvis");
         }
     }
     if (AppendMenuW(menu, MF_SEPARATOR, 0, NULL) &&
@@ -128,16 +156,7 @@ static void show_menu(HWND window)
         else if (command == MENU_EXIT)
             PostMessageW(window, WM_CLOSE, 0, 0);
         else if (command == MENU_JARVIS_OPEN) {
-            capture_stop();
-            jarvis_native_open(window);
-        }
-        else if (command == MENU_JARVIS_CARD) {
-            capture_stop();
-            jarvis_native_card(window);
-        }
-        else if (command == MENU_JARVIS_PAUSE) {
-            jarvis_native_toggle_pause();
-            update_tooltip(watcher_ok);
+            open_jarvis(window);
         }
         else if (command && command != MENU_OPEN && !capture_command(window, command))
             providers_command(window, command);
@@ -156,8 +175,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         if (LOWORD(lparam) == WM_CONTEXTMENU || LOWORD(lparam) == WM_RBUTTONUP)
             show_menu(window);
         else if ((LOWORD(lparam) == NIN_SELECT || LOWORD(lparam) == NIN_KEYSELECT) && jarvis_native_enabled()) {
-            capture_stop();
-            jarvis_native_card(window);
+            open_jarvis(window);
         }
         return 0;
 
@@ -178,7 +196,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         if (wparam == JARVIS_WATCHDOG) providers_activity_watchdog();
         if (wparam == JARVIS_TIMER) {
             jarvis_native_sample(0);
-            jarvis_native_refresh();
+            ensure_jarvis(window);
             update_tooltip(watcher_ok);
         }
         return 0;
@@ -198,6 +216,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         providers_pause_activity();
         KillTimer(window, JARVIS_WATCHDOG);
         KillTimer(window, JARVIS_TIMER);
+        if (dashboard_start) CloseHandle(dashboard_start);
         jarvis_native_stop(window);
         WTSUnRegisterSessionNotification(window);
         capture_pipe_stop();
@@ -239,10 +258,8 @@ static int run_loop(HANDLE watcher)
         while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
             if (message.message == WM_QUIT)
                 goto done;
-            if (!jarvis_native_dialog_message(&message)) {
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
         }
     }
 

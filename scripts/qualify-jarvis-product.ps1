@@ -273,7 +273,7 @@ try {
     }
     Gate $stage
     $stage = 'install'
-    & (Join-Path $root 'scripts\install.ps1') -JarvisAtLogin
+    & (Join-Path $root 'scripts\install.ps1')
     if ($scopes.Count -gt 0) {
         $stage = 'explicit-standing-authorization'
         Write-Host ('Authorizing bounded committed and changed checkout text, local retention and local inference for: ' + ($scopes -join '; '))

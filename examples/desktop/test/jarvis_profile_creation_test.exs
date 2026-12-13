@@ -76,11 +76,12 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     config = fixture()
     start_supervised!({H.ProfileOwner, config})
     session = start_supervised!({H.Session, activity: self()})
-    assert {:ok, first} = NookDesktop.ControlFixture.pair(session)
-    assert {:error, :clock_uncertain} = H.ProfileOwner.clock(1)
+    assert {:ok, first} = NookDesktop.ControlFixture.desktop(session)
+    assert {:ok, now} = H.ProfileOwner.clock(1)
+    assert now > 0
     assert {:ok, %{due: [], affected: 0} = stale} = H.Session.clock_preview(first.token)
     refute Map.has_key?(stale, :digest)
-    assert {:ok, second} = NookDesktop.ControlFixture.pair(session)
+    assert {:ok, second} = NookDesktop.ControlFixture.desktop(session)
     assert {:error, :denied} = H.Session.clock_confirm(second.token, stale.id)
     assert {:ok, current} = H.Session.clock_preview(second.token)
     assert :ok = H.Session.clock_confirm(second.token, current.id)
@@ -95,10 +96,10 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     config = fixture()
     owner = start_supervised!({H.ProfileOwner, config}, restart: :temporary)
     session = start_supervised!({H.Session, activity: self()})
-    assert {:ok, first} = NookDesktop.ControlFixture.pair(session)
+    assert {:ok, first} = NookDesktop.ControlFixture.desktop(session)
     assert {:ok, review} = H.Session.limits_review(first.token)
     assert review.available > 0 and review.database > 0
-    assert {:ok, second} = NookDesktop.ControlFixture.pair(session)
+    assert {:ok, second} = NookDesktop.ControlFixture.desktop(session)
     changed = %{review.limits | "clock_jump_tolerance_us" => 40_000_000}
     assert {:error, :denied} = H.Session.limits_confirm(second.token, review.id, changed)
     assert {:ok, current} = H.Session.limits_review(second.token)
@@ -187,12 +188,12 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     config = fixture()
     start_supervised!({H.ProfileOwner, config})
     session = start_supervised!({H.Session, activity: self()})
-    assert {:ok, first} = NookDesktop.ControlFixture.pair(session)
+    assert {:ok, first} = NookDesktop.ControlFixture.desktop(session)
     assert {:ok, %{id: id}} = H.Session.backup_create(first.token)
     assert {:ok, [%{backup: ^id, bytes: bytes, state: :stored}]} = H.Session.backups(first.token)
     assert bytes > 0
     assert {:ok, stale} = H.Session.retire_preview(first.token, id)
-    assert {:ok, second} = NookDesktop.ControlFixture.pair(session)
+    assert {:ok, second} = NookDesktop.ControlFixture.desktop(session)
     assert {:error, :denied} = H.Session.retire_confirm(second.token, stale.id)
 
     assert {:ok, %{backup: ^id, bytes: ^bytes} = review} =
@@ -397,6 +398,11 @@ defmodule NookDesktop.JarvisProfileCreationTest do
                :queue_ack
              ]
 
+      start_console()
+      page = console_page(session)
+      assert page =~ "Observing this desktop"
+      assert page =~ "Ask Jarvis"
+      refute page =~ "Pairing code"
       assert "+" = native_command(host, "switch")
 
       # Both intervening windows are activated and left before the next
@@ -430,7 +436,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       await_host(fn -> match?({:ok, %{entries: [_, _, _, _]}}, search.()) end)
       assert {:ok, %{entries: hits}} = search.()
       assert Enum.all?(hits, &(JSON.decode!(&1.bytes)["window"] == a))
-      assert "+" = native_command(host, "pause")
+      assert "+" = native_command(host, "lock")
       await_host(fn -> match?({:error, _}, activity.()) end)
 
       await_host(fn ->
@@ -438,6 +444,10 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       end)
 
       assert {:error, _} = search.()
+      assert "+" = native_command(host, "unlock")
+      await_host(fn -> match?(%{phase: :armed}, H.Activity.status()) end)
+      assert {:ok, fresh, _} = H.Session.open()
+      refute fresh.token == session.token
     end
 
     @tag :slow
@@ -629,7 +639,6 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       {config, task, before, linked, _} = linked_sessions(nil, diversion)
       stop_host()
       {_host, reopened} = start_paired_host(config, :disarmed)
-      confirm_fixture_time(reopened)
       assert resume_task(reopened, task, before.cut).claims == before.claims
       recovered = resume_task(reopened, task)
       assert recovered.revision == linked.revision
@@ -751,7 +760,6 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       await_banks(session, ["retired", 1], 45)
       stop_host()
       {_host, stopped} = start_paired_host(config, :disarmed)
-      confirm_fixture_time(stopped)
       assert {:ok, preview} = H.Session.forget_preview(stopped.token, hd(remaining).id)
       assert :ok = H.Session.forget_confirm(stopped.token, preview.id)
       stop_supervised!(H.Supervisor)
@@ -1145,10 +1153,10 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
       conn =
         Plug.Test.conn(:get, "http://127.0.0.1:#{port}/jarvis")
-        |> Plug.Test.put_req_cookie("_nook_jarvis", session.token)
         |> H.Console.call([])
 
       assert conn.status == 200
+      assert conn.resp_cookies["_nook_jarvis"].value == session.token
       conn.resp_body
     end
 
@@ -1167,25 +1175,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       conn.resp_body
     end
 
-    defp confirm_fixture_time(session) do
-      assert {:ok, %{due: [], affected: 0} = preview} = H.Session.clock_preview(session.token)
-      assert :ok = H.Session.clock_confirm(session.token, preview.id)
-      # Maintenance clears saved-read authority until the next native poll.
-      await_host(fn -> match?({:ok, _}, H.Session.working(session.token, "desktop")) end)
-    end
-
-    defp start_paired_host(config, mode \\ :armed)
-
-    defp start_paired_host(config, mode) when mode in [:editor, :split] do
-      {host, stopped} = start_paired_host(config, :disarmed)
-      confirm_fixture_time(stopped)
-      code = native_command(host, Atom.to_string(mode))
-      assert byte_size(code) == 32
-      await_host(fn -> match?(%{live: true, transport_paused: false}, H.Activity.status()) end)
-      {host, await_pair(code, 80)}
-    end
-
-    defp start_paired_host(config, mode) do
+    defp start_paired_host(config, mode \\ :armed) do
       parent = self()
 
       host =
@@ -1202,42 +1192,25 @@ defmodule NookDesktop.JarvisProfileCreationTest do
                  :exit_status
                ])
 
-             assert_receive {^port, {:data, code}}, 5000
-             send(parent, {:pair_code, code})
+             assert_receive {^port, {:data, "+"}}, 5000
+             send(parent, :native_ready)
              port
            end}
         )
 
-      assert_receive {:pair_code, code}
+      assert_receive :native_ready
+      assert "+" = native_command(host, Atom.to_string(mode))
       start_supervised!({H.Supervisor, config})
-      await_host(fn -> match?(%{live: true, transport_paused: true}, H.Activity.status()) end)
 
-      assert "+" =
-               native_command(
-                 host,
-                 %{armed: "resume", disarmed: "pair"}[mode]
-               )
-
-      if mode != :disarmed,
-        do:
-          await_host(fn ->
-            match?(%{live: true, transport_paused: false}, H.Activity.status())
-          end)
-
-      {host, await_pair(code, 80)}
-    end
-
-    defp await_pair(_, 0), do: flunk("The paired host did not accept the fixture session")
-
-    defp await_pair(code, retries) do
-      case H.Session.pair(code) do
-        {:ok, session} ->
-          session
-
-        {:error, :unauthenticated} ->
-          Process.sleep(50)
-          await_pair(code, retries - 1)
+      if mode == :disarmed do
+        assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
+        await_host(fn -> match?(%{live: true, transport_paused: true}, H.Activity.status()) end)
+      else
+        await_host(fn -> match?(%{phase: :armed}, H.Activity.status()) end)
       end
+
+      {:ok, session, _} = H.Session.open()
+      {host, session}
     end
 
     defp native_command(host, input) do

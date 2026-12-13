@@ -1,5 +1,5 @@
 defmodule NookDesktop.JarvisHost.ExpiryClock do
-  @moduledoc "Owner-confirmed UTC anchor, monotonic estimate, and independent protected floor."
+  @moduledoc "Local UTC anchor, monotonic estimate, and independent protected floor."
   def preview(floor, wall, mono)
       when is_integer(floor) and is_integer(wall) and is_integer(mono) do
     %{

@@ -33,13 +33,10 @@ static ULONGLONG last_observation_request, last_live_request;
 static BOOL enabled, paused, unlocked;
 static WCHAR profile[MAX_PATH];
 static char boot[33], last_key[65], host_session[33];
-static ULONGLONG revision, last_request, arm_until, pair_until;
-static char pair_id[33];
+static ULONGLONG revision, last_request, arm_until;
 static ULONGLONG last_exchange, last_card_at;
 static JarvisReviewFrame review_card;
-static WCHAR review_text[JARVIS_REVIEW_TEXT * 2 + 1], review_label[JARVIS_REVIEW_LABEL + 1];
-static char dismissed_revision[65], displayed_revision[65];
-static HWND card_window;
+static WCHAR review_label[JARVIS_REVIEW_LABEL + 1];
 static HANDLE automation_thread;
 static ActivityMonitor automation;
 
@@ -67,9 +64,7 @@ static void set_retention_locked(BOOL enabled_for_arm)
 static void clear_card_locked(void)
 {
     SecureZeroMemory(&review_card, sizeof(review_card));
-    SecureZeroMemory(review_text, sizeof(review_text));
     SecureZeroMemory(review_label, sizeof(review_label));
-    SecureZeroMemory(dismissed_revision, sizeof(dismissed_revision));
     last_card_at = 0;
 }
 
@@ -95,8 +90,7 @@ static void revoke_locked(void)
     paused = TRUE;
     set_retention_locked(FALSE);
     SecureZeroMemory(&invocations, sizeof(invocations));
-    arm_until = pair_until = 0;
-    SecureZeroMemory(pair_id, sizeof(pair_id));
+    arm_until = 0;
     clear_card_locked();
     ++revision;
 }
@@ -303,12 +297,8 @@ static BOOL connect_pipe_timeout(HANDLE pipe, DWORD timeout)
 static void expire_locked(ULONGLONG now)
 {
     if ((arm_until && now >= arm_until) ||
-        ((!paused || arm_until || pair_until) && last_exchange && now - last_exchange >= CONSENT_TTL))
+        ((!paused || arm_until) && last_exchange && now - last_exchange >= CONSENT_TTL))
         revoke_locked();
-    if (pair_until && now >= pair_until) {
-        pair_until = 0;
-        SecureZeroMemory(pair_id, sizeof(pair_id));
-    }
     if (last_card_at && now - last_card_at >= CARD_TTL) clear_card_locked();
 }
 
@@ -339,17 +329,22 @@ static BOOL answer(char *request, DWORD len, char response[FRAME])
         (f.verb != J4_HELLO && strcmp(boot, f.boot))) goto unlock;
     last_request = f.sequence;
     if (f.verb == J4_HELLO && last_exchange) revoke_locked();
-    if (f.verb == J4_DISARM) revoke_locked();
+    if (f.verb == J4_DISARM && (!paused || arm_until)) revoke_locked();
+    /* Each fresh desktop or provider connection gets a new epoch. The host
+       must prepare its journal before any observation can be delivered. */
+    if (f.verb == J4_POLL && unlocked && paused && !arm_until) {
+        ++revision;
+        arm_until = now + CONSENT_TTL;
+    }
     if (f.verb == J4_CONFIRM) {
-        if (!unlocked || f.epoch != revision || (paused && !arm_until)) goto unlock;
+        if (!unlocked || f.epoch != revision || !arm_until) goto unlock;
         paused = FALSE;
         arm_until = 0;
     }
     last_exchange = now;
     const char *state = !unlocked ? "locked" : arm_until ? "arming" : paused ? "disarmed" : "armed";
-    HRESULT formatted = StringCchPrintfA(body, ARRAYSIZE(body), "J4 N %s %llu %s %s %llu %s %s",
-        host_session, (unsigned long long)f.sequence, boot, f.challenge, revision, state,
-        unlocked && !arm_until && pair_until ? pair_id : "-");
+    HRESULT formatted = StringCchPrintfA(body, ARRAYSIZE(body), "J4 N %s %llu %s %s %llu %s",
+        host_session, (unsigned long long)f.sequence, boot, f.challenge, revision, state);
     LeaveCriticalSection(&guard);
     ok = SUCCEEDED(formatted) && mac(key, body, expected) &&
         SUCCEEDED(StringCchPrintfA(response, FRAME, "%s %s\n", body, expected));
@@ -387,19 +382,9 @@ static BOOL answer_review(char *request, DWORD len, char response[FRAME])
     last_request = frame.sequence;
     if (!strcmp(frame.state, "rearm")) revoke_locked();
     else {
-        {
-            if (strcmp(frame.revision, review_card.revision)) SecureZeroMemory(dismissed_revision, sizeof(dismissed_revision));
-            SecureZeroMemory(&review_card, sizeof(review_card));
-            review_card = frame;
-            StringCchCopyW(review_label, ARRAYSIZE(review_label), label);
-            SecureZeroMemory(review_text, sizeof(review_text));
-            size_t j = 0;
-            for (size_t i = 0; text[i] && j + 2 < ARRAYSIZE(review_text); ++i) {
-                if (text[i] == L'\n' && (i == 0 || text[i - 1] != L'\r')) review_text[j++] = L'\r';
-                review_text[j++] = text[i];
-            }
-            review_text[j] = 0;
-        }
+        SecureZeroMemory(&review_card, sizeof(review_card));
+        review_card = frame;
+        StringCchCopyW(review_label, ARRAYSIZE(review_label), label);
         last_card_at = GetTickCount64();
     }
     LeaveCriticalSection(&guard);
@@ -944,21 +929,12 @@ void jarvis_native_stop(HWND window)
     if (observation_thread) { WaitForSingleObject(observation_thread, INFINITE); CloseHandle(observation_thread); }
     CloseHandle(stop_event);
     SecureZeroMemory(last_key, sizeof(last_key));
-    if (card_window) DestroyWindow(card_window);
     clear_card_locked();
     DeleteCriticalSection(&guard);
     enabled = FALSE;
 }
 
 BOOL jarvis_native_enabled(void) { return enabled; }
-BOOL jarvis_native_paused(void)
-{
-    if (!enabled) return TRUE;
-    EnterCriticalSection(&guard);
-    BOOL result = paused && !arm_until;
-    LeaveCriticalSection(&guard);
-    return result;
-}
 
 void jarvis_native_revoke(void)
 {
@@ -968,10 +944,7 @@ void jarvis_native_revoke(void)
     revoke_locked();
     LeaveCriticalSection(&guard);
     track_foreground(0);
-    if (card_window) DestroyWindow(card_window);
 }
-
-static void refresh_dialog(void);
 
 void jarvis_native_sample(UINT event)
 {
@@ -1012,56 +985,16 @@ void jarvis_native_sample(UINT event)
     EnterCriticalSection(&guard);
     if (before == revision) {
         unlocked = !strcmp(state, "active") || !strcmp(state, "idle");
-        if (!unlocked && (!paused || arm_until || pair_until)) revoke_locked();
+        if (!unlocked && (!paused || arm_until)) revoke_locked();
     }
     ULONGLONG epoch = unlocked && !paused && !arm_until && *last_key ? revision : 0;
     LeaveCriticalSection(&guard);
     track_foreground(epoch);
-    refresh_dialog();
-}
-
-void jarvis_native_toggle_pause(void)
-{
-    if (!enabled) return;
-    EnterCriticalSection(&guard);
-    BOOL resume = paused && !arm_until;
-    revoke_locked();
-    ULONGLONG requested = revision;
-    LeaveCriticalSection(&guard);
-    if (!resume) {
-        track_foreground(0);
-        if (card_window) DestroyWindow(card_window);
-        return;
-    }
-    jarvis_native_sample(0);
-    EnterCriticalSection(&guard);
-    if (unlocked && revision == requested) arm_until = GetTickCount64() + 30000ULL;
-    LeaveCriticalSection(&guard);
 }
 
 void jarvis_native_open(HWND window)
 {
-    char token[33], digest[65];
-    WCHAR message[160];
-    if (!enabled) return;
-    jarvis_native_sample(0);
-    EnterCriticalSection(&guard);
-    BOOL ok = unlocked && last_exchange && GetTickCount64() - last_exchange < CONSENT_TTL &&
-        random_hex(token, 16) && mac(NULL, token, digest);
-    if (ok) {
-        memcpy(pair_id, digest, 32);
-        pair_id[32] = 0;
-        pair_until = GetTickCount64() + 60000ULL;
-    }
-    LeaveCriticalSection(&guard);
-    if (ok) {
-        StringCchPrintfW(message, ARRAYSIZE(message), L"Enter this code in the private console within 60 seconds:\n%hs", token);
-        (void)ShellExecuteW(window, L"open", CONSOLE, NULL, NULL, SW_SHOWNORMAL);
-        MessageBoxW(window, message, L"Pair Jarvis console", MB_OK);
-        SecureZeroMemory(message, sizeof(message));
-    } else MessageBoxW(window, L"Private session unavailable.", L"Jarvis", MB_OK);
-    SecureZeroMemory(token, sizeof(token));
-    SecureZeroMemory(digest, sizeof(digest));
+    (void)ShellExecuteW(window, L"open", CONSOLE, NULL, NULL, SW_SHOWNORMAL);
 }
 
 static BOOL card_fresh_locked(void)
@@ -1074,146 +1007,21 @@ void jarvis_native_status(WCHAR *out, size_t cap)
 {
     if (!enabled || !cap) return;
     EnterCriticalSection(&guard);
-    const WCHAR *state = arm_until ? L"Arming" : paused ? L"Paused" : !card_fresh_locked() ? L"Waiting" :
+    const WCHAR *state = !unlocked ? L"Locked" : paused ? L"Connecting" : !card_fresh_locked() ? L"Recording" :
         !strcmp(review_card.state, "pending") ? L"Review pending" :
-        !strcmp(review_card.state, "ready") && strcmp(dismissed_revision, review_card.revision) ? L"Review ready" : L"Recording";
+        !strcmp(review_card.state, "ready") ? L"Review ready" : L"Recording";
     if (!paused && last_card_at && !strcmp(review_card.state, "paused")) state = L"Host paused";
     StringCchPrintfW(out, cap, L"Jarvis: %s%s%s", state, *review_label ? L" | " : L"", review_label);
     LeaveCriticalSection(&guard);
 }
 
-static void refresh_dialog(void)
+BOOL jarvis_native_connected(void)
 {
-    if (!card_window) return;
-    WCHAR status[180], body[ARRAYSIZE(review_text)];
-    char revision_copy[65];
-    BOOL valid, save;
-    jarvis_native_status(status, ARRAYSIZE(status));
+    if (!enabled) return FALSE;
     EnterCriticalSection(&guard);
-    valid = card_fresh_locked();
-    save = valid && *review_card.review_revision && *review_card.project;
-    StringCchCopyA(revision_copy, ARRAYSIZE(revision_copy), valid ? review_card.revision : "-");
-    StringCchCopyW(body, ARRAYSIZE(body), valid ? review_text : L"No current review. Open the private console to configure Jarvis or resume activity.");
+    BOOL connected = last_exchange && GetTickCount64() - last_exchange < CONSENT_TTL;
     LeaveCriticalSection(&guard);
-    if (strcmp(displayed_revision, revision_copy)) {
-        SetDlgItemTextW(card_window, IDC_JARVIS_BODY, body);
-        SendDlgItemMessageW(card_window, IDC_JARVIS_BODY, EM_SETSEL, 0, 0);
-        StringCchCopyA(displayed_revision, ARRAYSIZE(displayed_revision), revision_copy);
-    }
-    SetDlgItemTextW(card_window, IDC_JARVIS_STATE, status);
-    EnableWindow(GetDlgItem(card_window, IDC_JARVIS_COPY), valid && *body);
-    EnableWindow(GetDlgItem(card_window, IDC_JARVIS_SAVE), save);
-    SecureZeroMemory(body, sizeof(body));
-}
-
-void jarvis_native_refresh(void)
-{
-    if (!enabled) return;
-    refresh_dialog();
-}
-
-static void card_copy(HWND window)
-{
-    WCHAR text[ARRAYSIZE(review_text)];
-    EnterCriticalSection(&guard);
-    BOOL valid = card_fresh_locked() && !strcmp(displayed_revision, review_card.revision);
-    StringCchCopyW(text, ARRAYSIZE(text), valid ? review_text : L"");
-    LeaveCriticalSection(&guard);
-    if (*text && OpenClipboard(window)) {
-        SIZE_T bytes = (wcslen(text) + 1) * sizeof(WCHAR);
-        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-        if (memory) {
-            void *target = GlobalLock(memory);
-            if (target) {
-                memcpy(target, text, bytes);
-                GlobalUnlock(memory);
-                if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory)) memory = NULL;
-            }
-            if (memory) GlobalFree(memory);
-        }
-        CloseClipboard();
-    }
-    SecureZeroMemory(text, sizeof(text));
-}
-
-static void card_console(HWND window, BOOL save)
-{
-    char project[65], revision_copy[65];
-    EnterCriticalSection(&guard);
-    BOOL valid = card_fresh_locked() && !strcmp(displayed_revision, review_card.revision);
-    StringCchCopyA(project, ARRAYSIZE(project), valid ? review_card.project : "");
-    StringCchCopyA(revision_copy, ARRAYSIZE(revision_copy), valid ? review_card.review_revision : "");
-    LeaveCriticalSection(&guard);
-    WCHAR url[512];
-    if (save && (!*project || !*revision_copy)) return;
-    if (*project && SUCCEEDED(StringCchPrintfW(url, ARRAYSIZE(url), L"%s?project=%hs%s%hs",
-        CONSOLE, project, save ? L"&review=" : L"", save ? revision_copy : "")))
-        (void)ShellExecuteW(window, L"open", url, NULL, NULL, SW_SHOWNORMAL);
-    else jarvis_native_open(window);
-}
-
-static INT_PTR CALLBACK card_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
-{
-    (void)lparam;
-    switch (message) {
-    case WM_INITDIALOG:
-        card_window = window;
-        displayed_revision[0] = 0;
-        refresh_dialog();
-        return TRUE;
-    case WM_COMMAND:
-        switch (LOWORD(wparam)) {
-        case IDC_JARVIS_COPY: card_copy(window); return TRUE;
-        case IDC_JARVIS_SAVE: card_console(window, TRUE); return TRUE;
-        case IDC_JARVIS_HISTORY: card_console(window, FALSE); return TRUE;
-        case IDC_JARVIS_DISMISS:
-            EnterCriticalSection(&guard);
-            if (card_fresh_locked() && !strcmp(displayed_revision, review_card.revision))
-                StringCchCopyA(dismissed_revision, ARRAYSIZE(dismissed_revision), review_card.revision);
-            LeaveCriticalSection(&guard);
-            /* fall through */
-        case IDCANCEL: DestroyWindow(window); return TRUE;
-        }
-        break;
-    case WM_CLOSE: DestroyWindow(window); return TRUE;
-    case WM_DESTROY:
-        SetDlgItemTextW(window, IDC_JARVIS_BODY, L"");
-        card_window = NULL;
-        displayed_revision[0] = 0;
-        return TRUE;
-    }
-    return FALSE;
-}
-
-void jarvis_native_card(HWND owner)
-{
-    if (!enabled) return;
-    if (!card_window) {
-        card_window = CreateDialogParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_JARVIS_CARD), owner, card_proc, 0);
-        if (!card_window) return;
-        POINT point;
-        if (GetCursorPos(&point)) {
-            MONITORINFO monitor = {sizeof(monitor)};
-            RECT bounds;
-            if (GetMonitorInfoW(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST), &monitor) && GetWindowRect(card_window, &bounds)) {
-                int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
-                int x = point.x - width, y = point.y - height;
-                if (x < monitor.rcWork.left) x = monitor.rcWork.left;
-                if (y < monitor.rcWork.top) y = monitor.rcWork.top;
-                if (x + width > monitor.rcWork.right) x = monitor.rcWork.right - width;
-                if (y + height > monitor.rcWork.bottom) y = monitor.rcWork.bottom - height;
-                SetWindowPos(card_window, HWND_TOP, x, y, 0, 0, SWP_NOSIZE);
-            }
-        }
-    }
-    refresh_dialog();
-    ShowWindow(card_window, SW_SHOW);
-    SetForegroundWindow(card_window);
-}
-
-BOOL jarvis_native_dialog_message(MSG *message)
-{
-    return card_window && IsDialogMessageW(card_window, message);
+    return connected;
 }
 
 static int exchange(BOOL observations, const WCHAR *directory)

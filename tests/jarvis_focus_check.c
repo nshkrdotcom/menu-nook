@@ -73,24 +73,9 @@ static BOOL reply(void)
     if (!length || length >= sizeof(request) || fread(request, 1, length, stdin) != length) return FALSE;
     request[length] = 0;
     if (host_mode) {
-        if (!strcmp(request, "resume") || !strcmp(request, "split") || !strcmp(request, "pair") || !strcmp(request, "editor")) {
-            editor_only = !strcmp(request, "editor");
+        if (!strcmp(request, "armed") || !strcmp(request, "split") || !strcmp(request, "disarmed") || !strcmp(request, "editor")) {
+            editor_only = !strcmp(request, "editor") || !strcmp(request, "disarmed");
             defer_queue = !strcmp(request, "split");
-            if (strcmp(request, "pair")) jarvis_native_toggle_pause();
-            char digest[65];
-            char new_code[33];
-            BOOL rearm = editor_only || defer_queue;
-            if (rearm && !random_hex(new_code, 16)) return FALSE;
-            if (!mac(NULL, rearm ? new_code : fixture.boot, digest)) return FALSE;
-            if (rearm) {
-                memcpy(response, new_code, 32);
-                size = 32;
-            }
-            EnterCriticalSection(&guard);
-            watch.epoch = revision;
-            memcpy(pair_id, digest, 32);
-            pair_until = GetTickCount64() + 60000;
-            LeaveCriticalSection(&guard);
         } else if (!strcmp(request, "acknowledge") && defer_queue && received_count == 3) {
             defer_queue = FALSE;
         } else if (!strcmp(request, "switch")) {
@@ -100,13 +85,16 @@ static BOOL reply(void)
         } else if (!strcmp(request, "protected")) {
             if (!SetWindowDisplayAffinity(alternate, WDA_EXCLUDEFROMCAPTURE) ||
                 !activate_fixture(alternate)) return FALSE;
-        } else if (!strcmp(request, "pause")) {
-            jarvis_native_toggle_pause();
-            if (!jarvis_native_paused() || !activate_fixture(original)) return FALSE;
+        } else if (!strcmp(request, "lock")) {
+            jarvis_native_sample(WTS_SESSION_LOCK);
             EnterCriticalSection(&guard);
-            BOOL cleared = !invocations.count && !retained.count;
+            BOOL cleared = !unlocked && paused && !invocations.count && !retained.count;
             LeaveCriticalSection(&guard);
             if (!cleared) return FALSE;
+        } else if (!strcmp(request, "unlock")) {
+            EnterCriticalSection(&guard);
+            unlocked = TRUE;
+            LeaveCriticalSection(&guard);
         } else return FALSE;
         if (!size) { response[0] = '+'; size = 1; }
     } else if (!observation_answer(&delivery, request, length, response, &size, &frame, last_key))
@@ -126,10 +114,9 @@ static BOOL start_journal(void)
         server_thread = CreateThread(NULL, 0, server, NULL, 0, NULL);
         observation_thread = CreateThread(NULL, 0, observation_server, NULL, 0, NULL);
         if (!stop_event || !server_thread || !observation_thread) return FALSE;
-        DWORD size = _byteswap_ulong(32);
-        if (fwrite(&size, 1, 4, stdout) != 4 || fwrite(boot, 1, 32, stdout) != 32 ||
+        DWORD size = _byteswap_ulong(1);
+        if (fwrite(&size, 1, 4, stdout) != 4 || fputc('+', stdout) == EOF ||
             fflush(stdout) || !reply()) return FALSE;
-        while (jarvis_native_paused()) if (!reply()) return FALSE;
         if (editor_only) {
             while (reply()) {}
             return FALSE;
@@ -139,7 +126,7 @@ static BOOL start_journal(void)
             EnterCriticalSection(&guard);
             BOOL ready = last_observation_request && last_live_request;
             if (ready) {
-                fixture.epoch = revision;
+                watch.epoch = fixture.epoch = revision;
                 memcpy(fixture_key, last_key, sizeof(fixture_key));
             }
             LeaveCriticalSection(&guard);
@@ -173,6 +160,7 @@ static BOOL fixture_window(ActivityWindow *window)
 {
     EnterCriticalSection(&guard);
     *window = watch;
+    if (host_mode) window->epoch = revision;
     LeaveCriticalSection(&guard);
     return TRUE;
 }
@@ -360,19 +348,15 @@ int wmain(int argc, WCHAR **argv)
     HDESK old = GetThreadDesktop(GetCurrentThreadId());
     HDESK test = CreateDesktopW(name, NULL, NULL, 0, GENERIC_ALL, NULL);
     if (!test || !SetThreadDesktop(test)) return 1;
-    /* Polling an unlocked session alone must never request consent. */
+    /* A desktop sample alone must not start observation without a host. */
     InitializeCriticalSection(&guard);
     enabled = TRUE;
     paused = TRUE;
     revision = 1;
     jarvis_native_sample(0);
-    if (!jarvis_native_paused() || arm_until) return 11;
-    jarvis_native_toggle_pause();
-    if (unlocked && (!arm_until || !paused)) return 12;
+    if (!paused || arm_until) return 11;
     jarvis_native_revoke();
-    if (unlocked || !jarvis_native_paused() || arm_until) return 13;
-    jarvis_native_sample(0);
-    if (!jarvis_native_paused() || arm_until) return 14;
+    if (unlocked || !paused || arm_until) return 13;
     enabled = FALSE;
     if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return 31;
     int result = check_windows();

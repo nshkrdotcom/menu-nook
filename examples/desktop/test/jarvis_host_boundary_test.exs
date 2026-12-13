@@ -82,7 +82,7 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
 
   test "wire authenticates direction, version, fresh challenge and exact fields" do
     challenge = String.duplicate("e", 32)
-    body = "J4 N #{@host} 1 #{@boot} #{challenge} 7 arming -"
+    body = "J4 N #{@host} 1 #{@boot} #{challenge} 7 arming"
     check = fn raw -> Wire.response(@key, @host, 1, @boot, challenge, raw) end
     assert {:ok, %{state: :arming, epoch: 7}} = check.(frame(body))
 
@@ -133,14 +133,17 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     refute Activity.fresh?(old, %{old | boot: @host, epoch: 5})
   end
 
-  test "local browser sessions rotate and can be revoked" do
+  test "tabs share one desktop until lock or native restart" do
     owner = start_supervised!({Session, name: nil, activity: self()})
-    assert {:ok, session} = NookDesktop.ControlFixture.pair(owner)
+    assert {:error, :unavailable} = Session.open(owner)
+    assert {:ok, session} = NookDesktop.ControlFixture.desktop(owner)
+    assert {:ok, ^session, %{}} = Session.open(owner)
     assert {:ok, ^session, %{}} = Session.get(owner, session.token)
-    assert {:ok, rotated} = NookDesktop.ControlFixture.pair(owner)
+    assert {:ok, rotated} = NookDesktop.ControlFixture.desktop(owner)
     refute rotated.token == session.token
     assert {:error, :unauthenticated} = Session.get(owner, session.token)
-    assert :ok = Session.revoke(owner, rotated.token)
+    assert :ok = Session.observe(owner, %{state: :locked}, nil)
+    assert {:error, :unavailable} = Session.open(owner)
     assert {:error, :unauthenticated} = Session.get(owner, rotated.token)
   end
 

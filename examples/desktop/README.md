@@ -60,33 +60,23 @@ checks the signed manifest before using either artifact. Runtime files live
 beside the provider tree. Pass `-Generic` to both build and install for the
 standalone dashboard.
 
-With permission to update the installed application, install the matching tray
-and packaged release first, then stop both and explicitly provision Jarvis:
-
-```powershell
-.\scripts\install.ps1 -Demo
-.\scripts\nook-control.ps1 -Action StopTray
-.\scripts\nook-control.ps1 -Action StopDashboard
-$Git = (Get-Command git.exe -CommandType Application).Source
-ollama list
-# Use an actual installed model name, or omit -Model for no inference.
-.\scripts\enable-jarvis.ps1 -Git $Git -Model 'qwen3:8b' -AutoReview
-.\scripts\nook-control.ps1 -Action StartBoth
-```
+Install the Windows pair from the Menu Nook root with
+`.\scripts\install.ps1 -Demo -Start`. Click the tray icon to open
+[Jarvis](http://127.0.0.1:47291/jarvis). The local console trusts this
+development machine and opens directly on an unlocked desktop.
 
 Provisioning creates an owner-only local profile under
 `%LOCALAPPDATA%\Menu Nook\Jarvis`; it refuses existing broad ACLs or reparse
 points. Both the native Control launcher and scripted lifecycle find the same
-opt-in profile via LOCALAPPDATA, without putting credentials in tray.ini. The
+journal profile via LOCALAPPDATA, without putting credentials in tray.ini. The
 host validates existing files and parent before opening SQLite. Keep the
 profile out of Git and delivery archives. `NOOK_JARVIS_DB` remains an explicit
 run override for isolated qualification; on Windows use `jarvis.sqlite3` in a
 validated private parent plus `NOOK_JARVIS_NATIVE` pointing to the matching
 built executable, and `NOOK_JARVIS_GIT` for the explicit Git executable.
-Right-click the tray and choose **Pair Jarvis console**. The tray pauses raw
-diagnostic capture and opens `http://127.0.0.1:47291/jarvis` directly.
-Enter the one-use code from the tray within 60 seconds. GET does not grant access.
-Keep capture paused while entering private text.
+
+### Historical checkout fixture
+
 Enroll a deliberately selected ordinary local checkout (no UNC, junction or
 symlink components, linked worktrees or repository-configured clean filters).
 Pin it, scan, check the correlated receipt and save a reviewed checkpoint. The
@@ -136,19 +126,12 @@ No file scanner, screenshot/audio adapter or browser pairing is added here.
 
 ### Automatic desktop handoff
 
-In the installed private console, enroll and pin one checkout, select a
-configured local model (or deterministic only), and enable automatic reviews.
-These preferences are retained separately from native recording consent. Launching the tray leaves recording disarmed.
-Choose **Resume desktop observation** to request a bounded arm on an unlocked
-desktop. Repeat after lock, pause or transport loss.
-Control messages cannot establish active time or close an activity session.
-The tray uses an amber pending dot and a
-green ready dot; left click or the keyboard selection opens the card. Copy,
-Dismiss, and Evidence/history are local controls; Save checkpoint opens the
-private console with the exact review revision for edit and approval. Return to
-the pinned project to see the last approved checkpoint. Use the manual review
-and optional volatile note in the console to troubleshoot or refresh. A read-only
-Git snapshot is labeled with observation time; it does not prove work performed.
+Windows Startup launches the tray. The tray brings up the packaged host
+and retries after provider loss. An unlocked desktop starts observation
+automatically, including after unlock. Fresh profiles use the local
+`qwen3:14b` model and native event selections in
+`scripts/desktop-purposes.json`. The installed journal requires no checkout,
+project pin, model picker or separate account.
 
 The supported candidate tags are `qwen3:8b`, `qwen3:14b`,
 `qwen3-vl:8b-instruct`, and `esc-qwen3:14b-nothink`. A model selection is not a readiness assertion. Until
@@ -205,18 +188,6 @@ mapping and host preferences. Both use WAL; the existing owner/System ACL
 checker gates opening the profile. No raw key/mouse data enters either file.
 Raw capture diagnostics remain independent and volatile. No private databases,
 wire key or configuration are included in evidence archives.
-
-After successful installation, open **Pair Jarvis console** from the tray,
-enroll a deliberately chosen local checkout if necessary, pin it, select the
-qualified model and enable automatic reviews if the retained preference is off.
-Explicitly choose **Resume Jarvis activity**. Use the computer briefly, then
-leave it idle for 30 seconds (the existing native idle threshold). Refresh the
-console after local inference settles. The **Continuous world model** panel
-should show an accepted interpretation, an evidence citation and the actual
-model. Pause from the tray to clear the live world view; retained knowledge is
-not erased. This actual native walkthrough is separate from the synthetic
-Windows smoke; no long soak or multimodal work is required.
-
 
 ## Reviewing retained tasks
 

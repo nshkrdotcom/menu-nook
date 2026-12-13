@@ -57,7 +57,6 @@ defmodule NookDesktop.JarvisHostIntegrationTest do
     File.mkdir!(dir)
     unless match?({:win32, _}, :os.type()), do: File.chmod!(dir, 0o700)
     on_exit(fn -> File.rm_rf!(dir) end)
-    code = H.id()
 
     config = %{
       dir: dir,
@@ -65,13 +64,13 @@ defmodule NookDesktop.JarvisHostIntegrationTest do
       git: nil,
       model: nil,
       helper: nil,
-      exchange: ControlFixture.exchange(code, self())
+      exchange: ControlFixture.exchange(self())
     }
 
     start_supervised!({H.Supervisor, config})
     assert_receive :poll_seen, 2_000
     assert_receive :poll_seen, 2_000
-    {:ok, session} = H.Session.pair(code)
+    {:ok, session, _} = H.Session.open()
     response = report.() |> H.Console.call([])
     assert H.Checkout.status().configured
     assert response.status == 200
@@ -82,12 +81,11 @@ defmodule NookDesktop.JarvisHostIntegrationTest do
     assert {:ok, ^session, %{}} = H.Session.get(session.token)
   end
 
-  test "private HTTP console requires a code and rejects cross-origin requests and bad CSRF" do
+  test "private HTTP console opens directly and rejects cross-origin requests and bad CSRF" do
     dir = Path.join(System.tmp_dir!(), "nook-http-" <> H.id())
     File.mkdir!(dir)
     unless match?({:win32, _}, :os.type()), do: File.chmod!(dir, 0o700)
     on_exit(fn -> File.rm_rf!(dir) end)
-    code = H.id()
 
     config = %{
       dir: dir,
@@ -95,7 +93,7 @@ defmodule NookDesktop.JarvisHostIntegrationTest do
       git: nil,
       model: nil,
       helper: nil,
-      exchange: ControlFixture.exchange(code, self())
+      exchange: ControlFixture.exchange(self())
     }
 
     assert is_pid(start_supervised!({H.Supervisor, config}))
@@ -116,20 +114,10 @@ defmodule NookDesktop.JarvisHostIntegrationTest do
 
     assert_receive :poll_seen, 2_000
     assert_receive :poll_seen, 2_000
-    challenge = get.() |> H.Console.call([])
-    assert challenge.resp_body =~ "Pair Jarvis console"
-    refute Map.has_key?(challenge.resp_cookies, "_nook_jarvis")
-    nonce = challenge.resp_cookies["_nook_pair"].value
-
-    pair = fn value ->
-      post.(%{"action" => "pair", "code" => value, "csrf" => nonce}, origin)
-      |> Plug.Test.put_req_cookie("_nook_pair", nonce)
-      |> H.Console.call([])
-    end
-
-    assert pair.(H.id()).status == 403
-    private = pair.(code)
-    assert pair.(code).status == 403
+    private = get.() |> H.Console.call([])
+    refute private.resp_body =~ "Pair Jarvis"
+    second = get.() |> H.Console.call([])
+    assert second.resp_cookies["_nook_jarvis"].value == private.resp_cookies["_nook_jarvis"].value
     assert private.status == 200
     assert private.resp_body =~ "Private profile"
     assert Plug.Conn.get_resp_header(private, "referrer-policy") == ["same-origin"]
@@ -233,7 +221,7 @@ defmodule NookDesktop.JarvisHostIntegrationTest do
     assert %{job: %{"status" => "verified"}, receipt: receipt} = completed_job(scan, 20_000)
     assert receipt
     assert {:ok, %{"facts" => %{"scan" => %{"branch" => _}}}} = Jarvis.recall(@server, project)
-    assert {:ok, session} = ControlFixture.pair()
+    assert {:ok, session} = ControlFixture.desktop()
     op = H.id()
 
     assert {:ok, p} =

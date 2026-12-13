@@ -5,7 +5,6 @@ defmodule NookDesktop.JarvisHost.Session do
   @impl true
   defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
   alias NookDesktop.JarvisHost, as: H
-  @session_ms 30 * 60 * 1000
   @server NookDesktop.Jarvis
 
   def start_link(opts),
@@ -14,7 +13,7 @@ defmodule NookDesktop.JarvisHost.Session do
   def observe(server \\ __MODULE__, frame, gate),
     do: GenServer.call(server, {:observe, frame, gate})
 
-  def pair(server \\ __MODULE__, code), do: GenServer.call(server, {:pair, code})
+  def open(server \\ __MODULE__), do: GenServer.call(server, :open)
 
   def correct_task(token, scope, task, revision, correction),
     do:
@@ -98,7 +97,6 @@ defmodule NookDesktop.JarvisHost.Session do
   def decide(token, id, digest, yes),
     do: GenServer.call(__MODULE__, {:decide, token, id, digest, yes})
 
-  def revoke(server \\ __MODULE__, token), do: GenServer.call(server, {:revoke, token})
   def invalidate_previews, do: GenServer.call(__MODULE__, :invalidate_previews)
 
   @impl true
@@ -112,8 +110,6 @@ defmodule NookDesktop.JarvisHost.Session do
        session: nil,
        previews: %{},
        binding: nil,
-       pending: nil,
-       last_pair: nil,
        deadline: nil,
        gate: nil,
        native: nil,
@@ -144,12 +140,11 @@ defmodule NookDesktop.JarvisHost.Session do
   defp expire(s) do
     s =
       if s.deadline && (now() >= s.deadline or not Process.alive?(s.native)) do
-        revoke_previews(%{s | binding: nil, deadline: nil, pending: nil, gate: nil})
+        revoke_previews(%{s | binding: nil, deadline: nil, gate: nil})
       else
         s
       end
 
-    s = if s.session && s.session.expires <= now(), do: revoke_previews(s), else: s
 
     requests =
       Enum.reduce(s.requests, %{}, fn {id, pending}, acc ->
@@ -216,20 +211,17 @@ defmodule NookDesktop.JarvisHost.Session do
 
       if is_nil(frame) or frame.state in [:locked, :stopping, :arming] do
         {:reply, :ok,
-         revoke_previews(%{s | binding: nil, pending: nil, deadline: nil, gate: nil})}
+         revoke_previews(%{s | binding: nil, deadline: nil, gate: nil})}
       else
         binding = {pid, gate, frame.boot, frame.epoch, frame.state}
         s = update_binding(s, binding)
-        pending = pending_pair(s, frame.pair)
 
         {:reply, :ok,
          %{
            s
            | binding: binding,
-             pending: pending,
              gate: gate,
              native: pid,
-             last_pair: frame.pair || s.last_pair,
              deadline: now() + 2_000
          }}
       end
@@ -238,19 +230,16 @@ defmodule NookDesktop.JarvisHost.Session do
     end
   end
 
-  def handle_call({:pair, code}, _, s) do
-    s = expire(s)
+  # A local browser can reopen the same desktop without invalidating other tabs.
+  # The native binding owns the lifetime of forms and pending operations.
+  def handle_call(:open, _, s) do
+    case expire(s) do
+      %{binding: nil} = next ->
+        {:reply, {:error, :unavailable}, next}
 
-    with {expected, deadline} <- s.pending,
-         true <- now() < deadline and is_binary(code) and byte_size(code) == 32,
-         true <- Regex.match?(~r/\A[0-9a-f]+\z/, code),
-         digest = binary_part(:crypto.hash(:sha256, code), 0, 16),
-         true <- Plug.Crypto.secure_compare(expected, Base.encode16(digest, case: :lower)) do
-      s = revoke_previews(s)
-      session = %{token: H.id() <> H.id(), csrf: H.id(), expires: now() + @session_ms}
-      {:reply, {:ok, session}, %{s | session: session, pending: nil}}
-    else
-      _ -> {:reply, {:error, :unauthenticated}, s}
+      next ->
+        session = next.session || %{token: H.id() <> H.id(), csrf: H.id()}
+        {:reply, {:ok, session, next.previews}, %{next | session: session}}
     end
   end
 
@@ -375,10 +364,6 @@ defmodule NookDesktop.JarvisHost.Session do
     end
   end
 
-  def handle_call({:revoke, token}, _, s) do
-    {:reply, :ok, if(valid?(s, token), do: revoke_previews(s), else: s)}
-  end
-
   defp maintenance_request(s, from, token, message, key, confirm?, duration) do
     s = expire(s)
 
@@ -414,11 +399,7 @@ defmodule NookDesktop.JarvisHost.Session do
   defp maintenance_reply(_, result, s), do: {result, s}
 
   defp update_binding(%{binding: binding} = s, binding), do: s
-  defp update_binding(s, _), do: revoke_previews(%{s | pending: nil})
-
-  defp pending_pair(_, nil), do: nil
-  defp pending_pair(%{last_pair: pair, pending: pending}, pair), do: pending
-  defp pending_pair(_, pair), do: {pair, now() + 60_000}
+  defp update_binding(s, _), do: revoke_previews(s)
 
   defp valid?(%{session: %{token: expected}}, token)
        when is_binary(token) and byte_size(token) == byte_size(expected),

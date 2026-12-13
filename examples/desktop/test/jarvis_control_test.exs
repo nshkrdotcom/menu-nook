@@ -37,7 +37,6 @@ defmodule NookDesktop.JarvisControlTest do
   test "editor receipts, replay and literal search use the selected journal", %{tmp_dir: dir} do
     parent = self()
     boot = H.id()
-    code = H.id()
     stream = {"personal", "editor", "buffer"}
 
     spec = %{
@@ -109,17 +108,17 @@ defmodule NookDesktop.JarvisControlTest do
       tail =
         case verb do
           "hello" ->
-            "1 arming -"
+            "1 arming"
 
           "card" ->
             "1 card " <> Enum.at(String.split(request, " "), 9) <> " accepted"
 
           "poll" ->
             send(parent, :editor_ready)
-            "1 armed " <> ControlFixture.digest(code)
+            "1 armed"
 
           "confirm_arm" ->
-            "1 armed " <> ControlFixture.digest(code)
+            "1 armed"
         end
 
       body = "J4 N #{host} #{seq} #{boot} #{challenge} #{tail}"
@@ -146,7 +145,7 @@ defmodule NookDesktop.JarvisControlTest do
 
     start_supervised!({H.Supervisor, config})
     assert_receive :editor_ready, 3_000
-    {:ok, session} = H.Session.pair(code)
+    {:ok, session, _} = H.Session.open()
     gate = H.ProfileOwner.instance()
     {:ok, source} = H.LiveSource.open(gate, stream)
     assert source.binding.next_seq == 1
@@ -234,7 +233,6 @@ defmodule NookDesktop.JarvisControlTest do
   test "armed host publishes foreground changes without an owner question and clears them on stop" do
     parent = self()
     boot = H.id()
-    code = H.id()
     dir = Path.join(System.tmp_dir!(), H.id())
     File.mkdir!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
@@ -242,7 +240,7 @@ defmodule NookDesktop.JarvisControlTest do
     live = {"desktop", "native", "live"}
     profile = H.JournalProfile.configured(base, %{})
 
-    exchange = native_exchange(boot, code, parent)
+    exchange = native_exchange(boot, parent)
 
     config =
       Map.merge(base, %{
@@ -253,7 +251,7 @@ defmodule NookDesktop.JarvisControlTest do
 
     start_supervised!({H.Supervisor, config})
     assert_receive {:focus_request, "1", worker}, 3000
-    assert {:ok, session} = H.Session.pair(code)
+    assert {:ok, session, _} = H.Session.open()
     a = H.id()
     b = H.id()
     send(worker, {:observation, a, "focus", nil})
@@ -317,7 +315,6 @@ defmodule NookDesktop.JarvisControlTest do
   test "registered source waits for the exact arm reply and a paused view cannot disclose" do
     parent = self()
     boot = H.id()
-    code = H.id()
     stream = {"personal", "fixture", "activity"}
 
     spec = %{
@@ -337,23 +334,23 @@ defmodule NookDesktop.JarvisControlTest do
       tail =
         case verb do
           "hello" ->
-            "7 arming -"
+            "7 arming"
 
           "confirm_arm" ->
             send(parent, {:holding, self()})
 
             receive do
-              :confirm -> "7 armed " <> ControlFixture.digest(code)
+              :confirm -> "7 armed"
             after
               2_000 -> raise "confirmation timeout"
             end
 
           "poll" ->
             send(parent, :confirmed)
-            "7 armed " <> ControlFixture.digest(code)
+            "7 armed"
 
           "disarm" ->
-            "8 disarmed -"
+            "8 disarmed"
 
           "card" ->
             revision = Enum.at(String.split(request, " "), 9)
@@ -387,7 +384,7 @@ defmodule NookDesktop.JarvisControlTest do
     refute_received :opened
     send(native, :confirm)
     assert_receive :confirmed, 2_000
-    assert {:ok, session} = H.Session.pair(code)
+    assert {:ok, session, _} = H.Session.open()
     assert {:ok, source} = H.LiveSource.open(gate, stream)
 
     assert {:ok, ticket} = Jarvis.reserve_page(gate, source.lease, spec)
@@ -439,11 +436,11 @@ defmodule NookDesktop.JarvisControlTest do
     refute_received :opened
   end
 
-  defp native_exchange(boot, code, parent) do
+  defp native_exchange(boot, parent) do
     fn key, request ->
       case String.split(request, " ") do
         ["J4", "H", host, seq, _, challenge, verb | _] ->
-          tail = control_reply(verb, request, code)
+          tail = control_reply(verb, request)
 
           body = "J4 N #{host} #{seq} #{boot} #{challenge} #{tail}"
           {:ok, body <> " " <> H.Wire.mac(key, body) <> "\n"}
@@ -454,14 +451,14 @@ defmodule NookDesktop.JarvisControlTest do
     end
   end
 
-  defp control_reply("hello", _, _), do: "7 arming -"
-  defp control_reply("disarm", _, _), do: "8 disarmed -"
+  defp control_reply("hello", _), do: "7 arming"
+  defp control_reply("disarm", _), do: "8 disarmed"
 
-  defp control_reply("card", request, _),
+  defp control_reply("card", request),
     do: "7 card #{Enum.at(String.split(request, " "), 9)} accepted"
 
-  defp control_reply(verb, _, code) when verb in ["poll", "confirm_arm"],
-    do: "7 armed " <> ControlFixture.digest(code)
+  defp control_reply(verb, _) when verb in ["poll", "confirm_arm"],
+    do: "7 armed"
 
   defp observation_reply(parent, key, host, boot, seq, pos) do
     send(parent, {:focus_request, pos, self()})
@@ -541,10 +538,9 @@ defmodule NookDesktop.JarvisControlTest do
        %{tmp_dir: dir} do
     {base, stream, profile} = local_profile(dir)
     grant = Map.put(profile.live_grants[stream], :reader, self())
-    code = H.id()
     boot = H.id()
     host = self()
-    exchange = native_exchange(boot, code, host)
+    exchange = native_exchange(boot, host)
 
     run = fn key, input ->
       reply = exchange.(key, input)
@@ -557,7 +553,7 @@ defmodule NookDesktop.JarvisControlTest do
     )
 
     assert_receive :ready, 3000
-    {:ok, session} = H.Session.pair(code)
+    {:ok, session, _} = H.Session.open()
     gate = listen(host)
 
     for {roles, expected} <- [

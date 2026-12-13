@@ -1,4 +1,4 @@
-param([switch]$Start, [switch]$Demo, [switch]$Generic, [switch]$JarvisAtLogin, [switch]$DisableJarvisAtLogin)
+param([switch]$Start, [switch]$Demo, [switch]$Generic)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -6,7 +6,10 @@ $root = Split-Path $PSScriptRoot
 $nook = New-NookContext $root
 $artifact = Join-Path $root 'out\menu-nook.exe'
 if ($Generic -and !$Demo) { throw 'Use -Generic with -Demo.' }
-if ($JarvisAtLogin -and $DisableJarvisAtLogin) { throw 'Conflicting login startup options.' }
+$paired = $Demo -and !$Generic
+$profileDir = Join-Path $env:LOCALAPPDATA 'Menu Nook\Jarvis'
+$fresh = $paired -and !(Test-Path -LiteralPath $profileDir)
+if ($fresh -and (Test-Path -LiteralPath "$profileDir.guard")) { throw 'A journal guard exists without its profile.' }
 if ($Demo) {
     $output = if ($Generic) { Join-Path $root 'out' } else { Get-NookPairedRelease $root }
     $artifact = Join-Path $output 'menu-nook.exe'
@@ -42,8 +45,6 @@ if ($Demo) {
     $port = Get-NookSetting $nook $section 'port'
     if (!$port) { $port = '43127' }
     if ($port -notmatch '^\d{1,5}$' -or [int]$port -notin 1..65535) { throw 'Invalid enrolled demo port.' }
-    if ($nook.Release -ne $selected) { Stop-NookDemo $nook (Get-NookDemoEnrollment $nook) }
-    $nook.Release = $selected
 }
 
 $controlWindow = [NookLifecycle]::FindWindow('MenuNookControlWindow', 'Menu Nook Control')
@@ -53,9 +54,25 @@ if ($controlProcess -and $controlProcess.Path -eq $nook.Tray) {
         !$controlProcess.WaitForExit(10000)) { throw 'Could not close Menu Nook Control before updating.' }
 }
 Stop-NookTray $nook
+if ($Demo) {
+    if ($fresh -or $nook.Release -ne $selected) { Stop-NookDemo $nook (Get-NookDemoEnrollment $nook) }
+    $nook.Release = $selected
+}
 Copy-Item -LiteralPath $artifact -Destination $nook.Tray -Force
 if ((Get-FileHash $artifact).Hash -ne (Get-FileHash -LiteralPath $nook.Tray).Hash) {
     throw 'Installed executable did not match the build.'
+}
+
+if ($fresh) {
+    $options = @{
+        Git = (Get-Command git.exe -ErrorAction Stop).Source
+        RetainDesktopActivity = $true
+        SourcePurposes = Join-Path $PSScriptRoot 'desktop-purposes.json'
+        Model = 'qwen3:14b'
+        ContextModelDigest = '6e23a45274aa3419b5d322185219cd5220a182bb78ff1aa6bd97040229fbaf97'
+        StructuredReviewQualified = $true
+    }
+    & (Join-Path $PSScriptRoot 'enable-jarvis.ps1') @options
 }
 
 if ($Demo) {
@@ -91,18 +108,15 @@ $shortcut.IconLocation = "$($nook.Tray),0"
 $shortcut.Save()
 
 $startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Menu Nook Jarvis.lnk'
-if ($DisableJarvisAtLogin) { Remove-Item -LiteralPath $startup -Force -ErrorAction SilentlyContinue }
-if ($JarvisAtLogin) {
-    if (!(Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Menu Nook\Jarvis\profile.json')) -or
-        !(Get-NookDemoEnrollment $nook)) { throw 'Existing enrolled private Jarvis profile required for login startup.' }
+if ($paired) {
     $login = $shell.CreateShortcut($startup)
-    $login.TargetPath = Join-Path $PSHOME 'powershell.exe'
-    $login.Arguments = ('-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}" -Action StartDashboard' -f (Join-Path $root 'scripts\nook-control.ps1'))
-    $login.WorkingDirectory = $root
+    $login.TargetPath = $nook.Tray
+    $login.Arguments = ''
+    $login.WorkingDirectory = $nook.Install
+    $login.IconLocation = "$($nook.Tray),0"
     $login.Save()
     $saved = $shell.CreateShortcut($startup)
-    if ($saved.TargetPath -ne $login.TargetPath -or $saved.Arguments -ne $login.Arguments) { throw 'Login startup shortcut did not match.' }
-    Write-Host 'PASS: current-user Jarvis dashboard login startup registered (sign-in execution not yet tested)'
+    if ($saved.TargetPath -ne $nook.Tray -or $saved.Arguments) { throw 'Menu Nook startup shortcut did not match.' }
 }
 
 if ($Start) { Start-NookTray $nook }

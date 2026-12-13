@@ -2,7 +2,7 @@
 
 - Build the native tray with `./build.ps1`. Build Desktop Lab from `examples/desktop` with `MIX_ENV=prod` and `mix release --overwrite --path ../../out/desktop-provider`. Use the portable toolchain in `out/dev-runtime` when available.
 - Run `./scripts/install.ps1 -Demo -Start` to enroll Desktop Lab and install the **Menu Nook** and **Menu Nook Control** Start Menu shortcuts. Keep the checkout and packaged release in place, or rerun the installer after moving them.
-- **Menu Nook** starts the native tray. **Menu Nook Control** starts or stops the tray and packaged dashboard provider independently, or starts both together. Closing the control window leaves both processes in their current state.
+- **Menu Nook** starts the native tray. **Menu Nook Control** starts or stops the tray and packaged dashboard provider independently, or starts both together. A paired tray automatically starts the packaged dashboard, so stop the tray first for maintenance. Closing the control window leaves both processes in their current state.
 - Keep the native tray and Phoenix provider decoupled. Live capture needs the tray running. The provider API defaults to IPv4 loopback port 43127 and LiveView to 47291. Keep capture data in memory.
 - Keep clipboard contents off the regular capture pipe and dashboard. The separate owner-only preview pipe requires explicit `clipboard_content=1` and serves one bounded snapshot at a time.
 - Keep shortcut creation in `scripts/install.ps1`, native control in `src/control.c`, and scripted lifecycle helpers in `scripts/nook-lifecycle.ps1`. Verify both shortcuts and lifecycle actions when changing installation or process management. Update the README when the user-facing workflow changes.
@@ -11,7 +11,7 @@
 - Keep the opt-in Jarvis activity stream separate from the diagnostics capture
   and legacy provider push. Its contract is `protocol/jarvis-activity-v1.md`.
   Never send raw input, titles, paths, clipboard, screenshots or audio through
-  this v1 stream. Native consent begins disarmed and is revoked independently.
+  this v1 stream. The installed journal starts automatically after the unlocked native handshake. Lock and disconnect revoke it until reconnection.
   Keep model selection local and explicitly configured; no cloud fallback.
 
 - Keep the installed private profile's J2 review presentation separate from J1

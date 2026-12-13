@@ -67,12 +67,20 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
        lock: lock,
        journal: journal,
        config: config,
-       clock: nil,
+       clock: initial_clock(journal),
        clock_high: 0,
        clock_preview: nil,
        maintenance: nil
      }}
   end
+
+  # Use the local Windows clock for ordinary startup. The protected floor
+  # still prevents an earlier reading from resurrecting expired material.
+  defp initial_clock(%{limits: limits}) do
+    %{utc: wall(), mono: mono(), tolerance: limits["clock_jump_tolerance_us"]}
+  end
+
+  defp initial_clock(_), do: nil
 
   defp fixture_journal(config) do
     case Map.get(config, :journal) do

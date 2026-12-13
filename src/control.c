@@ -271,6 +271,18 @@ static const WCHAR *start_dashboard(const Enrollment *config, USHORT *dashboard,
     return NULL;
 }
 
+DWORD WINAPI control_ensure_dashboard(void *unused)
+{
+    (void)unused;
+    Enrollment config = {0};
+    USHORT dashboard = 0;
+    WCHAR runtime[128];
+    BOOL ready = load_enrollment(&config) &&
+        !start_dashboard(&config, &dashboard, runtime, ARRAYSIZE(runtime));
+    SecureZeroMemory(config.token, sizeof(config.token));
+    return ready ? 0 : 1;
+}
+
 static const WCHAR *stop_dashboard(const Enrollment *config)
 {
     DWORD pid = 0, verified = 0;

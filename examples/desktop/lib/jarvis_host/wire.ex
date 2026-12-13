@@ -25,24 +25,20 @@ defmodule NookDesktop.JarvisHost.Wire do
 
     with <<body::binary-size(^size), " ", proof::binary-size(64), "\n">> <- raw,
          true <- Plug.Crypto.secure_compare(mac(key, body), proof),
-         ["J4", "N", ^host, ^number, boot, ^challenge, decimal, state, pair] <-
+         ["J4", "N", ^host, ^number, boot, ^challenge, decimal, state] <-
            :binary.split(body, " ", [:global]),
          true <- hex?(host, 32) and hex?(challenge, 32) and hex?(boot, 32) and boot != @zero,
          true <- is_nil(expected) or boot == expected,
          {epoch, ""} when epoch in 1..@max <- Integer.parse(decimal),
          true <- Integer.to_string(epoch) == decimal,
-         {:ok, mode} <- Map.fetch(@states, state),
-         true <- valid_pair?(mode, pair) do
-      {:ok, %{boot: boot, epoch: epoch, state: mode, pair: if(pair != "-", do: pair)}}
+         {:ok, mode} <- Map.fetch(@states, state) do
+      {:ok, %{boot: boot, epoch: epoch, state: mode}}
     else
       _ -> {:error, :invalid_frame}
     end
   end
 
   def response(_, _, _, _, _, _), do: {:error, :invalid_frame}
-
-  defp valid_pair?(_, "-"), do: true
-  defp valid_pair?(mode, pair), do: mode in [:armed, :disarmed] and hex?(pair, 32)
 
   def review_request(key, host, seq, frame, challenge, card) do
     tail =

@@ -5,13 +5,13 @@ The matched Desktop and tray use the owner-only local message pipe
 independent. Each ASCII frame ends in one space, a lowercase HMAC-SHA256
 hex digest over the preceding body and one LF. The key is the 64 ASCII bytes
 of the protected wire.key. Each exchange uses a fresh 16-byte challenge.
-Host, boot, challenge and pairing ID use 32 lowercase hex characters.
-A dash represents absent pairing. Sequence increases across both operations.
+Host, boot and challenge use 32 lowercase hex characters.
+Sequence increases across both operations.
 Positive decimals are canonical signed int64 values.
 
 ```
 J4 H host seq boot challenge verb epoch_arg
-J4 N host seq boot challenge epoch state pair
+J4 N host seq boot challenge epoch state
 J4 H host seq boot challenge card epoch state revision project review label text
 J4 N host seq boot challenge epoch card revision accepted
 ```
@@ -24,9 +24,15 @@ recording, pending, ready, paused or rearm. Only ready carries a project,
 review digest, hex UTF-8 label or text. Empty fields use a dash. No delta
 encoding. Receipt indicates acceptance only. Stop clears the card locally.
 
-Pair Jarvis console displays a fresh code. Enter it within 60 seconds on the
-fixed loopback form. Only its SHA-256 prefix crosses the pipe. Lock, lost
-polls, pause and epoch changes close access. Resume from the tray after loss.
+The tray and provider start together. On the first poll with an unlocked
+desktop the tray advances the epoch and requests recording. The host
+confirms after preparing the journal. Lock and lost contact revoke that
+epoch. The next healthy connection repeats the handshake automatically.
+During maintenance the host sends disarm instead of poll.
+
+Open Jarvis goes directly to the loopback console. Local GET requests share
+a form session tied to the current desktop binding. It ends on lock,
+disconnect or epoch change. POST requires same-origin and a fresh form.
 The J4 channel does not transmit activity, notifications or source content.
 ### V1-D003 native Git completion and failure reporting
 

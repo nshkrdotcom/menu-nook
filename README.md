@@ -219,23 +219,25 @@ and inferred tasks according to the selected purposes. A task review can
 be bounded by admission cut and effective time. See the
 [Desktop guide](examples/desktop/README.md#reviewing-retained-tasks).
 
-The tray starts disarmed. Choose **Resume desktop observation** to enable
-foreground notifications, foreground sampling and Windows UI Automation. Pair the console and open
-**Current activity** to see recent opaque window IDs, button invocations
-and observation times. A new arm assigns new IDs. **Pause desktop observation**
-revokes the reader and clears live results. These samples carry no title,
-typed text or image. Live samples stay out of the journal.
+Install from the verified Windows pair with `./scripts/install.ps1 -Demo -Start`.
+Windows Startup launches the tray for this user. The tray starts the
+packaged provider and retries if it exits. Click the tray icon or open
+[Jarvis](http://127.0.0.1:47291/jarvis) directly. There is no separate
+account, pairing code, recording switch or clock confirmation during startup.
 
-On a new profile, `scripts/enable-jarvis.ps1 -RetainDesktopActivity` (with
-the required `-Git` path) separately permits saving button invocations
-and recognized status changes. The default is off. After tray resume and
-the first authorized collection request, the retained reader records
-time, per-arm window and control IDs, and event type. Earlier activity
-cannot be promoted. Pause discards pending in-memory events. Committed
-pages survive restart and drain in order. The native source also reports
-arm state and gaps. Foreground samples remain volatile. Use a fresh
-profile for this development build. The delivery checksum and protected
-settings format changed.
+Observation starts automatically on an unlocked desktop, stops on lock or
+connection loss and restarts with new window IDs on recovery. Foreground
+samples stay in memory. Fresh profiles retain supported button invocations
+and recognized status changes with time and opaque identifiers for local
+interpretation and search. These events contain no typed text, window
+titles, images or clipboard contents. The ordinary diagnostic capture
+system is separate. Existing journal settings survive upgrades.
+
+This development configuration trusts the local machine. Other local
+processes able to reach the loopback console while the desktop is open
+can read it. Keep it on a single-user machine. No remote service or other
+application source is enrolled. Storage tools are under **Storage and
+maintenance**. Stop the tray before stopping the dashboard for servicing.
 
 Run `./scripts/build-desktop.ps1 -Test` to check both settings on Windows.
 The tests create a non-input desktop and exercise Windows UI Automation.
@@ -259,28 +261,14 @@ checks that local pause revokes reads. Interactive notification delivery
 still needs verification. Controls without the required notifications remain
 unclassified.
 
-To allow automatic local interpretation on a fresh profile, pass
-`-SourcePurposes` to `scripts/enable-jarvis.ps1` with a UTF-8 JSON file.
-The following selection permits the live activity stream only.
+The installer uses `scripts/desktop-purposes.json` for a new journal.
+Both desktop streams allow local interpretation with the qualified
+`qwen3:14b` digest in `scripts/install.ps1`. The retained stream also
+allows indexing, answering and saved review. The model must already be
+installed in local Ollama. A missing or changed model leaves interpretation
+pending. The installer never downloads a model or requests cloud inference.
+Custom test profiles can use the lower-level `scripts/enable-jarvis.ps1`.
 
-```json
-[{"stream":["desktop","native","live"],"purposes":["interpret"]}]
-```
-
-Use the tested local `-Model`, `-StructuredReviewQualified` and its
-`-ContextModelDigest` together. A configured model alone grants no access.
-Live events accept only `interpret`. To let the owner search retained
-events after restart, use the separate retention switch above and include
-this entry in the selection array.
-
-```json
-[{"stream":["desktop","native","measured"],"purposes":["answer","saved_read"]}]
-```
-
-Here `answer` enables local indexing and retrieval. `saved_read` permits
-review while disarmed. Neither permits model interpretation or memory
-publication. Search `invoke blocker queue` for the recorded event roles.
-A window has its own resource ID within each arm.
 The profile encoder runs before provisioning.
 Test serialization without touching the installation from the repository root
 with `./scripts/build-desktop.ps1 -Test`. The Windows settings case invokes

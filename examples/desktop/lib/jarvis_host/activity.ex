@@ -268,7 +268,7 @@ defmodule NookDesktop.JarvisHost.Activity do
     verb =
       cond do
         is_nil(s.frame) -> :hello
-        s.host_paused and s.frame.state in [:armed, :arming] -> :disarm
+        s.host_paused -> :disarm
         s.frame.state == :arming -> :confirm_arm
         true -> :poll
       end

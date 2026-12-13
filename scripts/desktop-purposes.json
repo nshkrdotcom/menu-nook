@@ -1,0 +1,4 @@
+[
+  {"stream": ["desktop", "native", "live"], "purposes": ["interpret"]},
+  {"stream": ["desktop", "native", "measured"], "purposes": ["interpret", "answer", "saved_read"]}
+]
