@@ -220,7 +220,7 @@ be bounded by admission cut and effective time. See the
 [Desktop guide](examples/desktop/README.md#reviewing-retained-tasks).
 
 The tray starts disarmed. Choose **Resume desktop observation** to enable
-foreground sampling and Windows UI Automation. Pair the console and open
+foreground notifications, foreground sampling and Windows UI Automation. Pair the console and open
 **Current activity** to see recent opaque window IDs, button invocations
 and observation times. A new arm assigns new IDs. **Pause desktop observation**
 revokes the reader and clears live results. These samples carry no title,
@@ -249,8 +249,15 @@ Only buttons that expose invocation events and an eligible automation ID
 can be identified. The reader recognizes exact English ItemStatus changes
 to Queued, Blocked or Failed on the same button. A queue acknowledgement
 leaves completion unknown. A gap marks overflow or an unverifiable window.
-A foreground sample can miss short switches. Controls without the required
-notifications remain unclassified.
+The tray registers for Windows foreground changes during an active arm.
+Queued changes and button actions share a bounded live sequence. Only repeated
+samples are coalesced. Delayed notifications that no longer match the current
+window produce gaps. Short switches can still be missed during registration
+or if notifications are unavailable. The private desktop test uses windows
+activated by the fixture thread, including one with display exclusion, and
+checks that local pause revokes reads. Interactive notification delivery
+still needs verification. Controls without the required notifications remain
+unclassified.
 
 To allow automatic local interpretation on a fresh profile, pass
 `-SourcePurposes` to `scripts/enable-jarvis.ps1` with a UTF-8 JSON file.

@@ -692,6 +692,66 @@ static void observed_action(const ActivityWindow *binding, ActivityRole role, co
     LeaveCriticalSection(&guard);
 }
 
+static Invocation focus_sample(const JarvisObserve *f, const char *key, HWND expected)
+{
+    Invocation event = {0};
+    ActivityWindow current = {0};
+    char id[65];
+    if (automation.current(&current) && current.epoch == f->epoch &&
+        (!expected || expected == current.window) &&
+        window_identity(current.window, f, key, id) && current_window(&current))
+        memcpy(event.window, id, 33);
+    event.role = *event.window ? ACT_FOCUS : ACT_GAP;
+    event.utc = observation_time();
+    return event;
+}
+
+/* The tray message loop owns registration and removal. A late notification
+   cannot identify an intervening foreground. Record the missing interval. */
+static HWINEVENTHOOK focus_hook;
+static ULONGLONG focus_epoch;
+
+static void record_foreground(HWND expected, ULONGLONG epoch)
+{
+    JarvisObserve frame = {0};
+    char key[65] = {0};
+    EnterCriticalSection(&guard);
+    expire_locked(GetTickCount64());
+    if (unlocked && !paused && !arm_until && *last_key && revision == epoch) {
+        frame.epoch = epoch;
+        memcpy(frame.boot, boot, sizeof(frame.boot));
+        memcpy(key, last_key, sizeof(key));
+    }
+    LeaveCriticalSection(&guard);
+    if (!frame.epoch) return;
+    Invocation event = focus_sample(&frame, key, expected);
+    SecureZeroMemory(key, sizeof(key));
+    EnterCriticalSection(&guard);
+    expire_locked(GetTickCount64());
+    if (event.utc && unlocked && !paused && !arm_until && revision == epoch)
+        enqueue_invocation(&invocations, &event);
+    LeaveCriticalSection(&guard);
+}
+
+static void CALLBACK foreground_changed(HWINEVENTHOOK hook, DWORD event, HWND window,
+                                        LONG object, LONG child, DWORD thread, DWORD time)
+{
+    (void)object; (void)child; (void)thread; (void)time;
+    if (hook == focus_hook && event == EVENT_SYSTEM_FOREGROUND && window)
+        record_foreground(window, focus_epoch);
+}
+
+static void track_foreground(ULONGLONG epoch)
+{
+    if (focus_hook && focus_epoch == epoch) return;
+    if (focus_hook) UnhookWinEvent(focus_hook);
+    focus_hook = NULL;
+    focus_epoch = epoch;
+    if (epoch)
+        focus_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
+            NULL, foreground_changed, 0, 0, WINEVENT_OUTOFCONTEXT);
+}
+
 static BOOL observation_answer(JarvisDelivery *delivery, char *request, DWORD len,
                                char *response, DWORD *size, JarvisObserve *f, char key[65])
 {
@@ -712,21 +772,13 @@ static BOOL observation_answer(JarvisDelivery *delivery, char *request, DWORD le
         BOOL pending = unlocked && !paused && !arm_until && revision == f->epoch &&
             next_invocation(f->first, &event);
         LeaveCriticalSection(&guard);
-        if (!pending) {
-            char id[65];
-            ActivityWindow current = {0};
-            if (automation.current(&current) && current.epoch == f->epoch &&
-                window_identity(current.window, f, key, id) && current_window(&current))
-                memcpy(event.window, id, 33);
-            event.role = *event.window ? ACT_FOCUS : ACT_GAP;
-            event.utc = observation_time();
-        }
+        if (!pending) event = focus_sample(f, key, NULL);
         page.length = (uint32_t)observe_live(payload, JARVIS_OBSERVE_BODY, f,
             *event.window ? event.window : NULL, event.role, *event.target ? event.target : NULL, event.utc);
         if (!page.length) return FALSE;
         page.first = f->first;
         page.count = 1;
-        status = "live";
+        status = pending ? "live" : "sample";
     } else if (delivery->fault) status = "unavailable";
     else if ((f->verb == OBS_READ || f->verb == OBS_COLLECT) && delivery->pages) {
         if (delivery_read(delivery, &page, (unsigned char *)payload, JARVIS_OBSERVE_BODY)) status = "page";
@@ -736,7 +788,7 @@ static BOOL observation_answer(JarvisDelivery *delivery, char *request, DWORD le
         if (delivery_ack(delivery, &committed)) status = "committed";
         else status = "unavailable";
     }
-    if (strcmp(status, "page") && strcmp(status, "live")) memset(&page, 0, sizeof(page));
+    if (strcmp(status, "page") && f->verb != OBS_LIVE) memset(&page, 0, sizeof(page));
     int h = snprintf(header, sizeof(header), "J5 N %s %s %" PRIu64 " %" PRIu64 " %s %" PRIu64 " %u %u %u\n",
         f->host, f->boot, f->epoch, f->sequence, status, page.first, page.count, page.length, page.checksum);
     if (h <= 0 || (size_t)h >= sizeof(header) || !observation_binding(f, key, FALSE)) return FALSE;
@@ -884,6 +936,7 @@ void jarvis_native_stop(HWND window)
 {
     if (!enabled) return;
     (void)window;
+    track_foreground(0);
     SetEvent(stop_event);
     if (automation_thread) { WaitForSingleObject(automation_thread, INFINITE); CloseHandle(automation_thread); }
     WaitForSingleObject(server_thread, INFINITE);
@@ -914,6 +967,7 @@ void jarvis_native_revoke(void)
     unlocked = FALSE;
     revoke_locked();
     LeaveCriticalSection(&guard);
+    track_foreground(0);
     if (card_window) DestroyWindow(card_window);
 }
 
@@ -960,7 +1014,9 @@ void jarvis_native_sample(UINT event)
         unlocked = !strcmp(state, "active") || !strcmp(state, "idle");
         if (!unlocked && (!paused || arm_until || pair_until)) revoke_locked();
     }
+    ULONGLONG epoch = unlocked && !paused && !arm_until && *last_key ? revision : 0;
     LeaveCriticalSection(&guard);
+    track_foreground(epoch);
     refresh_dialog();
 }
 
@@ -973,6 +1029,7 @@ void jarvis_native_toggle_pause(void)
     ULONGLONG requested = revision;
     LeaveCriticalSection(&guard);
     if (!resume) {
+        track_foreground(0);
         if (card_window) DestroyWindow(card_window);
         return;
     }

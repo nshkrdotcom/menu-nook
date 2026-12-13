@@ -399,19 +399,39 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
       assert "+" = native_command(host, "switch")
 
+      # Both intervening windows are activated and left before the next
+      # request. Sampling the last foreground alone cannot recover this.
       await_host(fn ->
         case activity.() do
-          {:ok, [%{measured: %{window: b, role: :focus}}]} -> b != a
-          _ -> false
+          {:ok, [%{measured: %{window: ^a, role: :focus, recent: events}}]} ->
+            length(events) == 8
+
+          _ ->
+            false
         end
+      end)
+
+      assert {:ok, [%{measured: %{recent: events}}]} = activity.()
+
+      assert [%{role: :focus, window: b}, %{role: :focus, window: c}, %{role: :focus, window: ^a}] =
+               Enum.take(events, -3)
+
+      assert length(Enum.uniq([a, b, c])) == 3
+      times = Enum.map(events, & &1.observed_us)
+      assert times == Enum.sort(times)
+
+      assert "+" = native_command(host, "protected")
+
+      await_host(fn ->
+        match?({:ok, [%{measured: %{window: "unknown", role: :gap}}]}, activity.())
       end)
 
       search = fn -> H.Session.answer(session.token, "desktop", "invoke blocker queue") end
       await_host(fn -> match?({:ok, %{entries: [_, _, _, _]}}, search.()) end)
       assert {:ok, %{entries: hits}} = search.()
       assert Enum.all?(hits, &(JSON.decode!(&1.bytes)["window"] == a))
-      assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
-      assert {:error, _} = activity.()
+      assert "+" = native_command(host, "pause")
+      await_host(fn -> match?({:error, _}, activity.()) end)
 
       await_host(fn ->
         match?(%{transport_paused: true, persistence_pending: false}, H.Activity.status())

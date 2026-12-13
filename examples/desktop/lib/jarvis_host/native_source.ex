@@ -34,16 +34,19 @@ defmodule NookDesktop.JarvisHost.NativeSource do
   def init(_, _, _), do: {:error, :unavailable}
 
   def next(state, %{next_seq: seq} = cursor, %{locator: :foreground} = spec) do
-    with {:ok, %{status: "live", first: ^seq, body: bytes}} <-
+    with {:ok, %{status: status, first: ^seq, body: bytes}} when status in ["live", "sample"] <-
            request(state, "live", [seq, 0, 0, 0]),
          true <- byte_size(bytes) <= spec.wire,
          {:ok, ^seq, %{events: [event]} = packet} <- H.LiveSource.packet(bytes, cursor, spec),
-         true <- valid_observation?(event) do
+         true <- valid_observation?(event),
+         true <- status == "live" or event.role in [:focus, :gap] do
       key = {if(event.role == :gap, do: :gap, else: :focus), event.context}
       now = System.monotonic_time(:millisecond)
 
       case state.last do
-        {^key, seen} when event.role == :focus and now - seen < 30_000 -> :empty
+        # A queued transition must advance the sequence even if the same
+        # foreground was already sampled. Only repeated samples can coalesce.
+        {^key, seen} when status == "sample" and now - seen < 30_000 -> :empty
         _ -> {:live, packet, %{state | last: {key, now}}}
       end
     else
@@ -123,7 +126,7 @@ defmodule NookDesktop.JarvisHost.NativeSource do
          true <-
            session == state.session and boot == state.boot and
              epoch == Integer.to_string(state.epoch) and seq == Integer.to_string(sequence),
-         true <- status in ~w(page live empty committed unavailable),
+         true <- status in ~w(page live sample empty committed unavailable),
          {:ok, first} <- number(first, @max_seq),
          {:ok, count} <- number(count, 4_294_967_295),
          {:ok, length} <- number(length, @max),
@@ -146,7 +149,7 @@ defmodule NookDesktop.JarvisHost.NativeSource do
     end
   end
 
-  defp valid_body?("live", first, count, length, _, checksum),
+  defp valid_body?(status, first, count, length, _, checksum) when status in ["live", "sample"],
     do: first in 1..(@max_seq - 1) and count == 1 and length in 1..1024 and checksum == 0
 
   defp valid_body?("page", first, count, length, body, checksum) do

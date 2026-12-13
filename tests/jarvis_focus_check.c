@@ -39,11 +39,27 @@ static JarvisObserve fixture;
 static char fixture_key[65];
 static Invocation actions[4];
 static BOOL journal_mode, host_mode, editor_only;
-static HWND alternate;
+static HWND original, existing, alternate;
 static BOOL fixture_window(ActivityWindow *window);
 static JarvisDelivery delivery;
 static ULONGLONG observed_epoch;
 static BOOL gap_saved;
+
+/* This thread owns the private desktop. Its active window is independent
+   of the foreground on the owner's input desktop. */
+static BOOL activate_fixture(HWND window)
+{
+    if (!window) return FALSE;
+    SetActiveWindow(window);
+    HWND active = GetActiveWindow();
+    if (active != window) return FALSE;
+    EnterCriticalSection(&guard);
+    watch.window = active;
+    ULONGLONG epoch = watch.epoch;
+    LeaveCriticalSection(&guard);
+    record_foreground(active, epoch);
+    return TRUE;
+}
 
 /* The pair test drives the actual J5 handler over a packet port. All binding
    material and windows belong to this disposable fixture. */
@@ -74,11 +90,19 @@ static BOOL reply(void)
         } else if (!strcmp(request, "acknowledge") && defer_queue && received_count == 3) {
             defer_queue = FALSE;
         } else if (!strcmp(request, "switch")) {
+            if (!activate_fixture(existing)) return FALSE;
             alternate = test_window();
-            if (!alternate || GetActiveWindow() != alternate) return FALSE;
+            if (!activate_fixture(alternate) || !activate_fixture(original)) return FALSE;
+        } else if (!strcmp(request, "protected")) {
+            if (!SetWindowDisplayAffinity(alternate, WDA_EXCLUDEFROMCAPTURE) ||
+                !activate_fixture(alternate)) return FALSE;
+        } else if (!strcmp(request, "pause")) {
+            jarvis_native_toggle_pause();
+            if (!jarvis_native_paused() || !activate_fixture(original)) return FALSE;
             EnterCriticalSection(&guard);
-            watch.window = alternate;
+            BOOL cleared = !invocations.count && !retained.count;
             LeaveCriticalSection(&guard);
+            if (!cleared) return FALSE;
         } else return FALSE;
         if (!strcmp(request, "editor")) size = 32;
         else { response[0] = '+'; size = 1; }
@@ -300,6 +324,8 @@ static int check_windows(void)
     if (next_invocation(1, &delivered) || retaining || retained.count) return 23;
     ++f.epoch;
     if (!window_identity(first, &f, key, again) || !strcmp(a, again)) return 10;
+    original = first;
+    existing = second;
     int status = check_automation(first);
     if (status) return status;
     if (host_mode && stop_event) {

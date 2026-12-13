@@ -300,6 +300,15 @@ defmodule NookDesktop.JarvisControlTest do
     assert {:ok, [%{relation: :queued, refs: ~w(f6 f7), completion: :unknown}]} =
              H.Session.activity(session.token)
 
+    # The sampled foreground can race the notification. Consuming the
+    # notification must advance the cursor and end the previous action.
+    send(worker, {:observation, b, "focus", nil})
+    assert_receive {:focus_request, "8", ^worker}, 1500
+    send(worker, {:observation, b, "transition", nil})
+    assert_receive {:focus_request, "9", ^worker}, 1500
+    assert {:ok, [%{measured: %{role: :focus, window: ^b}, relation: :unresolved}]} =
+             H.Session.activity(session.token)
+
     assert :ok = H.Activity.pause()
     assert {:error, _} = H.Session.activity(session.token)
   end
@@ -459,6 +468,11 @@ defmodule NookDesktop.JarvisControlTest do
     receive do
       {:observation, window, role, target} ->
         ref = "f" <> pos
+        {status, role} = case role do
+          "transition" -> {"live", "focus"}
+          "focus" -> {"sample", "focus"}
+          action -> {"live", action}
+        end
         event = %{ref: ref, occurrence: ref, role: role, target: target, observed_us: 123}
 
         payload =
@@ -471,7 +485,7 @@ defmodule NookDesktop.JarvisControlTest do
           })
 
         signed =
-          "J5 N #{host} #{boot} 7 #{seq} live #{pos} 1 #{byte_size(payload)} 0\n" <> payload
+          "J5 N #{host} #{boot} 7 #{seq} #{status} #{pos} 1 #{byte_size(payload)} 0\n" <> payload
 
         {:ok, signed <> H.Wire.mac(key, signed)}
     after
