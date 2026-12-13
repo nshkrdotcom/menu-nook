@@ -601,9 +601,30 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       recovered = resume_task(reopened, task)
       assert recovered.revision == linked.revision
       assert recovered.claims == linked.claims
+      dashboard = console_page(reopened)
+      assert dashboard =~ "What changed and where should I resume?"
+      refute dashboard =~ "Save correction"
+      refute dashboard =~ "Select linked passage"
+      refute dashboard =~ "Search selected local memory"
       assert recovered.guidance == :review_resource
       assert length(recovered.originals) == length(before.originals) + 1
       assert [%{kind: "editor.change"} | _] = recovered.originals
+
+      page =
+        post_console(reopened, %{
+          "action" => "resume_task",
+          "task" => task,
+          "cut" => "",
+          "through" => ""
+        })
+
+      assert page =~ "Start with the passage you linked"
+      [latest, earlier] = String.split(page, "Evidence from earlier revisions")
+      assert latest =~ "What changed in this revision"
+      assert latest =~ "Reconcile the atlasbatch export"
+      refute latest =~ "Control reported queued"
+      assert earlier =~ "Control reported queued"
+      refute earlier =~ "Reconcile the atlasbatch export"
     end
 
     @question "Which submission awaited processing? What reconciliation remains?"
@@ -618,6 +639,10 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
       {config, task, _, linked, session} = linked_sessions(memory)
       assert {:ok, %{entries: []}} = H.Session.answer(session.token, "desktop", @question)
+      dashboard = console_page(session)
+      assert dashboard =~ "Save correction"
+      assert dashboard =~ "Select linked passage and label"
+      assert dashboard =~ "Search selected local memory"
       select_claim(session, task, linked, "resource")
       answer = await_memory(session, 2, 150)
       assert Enum.any?(answer.entries, &(&1.discovery == :semantic_candidate))
@@ -937,6 +962,18 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
       assert {excerpt.id, excerpt.bytes, excerpt.extent} == {entry.id, entry.bytes, entry.extent}
       updated
+    end
+
+    defp console_page(session) do
+      port = NookDesktop.DashboardEndpoint.config(:url)[:port]
+
+      conn =
+        Plug.Test.conn(:get, "http://127.0.0.1:#{port}/jarvis")
+        |> Plug.Test.put_req_cookie("_nook_jarvis", session.token)
+        |> H.Console.call([])
+
+      assert conn.status == 200
+      conn.resp_body
     end
 
     defp post_console(session, params) do

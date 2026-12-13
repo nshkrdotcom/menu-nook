@@ -306,6 +306,7 @@ defmodule NookDesktop.JarvisControlTest do
     assert_receive {:focus_request, "8", ^worker}, 1500
     send(worker, {:observation, b, "transition", nil})
     assert_receive {:focus_request, "9", ^worker}, 1500
+
     assert {:ok, [%{measured: %{role: :focus, window: ^b}, relation: :unresolved}]} =
              H.Session.activity(session.token)
 
@@ -468,11 +469,14 @@ defmodule NookDesktop.JarvisControlTest do
     receive do
       {:observation, window, role, target} ->
         ref = "f" <> pos
-        {status, role} = case role do
-          "transition" -> {"live", "focus"}
-          "focus" -> {"sample", "focus"}
-          action -> {"live", action}
-        end
+
+        {status, role} =
+          case role do
+            "transition" -> {"live", "focus"}
+            "focus" -> {"sample", "focus"}
+            action -> {"live", action}
+          end
+
         event = %{ref: ref, occurrence: ref, role: role, target: target, observed_us: 123}
 
         payload =

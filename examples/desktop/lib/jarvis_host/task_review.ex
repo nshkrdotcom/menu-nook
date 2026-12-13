@@ -168,6 +168,24 @@ defmodule NookDesktop.JarvisHost.TaskReview do
     do:
       "<p>The available evidence does not establish a next action. Review the latest outcome and any owner corrections.</p>"
 
+  def resumption(%{revision: revision, claims: items, guidance: next}) do
+    {latest, earlier} = Enum.split_with(items, &(&1.value["revision"] == revision))
+
+    [
+      "<h2>Where to resume</h2>",
+      guidance(next),
+      "<h2>What changed in this revision</h2>",
+      if(latest == [],
+        do: "<p>No current claim comes from this revision.</p>",
+        else: claims(latest)
+      ),
+      if(earlier == [],
+        do: [],
+        else: ["<h2>Evidence from earlier revisions</h2>", claims(earlier)]
+      )
+    ]
+  end
+
   def claims(items) do
     Enum.map(items, fn %{field: field, value: value} = claim ->
       basis = if value["basis"] == "owner_declared", do: "owner declaration", else: "inferred"

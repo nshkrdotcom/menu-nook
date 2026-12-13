@@ -220,9 +220,15 @@ Windows smoke; no long soak or multimodal work is required.
 
 ## Reviewing retained tasks
 
-In the paired console open **Tasks** and select **Review resumption evidence**.
-Leave both fields empty for current knowledge through now. To review a
-previous result, enter its admission cut and an ISO 8601 time with an
+In the paired console open **Tasks**, expand the task and select
+**What changed and where should I resume?** The review shows the next step
+when the evidence supports one. It separates the selected revision’s claims
+from earlier evidence. Expand a citation to see the exact passage and time.
+Corrections require an active arm. Memory selection also requires an enrolled
+service and permission to project the claim’s sources.
+
+For a historical view, expand **Review an earlier point in time**.
+Enter an admission cut and an ISO 8601 time with an
 explicit offset, for example `2026-12-11T10:00:00-10:00`. The cut excludes
 later discoveries even when their effective dates are earlier. The review
 distinguishes owner declarations from inference and lists dated original

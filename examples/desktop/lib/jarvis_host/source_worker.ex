@@ -102,7 +102,10 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
   end
 
   defp schedule({{:ok, :volatile}, next}), do: later(next, :read, 250, :volatile)
-  defp schedule({:empty, %{spec: %{locator: :foreground}} = next}), do: later(next, :read, 250, :idle)
+
+  defp schedule({:empty, %{spec: %{locator: :foreground}} = next}),
+    do: later(next, :read, 250, :idle)
+
   defp schedule({:idle, next}), do: later(next, :read, 10, :idle)
   defp schedule({:empty, next}), do: later(next, :read, 100, :idle)
 

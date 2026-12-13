@@ -440,8 +440,7 @@ defmodule NookDesktop.JarvisHost.Console do
       ". Last revision effective ",
       TaskReview.time(view.effective_us),
       ".</p>",
-      TaskReview.guidance(view.guidance),
-      TaskReview.claims(view.claims),
+      TaskReview.resumption(view),
       "<h2>Open questions</h2>",
       TaskReview.questions(view.questions),
       "<h2>Original support</h2>",
@@ -1299,6 +1298,34 @@ defmodule NookDesktop.JarvisHost.Console do
     [working_summary(session), activity, history]
   end
 
+  defp task_actions(session, task) do
+    [
+      ordinary_form(
+        session,
+        nil,
+        "correct_task",
+        hidden("task", task.id) <>
+          hidden("revision", task.revision) <>
+          "<label>Field <select name='field'><option>objective</option><option>activity</option><option>blocker</option><option>resource</option><option>significance</option><option>disposition</option></select></label>" <>
+          input("correction", "Owner correction", 1024),
+        "Save correction"
+      ),
+      for claim <- task.claims, claim.artifact in task.memory_choices do
+        ordinary_form(
+          session,
+          nil,
+          "select_memory",
+          hidden("task", task.id) <>
+            hidden("revision", task.revision) <> hidden("claim", claim.artifact),
+          if(claim.field == "resource",
+            do: "Select linked passage and label for authorized memory",
+            else: "Select " <> claim.field <> " for authorized memory"
+          )
+        )
+      end
+    ]
+  end
+
   defp working_summary(session) do
     case H.Session.working(session.token, "desktop") do
       {:ok, view} ->
@@ -1310,6 +1337,16 @@ defmodule NookDesktop.JarvisHost.Console do
               "<details><summary>",
               TaskReview.title(task),
               "</summary>",
+              ordinary_form(
+                session,
+                nil,
+                "resume_task",
+                hidden("task", task.id) <>
+                  "<details><summary>Review an earlier point in time</summary>" <>
+                  "<label>Known by admission cut <input name='cut' inputmode='numeric' maxlength='19' placeholder='Latest'></label>" <>
+                  "<label>Effective through <input name='through' maxlength='40' placeholder='Now or ISO 8601 with offset'></label></details>",
+                "What changed and where should I resume?"
+              ),
               TaskReview.claims(task.claims),
               if(task.undated == [],
                 do: "",
@@ -1319,41 +1356,7 @@ defmodule NookDesktop.JarvisHost.Console do
               "<details><summary>Revision details</summary><pre>",
               e(JSON.encode!(task.body)),
               "</pre></details>",
-              ordinary_form(
-                session,
-                nil,
-                "correct_task",
-                hidden("task", task.id) <>
-                  hidden("revision", task.revision) <>
-                  "<label>Field <select name='field'><option>objective</option><option>activity</option><option>blocker</option><option>resource</option><option>significance</option><option>disposition</option></select></label>" <>
-                  input("correction", "Owner correction", 1024),
-                "Save correction"
-              ),
-              Enum.map(
-                Enum.filter(
-                  task.claims,
-                  &Jarvis.Journal.Memory.selectable?(&1.value)
-                ),
-                fn claim ->
-                  ordinary_form(
-                    session,
-                    nil,
-                    "select_memory",
-                    hidden("task", task.id) <>
-                      hidden("revision", task.revision) <> hidden("claim", claim.artifact),
-                    if(claim.field == "resource", do: "Select linked passage and label for authorized memory", else: "Select " <> claim.field <> " for authorized memory")
-                  )
-                end
-              ),
-              ordinary_form(
-                session,
-                nil,
-                "resume_task",
-                hidden("task", task.id) <>
-                  "<label>Known by admission cut <input name='cut' inputmode='numeric' maxlength='19' placeholder='Latest'></label>" <>
-                  "<label>Effective through <input name='through' maxlength='40' placeholder='Now or ISO 8601 with offset'></label>",
-                "Review resumption evidence"
-              ),
+              if(view.editable, do: task_actions(session, task), else: []),
               "</details>"
             ]
           end),
@@ -1371,15 +1374,19 @@ defmodule NookDesktop.JarvisHost.Console do
             input("question", "Ask about authorized evidence", 1024),
             "Synthesize with enrolled local model"
           ),
-          ordinary_form(
-            session,
-            nil,
-            "semantic_answer",
-            input("question", "Search selected local memory", 1024),
-            "Send query to enrolled local memory service"
-          ),
+          if view.memory_enabled do
+            ordinary_form(
+              session,
+              nil,
+              "semantic_answer",
+              input("question", "Search selected local memory", 1024),
+              "Send query to enrolled local memory service"
+            )
+          else
+            []
+          end,
           budget_summary(view.budget),
-          "<h3>Memory projection</h3>",
+          if(view.memory_enabled, do: "<h3>Memory projection</h3>", else: []),
           Enum.map(view.memory, fn [state, count] ->
             ["<p>", e(state), ": ", e(count), " segments</p>"]
           end),
