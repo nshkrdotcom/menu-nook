@@ -155,7 +155,7 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     answer = %{
       lexical_coverage: :limited,
       memory: :partial,
-      memory_coverage: %{eligible: 6, queried: 4, matched: 3, omitted: 2}
+      memory_coverage: %{eligible: 6, queried: 4, matched: 3, failed: 1, skipped: 2}
     }
 
     html = IO.iodata_to_binary(TaskReview.coverage(answer))
@@ -164,7 +164,7 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     assert html =~ "3 returned source references"
     assert TaskReview.discovery(:owner_link) =~ "linked by you"
     assert TaskReview.discovery(:semantic_candidate) =~ "memory search"
-    assert html =~ "2 were unavailable or skipped"
+    assert html =~ "1 failed. 2 skipped"
     assert html =~ "complete source references"
 
     refute IO.iodata_to_binary(TaskReview.coverage(%{answer | memory: :available})) =~

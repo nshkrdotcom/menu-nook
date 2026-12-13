@@ -53,11 +53,16 @@ defmodule NookDesktop.JarvisHost.TaskReview do
       lexical_summary(answer.lexical_coverage),
       "</p>",
       memory_summary(answer.memory_coverage),
-      if(answer[:memory] == :partial,
-        do:
-          "<p>Memory coverage is partial. Only results with complete source references are shown. Local search is still available.</p>",
-        else: []
-      )
+      case answer[:memory] do
+        :unavailable ->
+          "<p>Memory search is unavailable. Showing local search results only.</p>"
+
+        :partial ->
+          "<p>Memory coverage is partial. Only results with complete source references are shown. Local search is still available.</p>"
+
+        _ ->
+          []
+      end
     ]
   end
 
@@ -72,7 +77,13 @@ defmodule NookDesktop.JarvisHost.TaskReview do
 
   defp memory_summary(nil), do: []
 
-  defp memory_summary(%{eligible: total, queried: queried, matched: matched, omitted: skipped}) do
+  defp memory_summary(%{
+         eligible: total,
+         queried: queried,
+         matched: matched,
+         failed: failed,
+         skipped: skipped
+       }) do
     [
       "<p>Memory search attempted ",
       escape(to_string(queried)),
@@ -81,8 +92,10 @@ defmodule NookDesktop.JarvisHost.TaskReview do
       " eligible segments. ",
       escape(to_string(matched)),
       " returned source references. ",
+      escape(to_string(failed)),
+      " failed. ",
       escape(to_string(skipped)),
-      " were unavailable or skipped.</p>"
+      " skipped.</p>"
     ]
   end
 

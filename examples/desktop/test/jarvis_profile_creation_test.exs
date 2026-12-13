@@ -706,6 +706,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
         report_recall(question, result)
       end
 
+      check_memory_outage(session)
       check_memory_removal(config, task, linked, session)
 
       assert Enum.sort(Enum.map(answer.entries, & &1.id)) == Enum.sort(expected),
@@ -715,6 +716,25 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     defp report_recall(question, result) do
       hits = Enum.map(result.entries, &{&1.discovery, &1.kind})
       IO.puts("#{question} #{inspect(hits)} #{inspect(result.memory_coverage)}")
+    end
+
+    defp check_memory_outage(session) do
+      marker = System.fetch_env!("TRIAL_OUTAGE_FILE")
+      File.touch!(marker)
+
+      try do
+        page = post_console(session, %{"action" => "semantic_answer", "question" => "atlasbatch"})
+        assert page =~ "Memory search is unavailable. Showing local search results only."
+        assert page =~ "2 failed. 0 skipped."
+        assert page =~ "Found by local text search"
+        assert page =~ "Reconcile the atlasbatch export"
+        refute page =~ "Found by memory search"
+      after
+        File.rm!(marker)
+      end
+
+      assert {:ok, %{memory: :available, memory_coverage: %{queried: 2, failed: 0}}} =
+               H.Session.semantic_answer(session.token, "desktop", @question)
     end
 
     defp check_memory_removal(config, task, linked, session) do
