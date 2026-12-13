@@ -1390,10 +1390,6 @@ defmodule NookDesktop.JarvisHost.Console do
           Enum.map(view.memory, fn [state, count] ->
             ["<p>", e(state), ": ", e(count), " segments</p>"]
           end),
-          "<h3>Interpretation coverage</h3>",
-          Enum.map(view.units, fn [state, count, members] ->
-            ["<p>", e(state), ": ", e(count), " units / ", e(members), " observations</p>"]
-          end),
           "<h3>Retention capacity</h3>",
           Enum.map(view.retention, fn lane ->
             [

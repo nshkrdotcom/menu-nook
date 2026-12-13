@@ -118,23 +118,43 @@ defmodule NookDesktop.JarvisHost.TaskReview do
 
   defp backlog(nil, _), do: "<p>Interpretation counts are restricted.</p>"
 
-  defp backlog(collecting, units) do
-    counts =
-      Map.new(units, fn [state, _, members] -> {state, members} end)
-      |> Map.put("collecting", collecting)
+  @coverage [
+    {"pending", "pending interpretation"},
+    {"processed", "interpreted"},
+    {"partial", "in partially interpreted groups"},
+    {"unavailable", "unavailable for interpretation"},
+    {"excluded", "excluded from interpretation"}
+  ]
 
-    for {state, label} <- [
-          {"collecting", "observations collecting"},
-          {"pending", "observations pending interpretation"},
-          {"partial", "observations in partially interpreted groups"},
-          {"unavailable", "observations unavailable for interpretation"},
-          {"excluded", "observations excluded from interpretation"}
-        ],
-        count = Map.get(counts, state, 0),
-        count > 0 do
-      ["<p>", Integer.to_string(count), " ", label, ".</p>"]
-    end
+  defp backlog(collecting, units) do
+    [
+      if(collecting > 0,
+        do: ["<p>", quantity(collecting, "observation"), " collecting.</p>"],
+        else: []
+      ),
+      for {state, label} <- @coverage, unit = units[state] do
+        [
+          "<p>",
+          quantity(unit.observations, "observation"),
+          " ",
+          label,
+          " (",
+          quantity(unit.groups, "group"),
+          ").",
+          failure(unit.failed),
+          "</p>"
+        ]
+      end
+    ]
   end
+
+  defp quantity(1, noun), do: ["1 ", noun]
+  defp quantity(count, noun), do: [Integer.to_string(count), " ", noun, "s"]
+
+  defp failure(0), do: []
+
+  defp failure(count),
+    do: [" The last interpretation attempt failed for ", quantity(count, "observation"), "."]
 
   def title(task) do
     fields = Map.new(task.claims, &{&1.field, &1.value["value"]})

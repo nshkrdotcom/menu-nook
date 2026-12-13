@@ -488,6 +488,34 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
     end
 
+    @tag :live
+    test "an unavailable pinned model leaves the Windows episode visible and pending" do
+      config = retained_config([], nil, {"qwen3:14b", String.duplicate("0", 64)})
+      {_host, session} = start_paired_host(config)
+      view = fn -> H.Session.working(session.token, "desktop") end
+
+      await_host(
+        fn ->
+          match?({:ok, %{units: %{"pending" => %{observations: 4, failed: 4}}}}, view.())
+        end,
+        400
+      )
+
+      assert {:ok,
+              %{
+                measured: %{"fields" => %{"role" => "queue_ack"}},
+                interpreted_through: 0,
+                tasks: []
+              }} = view.()
+
+      start_console()
+      page = console_page(session)
+      assert page =~ "Control reported queued"
+      assert page =~ "4 observations pending interpretation"
+      assert page =~ "last interpretation attempt failed for 4"
+      assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
+    end
+
     @tag :slow
     @tag timeout: 120_000
     test "local Qwen interprets the retained native episode without an owner request" do
@@ -554,8 +582,12 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       withdraw_and_check(reopened, config, hd(queued).id, task, before.cut)
     end
 
-    defp retained_config(editors \\ [], memory \\ nil) do
-      {model, digest} = NookDesktop.ControlFixture.local_model()
+    defp retained_config(
+           editors \\ [],
+           memory \\ nil,
+           identity \\ NookDesktop.ControlFixture.local_model()
+         ) do
+      {model, digest} = identity
 
       base = %{
         fixture("Menu Nook/Jarvis")
@@ -934,9 +966,13 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       view
     end
 
-    defp link_editor_evidence(session, task) do
+    defp start_console do
       start_supervised!({Phoenix.PubSub, name: NookDesktop.PubSub})
       start_supervised!(NookDesktop.DashboardEndpoint)
+    end
+
+    defp link_editor_evidence(session, task) do
+      start_console()
       view = resume_task(session, task)
       assert {:ok, %{entries: [entry]}} = H.Session.answer(session.token, "desktop", "atlasbatch")
       page = post_console(session, %{"action" => "exact_answer", "question" => "atlasbatch"})
