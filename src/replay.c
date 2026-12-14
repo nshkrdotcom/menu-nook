@@ -1,5 +1,5 @@
 #include "replay.h"
-#include <winsqlite3.h>
+#include <winsqlite/winsqlite3.h>
 #include <bcrypt.h>
 #include <strsafe.h>
 #include <stdlib.h>

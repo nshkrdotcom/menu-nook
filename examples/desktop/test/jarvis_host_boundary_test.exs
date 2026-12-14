@@ -81,19 +81,44 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
   defp frame(body), do: body <> " " <> Wire.mac(@key, body) <> "\n"
 
   test "worst case J4 state is 500 bytes and recorder values round trip" do
-    challenge = String.duplicate("e",32)
+    challenge = String.duplicate("e", 32)
     max = 9_223_372_036_854_775_807
-    recorder = Base.encode16(<<1::64,2::64,3::64,4::64,5::64,6::32,7::32,8::32,1::32>>, case: :lower)
-    raw = frame("J4 N #{@host} #{max} #{@boot} #{challenge} #{max} inactive #{String.duplicate("f",168)} #{recorder}")
+
+    recorder =
+      Base.encode16(<<1::64, 2::64, 3::64, 4::64, 5::64, 6::32, 7::32, 8::32, 1::32>>,
+        case: :lower
+      )
+
+    raw =
+      frame(
+        "J4 N #{@host} #{max} #{@boot} #{challenge} #{max} inactive #{String.duplicate("f", 168)} #{recorder}"
+      )
+
     assert byte_size(raw) == 500
-    assert {:ok,%{recorder: %{mouse_received: 1,window_received: 2,excluded: 3,committed: 4,known_lost: 5,
-      queued_bytes: 6,oldest_ms: 7,heartbeat_ms: 8,state: :recording}}} = Wire.response(@key,@host,max,@boot,challenge,raw)
+
+    assert {:ok,
+            %{
+              recorder: %{
+                mouse_received: 1,
+                window_received: 2,
+                excluded: 3,
+                committed: 4,
+                known_lost: 5,
+                queued_bytes: 6,
+                oldest_ms: 7,
+                heartbeat_ms: 8,
+                state: :recording
+              }
+            }} = Wire.response(@key, @host, max, @boot, challenge, raw)
   end
 
   test "wire authenticates direction, version, fresh challenge and exact fields" do
     challenge = String.duplicate("e", 32)
     counts = "ffffffff" <> String.duplicate("00000000", 19) <> "00000003"
-    body = "J4 N #{@host} 1 #{@boot} #{challenge} 7 arming #{counts} #{String.duplicate("0", 112)}"
+
+    body =
+      "J4 N #{@host} 1 #{@boot} #{challenge} 7 arming #{counts} #{String.duplicate("0", 112)}"
+
     check = fn raw -> Wire.response(@key, @host, 1, @boot, challenge, raw) end
 
     assert {:ok,

@@ -13,9 +13,12 @@ defmodule NookDesktop.JarvisHost.DesktopTrace do
   @native_keys ~w(focus_changes hook_errors uia_errors subscribed subscription_errors status_errors invocations statuses unrecognized_status wrong_process unsupported_control protected_control invalid_identity stale actions retained overflow saved save_errors live_depth retained_depth)
   @recorder_keys ~w(mouse_received window_received excluded committed known_lost queued_bytes oldest_ms heartbeat_ms state)a
   @lab_keys %{
-    reader: ~w(status run cursor high lower recording last_seq read pages gaps reconstructed baseline sqlite_version native_version drift_us sampled_at_ms earliest_us latest_us writer_page writer_seq writer_sample_us commit_us db_bytes free_bytes freelist_bytes commit_lt10 commit_lt50 commit_lt100 commit_ge100 sqlite_code wal_frames checkpointed writer_committed writer_excluded writer_lost refused_page recording_epoch boot frequency end_reason credit_wait_ms)a,
-    scenario: ~w(status run recording scenario_version seed story synthetic_last emitted missed drift_us next_due_us sampled_at_ms)a,
-    session: ~w(status run mode revision subscribers sent_revision rendered_revision pending running oldest_wait_ms context_bytes counts last_summary sampled_at_ms)a
+    reader:
+      ~w(status run cursor high lower recording last_seq read pages gaps reconstructed baseline sqlite_version native_version drift_us sampled_at_ms earliest_us latest_us writer_page writer_seq writer_sample_us commit_us db_bytes free_bytes freelist_bytes commit_lt10 commit_lt50 commit_lt100 commit_ge100 sqlite_code wal_frames checkpointed writer_committed writer_excluded writer_lost refused_page recording_epoch boot frequency end_reason credit_wait_ms)a,
+    scenario:
+      ~w(status run recording scenario_version seed story synthetic_last emitted missed drift_us next_due_us sampled_at_ms)a,
+    session:
+      ~w(status run mode revision subscribers sent_revision rendered_revision pending running oldest_wait_ms context_bytes counts last_summary sampled_at_ms)a
   }
   @count_keys ~w(measured_read simulated_read movement_reduced invalid_observation sealed omitted queue_evicted expired context_only idle_or_focus_only reserved published stale unsupported_or_schema disclosure invalid_schema model_unavailable model_quarantined model_changed context_unavailable context_exceeded decode_failed provider_unavailable timeout denied settlement_unavailable issue_unknown interrupted invalid_completion useful wrong unsupported unclear)a
   @summary_keys ~w(id status selected bytes sealed_at issued_at settled_at)a
@@ -25,22 +28,49 @@ defmodule NookDesktop.JarvisHost.DesktopTrace do
 
   @impl true
   def init(opts) do
-    :ets.new(__MODULE__, [:named_table, :public, :set, read_concurrency: true, write_concurrency: true])
+    :ets.new(__MODULE__, [
+      :named_table,
+      :public,
+      :set,
+      read_concurrency: true,
+      write_concurrency: true
+    ])
+
     config = Keyword.get(opts, :config, %{})
     dir = Keyword.get(opts, :dir, System.get_env("MENU_NOOK_TRACE_DIR"))
-    flags = %{retain: get_in(config, [:sources, @stream, :retain_activity]) == true,
-      interpret: not is_nil(get_in(config, [:live_grants, @stream, :interpret])), memory: not is_nil(config[:memory])}
-    :ets.insert(__MODULE__, [{:configured, flags}, {:state, :waiting}, {:history, if(dir, do: :pending, else: :disabled)}])
+
+    flags = %{
+      retain: get_in(config, [:sources, @stream, :retain_activity]) == true,
+      interpret: not is_nil(get_in(config, [:live_grants, @stream, :interpret])),
+      memory: not is_nil(config[:memory])
+    }
+
+    :ets.insert(__MODULE__, [
+      {:configured, flags},
+      {:state, :waiting},
+      {:history, if(dir, do: :pending, else: :disabled)}
+    ])
+
     path = dir && Path.join(dir, "desktop-trace.jsonl")
     {first, last} = bounds(path)
     {old_first, old_last} = bounds(path && path <> ".1")
     last = last || old_last
     if path, do: Process.send_after(self(), :flush, 3000)
     :ets.insert(__MODULE__, {:history_range, history_range(old_first || first, last)})
-    {:ok, %{path: path, max: Keyword.get(opts, :max_bytes, 64 * 1024 * 1024),
-      clock: Keyword.get(opts, :clock, fn -> System.system_time(:millisecond) end),
-      first: first, old_first: old_first, last: last, seq: field(last, "last_seq") || 0,
-      boot: field(last, "boot_id"), period: sample_period(last), failed: 0}}
+
+    {:ok,
+     %{
+       path: path,
+       max: Keyword.get(opts, :max_bytes, 64 * 1024 * 1024),
+       clock: Keyword.get(opts, :clock, fn -> System.system_time(:millisecond) end),
+       first: first,
+       old_first: old_first,
+       last: last,
+       seq: field(last, "last_seq") || 0,
+       boot: field(last, "boot_id"),
+       period: sample_period(last),
+       failed: 0
+     }}
   end
 
   def observe(%{reported_state: state, metrics: metrics, epoch: epoch, boot: boot} = frame) do
@@ -48,17 +78,38 @@ defmodule NookDesktop.JarvisHost.DesktopTrace do
     now = System.system_time(:millisecond)
     recorder = frame |> Map.get(:recorder, %{}) |> Map.take(@recorder_keys) |> safe_map()
     previous = lookup(:replay_sample)
-    rates = case previous do
-      %{tray: ^tray, epoch: ^epoch, at: at, totals: old} when now > at ->
-        Map.new([:mouse_received, :window_received, :committed, :excluded, :known_lost], fn key ->
-          a = recorder[key]; b = old[key]
-          {key, if(is_integer(a) and is_integer(b) and a >= b, do: div((a - b) * 1000, now - at), else: nil)}
-        end)
-      _ -> %{}
-    end
-    :ets.insert(__MODULE__, [{:state, safe(state)}, {:native, metrics |> Map.take(@native_keys) |> safe_map()},
-      {:epoch, epoch}, {:tray, tray}, {:seen_at_ms, now}, {:replay, recorder}, {:rates_per_second, rates},
-      {:replay_sample, %{tray: tray, epoch: epoch, at: now, totals: recorder}}])
+
+    rates =
+      case previous do
+        %{tray: ^tray, epoch: ^epoch, at: at, totals: old} when now > at ->
+          Map.new(
+            [:mouse_received, :window_received, :committed, :excluded, :known_lost],
+            fn key ->
+              a = recorder[key]
+              b = old[key]
+
+              {key,
+               if(is_integer(a) and is_integer(b) and a >= b,
+                 do: div((a - b) * 1000, now - at),
+                 else: nil
+               )}
+            end
+          )
+
+        _ ->
+          %{}
+      end
+
+    :ets.insert(__MODULE__, [
+      {:state, safe(state)},
+      {:native, metrics |> Map.take(@native_keys) |> safe_map()},
+      {:epoch, epoch},
+      {:tray, tray},
+      {:seen_at_ms, now},
+      {:replay, recorder},
+      {:rates_per_second, rates},
+      {:replay_sample, %{tray: tray, epoch: epoch, at: now, totals: recorder}}
+    ])
   rescue
     ArgumentError -> :ok
   end
@@ -73,37 +124,65 @@ defmodule NookDesktop.JarvisHost.DesktopTrace do
   # Strict stage-specific keys and scalar types; scenario expectation, title,
   # packet, response and arbitrary error messages can never reach this table.
   def lab_sample(stage, sample) when is_map_key(@lab_keys, stage) and is_map(sample) do
-    data = sample |> Map.take(@lab_keys[stage]) |> Enum.map(fn
-      {:counts, counts} when is_map(counts) -> {:counts, counts |> Map.take(@count_keys) |> safe_map()}
-      {:last_summary, summary} when is_map(summary) -> {:last_summary, summary |> Map.take(@summary_keys) |> safe_map()}
-      {key, value} when key in [:sqlite_version, :native_version] ->
-        {key, if(is_binary(value) and byte_size(value) <= 24 and Regex.match?(~r/\A[0-9]+\.[0-9]+\.[0-9]+\z/, value), do: value)}
-      {key, value} -> {key, safe_key(key, value)}
-    end) |> Map.new()
+    data =
+      sample
+      |> Map.take(@lab_keys[stage])
+      |> Enum.map(fn
+        {:counts, counts} when is_map(counts) ->
+          {:counts, counts |> Map.take(@count_keys) |> safe_map()}
+
+        {:last_summary, summary} when is_map(summary) ->
+          {:last_summary, summary |> Map.take(@summary_keys) |> safe_map()}
+
+        {key, value} when key in [:sqlite_version, :native_version] ->
+          {key,
+           if(
+             is_binary(value) and byte_size(value) <= 24 and
+               Regex.match?(~r/\A[0-9]+\.[0-9]+\.[0-9]+\z/, value),
+             do: value
+           )}
+
+        {key, value} ->
+          {key, safe_key(key, value)}
+      end)
+      |> Map.new()
+
     :ets.insert(__MODULE__, {{:lab, stage}, data})
     :ok
   rescue
     ArgumentError -> :ok
   end
+
   def lab_sample(_, _), do: :ok
 
   defp safe_map(map), do: Map.new(map, fn {key, value} -> {key, safe_key(key, value)} end)
-  defp safe_key(key, value) when key in @id_keys and is_binary(value) and byte_size(value) == 32 do
+
+  defp safe_key(key, value)
+       when key in @id_keys and is_binary(value) and byte_size(value) == 32 do
     if Regex.match?(~r/\A[0-9a-f]{32}\z/, value), do: value
   end
+
   defp safe_key(_, value), do: safe(value)
   defp safe(value) when is_integer(value) or is_boolean(value) or is_atom(value), do: value
   defp safe(_), do: nil
 
-  def source({"desktop", "native", stream}, {:live, %{events: [%{role: role}]}}) when role in @roles do
-    count(role); recovered(stream, :live)
+  def source({"desktop", "native", stream}, {:live, %{events: [%{role: role}]}})
+      when role in @roles do
+    count(role)
+    recovered(stream, :live)
   end
+
   def source({"desktop", "native", "live"}, :empty) do
-    count(:coalesced); recovered("live", :idle)
+    count(:coalesced)
+    recovered("live", :idle)
   end
+
   def source(@stream, {:page, size}) do
-    count(:pages); count(:items, size); recovered("measured", :committed)
+    count(:pages)
+    count(:items, size)
+    recovered("measured", :committed)
   end
+
   def source({"desktop", "native", stream}, {:error, reason}) do
     code = if reason in @errors, do: reason, else: :other
     count(code)
@@ -111,31 +190,69 @@ defmodule NookDesktop.JarvisHost.DesktopTrace do
     now = System.system_time(:millisecond)
     old = lookup({:stream, kind}) || %{}
     same = old[:status] == code
-    :ets.insert(__MODULE__, {{:stream, kind}, %{status: code, first_ms: if(same, do: old.first_ms, else: now),
-      last_ms: now, count: if(same, do: old.count + 1, else: 1), last_good_ms: old[:last_good_ms]}})
-    unless same, do: Jarvis.Diagnostics.emit(:source_failure, %{component: :native, kind: kind, status: :error, reason: code})
+
+    :ets.insert(
+      __MODULE__,
+      {{:stream, kind},
+       %{
+         status: code,
+         first_ms: if(same, do: old.first_ms, else: now),
+         last_ms: now,
+         count: if(same, do: old.count + 1, else: 1),
+         last_good_ms: old[:last_good_ms]
+       }}
+    )
+
+    unless same,
+      do:
+        Jarvis.Diagnostics.emit(:source_failure, %{
+          component: :native,
+          kind: kind,
+          status: :error,
+          reason: code
+        })
   rescue
     ArgumentError -> :ok
   end
+
   def source({"desktop", "native", stream}, :empty), do: recovered(stream, :idle)
-  def source({"desktop", "native", stream}, {:ok, status}), do: recovered(stream, if(is_atom(status), do: status, else: :ok))
+
+  def source({"desktop", "native", stream}, {:ok, status}),
+    do: recovered(stream, if(is_atom(status), do: status, else: :ok))
+
   def source(_, _), do: :ok
 
   defp recovered(stream, status) do
     kind = stream_kind(stream)
     old = lookup({:stream, kind}) || %{}
     now = System.system_time(:millisecond)
+
     if old[:status] in @errors do
-      Jarvis.Diagnostics.emit(:source_failure, %{component: :native, kind: kind, status: :recovered,
-        reason: old.status, duration_ms: now - old.first_ms, count: old.count})
+      Jarvis.Diagnostics.emit(:source_failure, %{
+        component: :native,
+        kind: kind,
+        status: :recovered,
+        reason: old.status,
+        duration_ms: now - old.first_ms,
+        count: old.count
+      })
     end
+
     :ets.insert(__MODULE__, {{:stream, kind}, %{status: status, last_good_ms: now, last_ms: now}})
   rescue
     ArgumentError -> :ok
   end
+
   defp stream_kind("live"), do: :live
   defp stream_kind(_), do: :retained
-  defp lookup(key), do: case :ets.lookup(__MODULE__, key) do [{^key, value}] -> value; _ -> nil end
+
+  defp lookup(key) do
+    case :ets.lookup(__MODULE__, key) do
+      [{^key, value}] -> value
+      _ -> nil
+    end
+  end
+
   defp count(key, amount \\ 1) when key in @counters do
     :ets.update_counter(__MODULE__, key, amount, {key, 0})
   rescue
@@ -148,42 +265,61 @@ defmodule NookDesktop.JarvisHost.DesktopTrace do
     now = System.system_time(:millisecond)
     stages = Map.new(Map.keys(@lab_keys), fn key -> {key, rows[{:lab, key}] || %{}} end)
     sources = Map.new([:live, :retained], fn key -> {key, rows[{:stream, key}] || %{}} end)
-    base = Map.take(rows, [:configured, :state, :native, :epoch, :tray, :seen_at_ms, :replay, :rates_per_second, :history, :history_range, :history_last_write_ms, :history_failed_periods])
-    base |> Map.merge(%{host: counts, lab: stages, sources: sources,
+
+    base =
+      Map.take(rows, [
+        :configured,
+        :state,
+        :native,
+        :epoch,
+        :tray,
+        :seen_at_ms,
+        :replay,
+        :rates_per_second,
+        :history,
+        :history_range,
+        :history_last_write_ms,
+        :history_failed_periods
+      ])
+
+    base
+    |> Map.merge(%{
+      host: counts,
+      lab: stages,
+      sources: sources,
       sample_age_ms: if(is_integer(rows[:seen_at_ms]), do: max(0, now - rows.seen_at_ms)),
-      first_blocked: first_blocked(base, stages, now)})
+      first_blocked: first_blocked(base, stages, now)
+    })
   rescue
     ArgumentError -> %{state: :unavailable, first_blocked: :trace_unavailable}
   end
 
   defp first_blocked(base, stages, now) do
-    replay = base[:replay] || %{}; reader = stages.reader; scenario = stages.scenario; session = stages.session
-    cond do
-      base[:state] != :armed -> %{stage: :authority, reason: base[:state] || :unknown}
-      not is_integer(base[:seen_at_ms]) or now - base.seen_at_ms > 2500 -> %{stage: :authority, reason: :stale_control_sample}
-      not is_integer(replay[:heartbeat_ms]) or replay.heartbeat_ms > 3000 -> %{stage: :writer, reason: :stale_heartbeat}
-      replay[:state] in [:hook_fault, :queue_pressure, :storage_fault, :space_pressure, :schema_fault, :stopped] -> %{stage: :recorder, reason: replay.state}
-      replay[:state] != :recording -> %{stage: :recorder, reason: replay[:state] || :unknown}
-      reader[:status] in [:decode_failed, :unknown_format, :sqlite_read_failed, :identity_or_schema, :range_unavailable, :expired_or_missing, :coverage_gap, :reader_failure, :sqlite_busy] -> %{stage: :reader, reason: reader.status, page: reader[:refused_page] || reader[:cursor]}
-      reader[:status] in [:replay_unavailable, :waiting_baseline, :reconstructing] -> %{stage: :reader, reason: reader.status}
-      scenario[:status] in [:scenario_failure, :scenario_overtaken] -> %{stage: :scenario, reason: scenario.status}
-      session[:status] in [:model_busy, :model_unavailable, :timeout, :provider_unavailable, :settlement_unavailable, :issue_unknown, :invalid_schema, :unsupported_or_schema, :unsupported, :disclosure, :decode_failed, :model_quarantined, :model_changed, :context_unavailable, :context_exceeded] -> %{stage: :inference, reason: session.status, wait_ms: session[:oldest_wait_ms]}
-      session[:subscribers] == 0 -> %{stage: :presentation, reason: :no_subscriber, inference_failure: false}
-      (session[:sent_revision] || 0) > (session[:rendered_revision] || 0) -> %{stage: :presentation, reason: :awaiting_visible_render, inference_failure: false}
-      (base[:rates_per_second] || %{})[:mouse_received] == 0 -> %{stage: :acquisition, reason: :upstream_silence_unknown_cause}
-      true -> %{stage: :none, reason: :no_supported_fault}
-    end
+    authority_fault(base, now) || recorder_fault(base[:replay] || %{}) ||
+      reader_fault(stages.reader) ||
+      scenario_fault(stages.scenario) || inference_fault(stages.session) ||
+      presentation_fault(stages.session) || acquisition_fault(base) ||
+      %{stage: :none, reason: :no_supported_fault}
   end
 
   @impl true
   def handle_info(:flush, s) do
     if s.path, do: Process.send_after(self(), :flush, @period)
+
     case persist(s) do
       {:ok, next} ->
-        :ets.insert(__MODULE__, [{:history, :ok}, {:history_last_write_ms, field(next.last, "captured_at_ms")},
-          {:history_range, history_range(next.old_first || next.first, next.last)}, {:history_failed_periods, next.failed}])
+        :ets.insert(__MODULE__, [
+          {:history, :ok},
+          {:history_last_write_ms, field(next.last, "captured_at_ms")},
+          {:history_range, history_range(next.old_first || next.first, next.last)},
+          {:history_failed_periods, next.failed}
+        ])
+
         {:noreply, next}
-      {:skip, next} -> {:noreply, next}
+
+      {:skip, next} ->
+        {:noreply, next}
+
       _ ->
         :ets.insert(__MODULE__, {:history, :write_failed})
         {:noreply, %{s | failed: s.failed + 1}}
@@ -191,30 +327,16 @@ defmodule NookDesktop.JarvisHost.DesktopTrace do
   end
 
   defp persist(%{path: nil} = s), do: {:skip, s}
+
   defp persist(s) do
     now = s.clock.()
     period = div(now, @period)
-    # A restart cannot reopen the byte budget of the current period. A wall
-    # step backwards suspends durable rollups until a new period is reached.
+    # A restart cannot reopen the byte budget of the current period.
     if s.period && period <= s.period do
       if period < s.period, do: :ets.insert(__MODULE__, {:history, :clock_regression})
       {:skip, s}
     else
-      with %{"boot_id" => boot, "last_seq" => seq, "events" => events} = trace <- Jarvis.Diagnostics.snapshot(1024) do
-        last_seq = if boot == s.boot, do: s.seq, else: 0
-        fresh = Enum.filter(events, &(&1["seq"] > last_seq))
-        base = trace |> Map.take(~w(boot_id last_seq)) |> Map.merge(%{"captured_at_ms" => now,
-          "desktop" => compact_snapshot(snapshot()), "missed_periods" => if(s.period, do: max(0, period - s.period - 1), else: 0),
-          "write_failures" => s.failed, "events" => [], "missed" => max(0, seq - last_seq)})
-        record = fit(base, fresh, seq - last_seq)
-        line = JSON.encode!(record) <> "\n"
-        with true <- byte_size(line) <= @budget,
-             {:ok, next} <- rotate(s, byte_size(line), now),
-             :ok <- File.write(s.path, line, [:append]) do
-          sample = Map.take(record, ~w(boot_id last_seq captured_at_ms oldest_attempt))
-          {:ok, %{next | seq: seq, boot: boot, period: period, first: merge_first(next.first,sample), last: sample}}
-        end
-      end
+      append_rollup(s, now, period, Jarvis.Diagnostics.snapshot(1024))
     end
   rescue
     _ -> :error
@@ -223,91 +345,295 @@ defmodule NookDesktop.JarvisHost.DesktopTrace do
   defp compact_snapshot(snapshot) do
     # The live view has full gauges. The periodic budget prioritizes current
     # source/consumer positions, rate, fault and last attempt over old detail.
-    snapshot |> Map.drop([:history_range]) |> Map.update(:lab, %{}, fn stages ->
+    snapshot
+    |> Map.drop([:history_range])
+    |> Map.update(:lab, %{}, fn stages ->
       Map.new(stages, fn {key, group} -> {key, Map.reject(group, fn {_, v} -> is_nil(v) end)} end)
     end)
   end
+
   defp fit(base, fresh, count) do
-    base = if byte_size(JSON.encode!(base)) + 1 > @budget - 512 do
-      update_in(base["desktop"], &Map.drop(&1, [:native, :host, :sources])) |> Map.put("rollup_compacted", true)
-    else
-      base
-    end
+    base =
+      if byte_size(JSON.encode!(base)) + 1 > @budget - 512 do
+        update_in(base["desktop"], &Map.drop(&1, [:native, :host, :sources]))
+        |> Map.put("rollup_compacted", true)
+      else
+        base
+      end
+
     # Coalesce repeated error signatures; keep newest occurrence with count
     # and earliest timestamp. Keep distinct interval terminals before samples.
-    rows = fresh |> Enum.group_by(fn row ->
-      if row["event"] == "activity_lab" and row["trace"], do: {row["trace"], row["stage"], row["kind"], row["status"]},
-        else: {row["event"], row["component"], row["stage"], row["reason"], row["status"]}
-    end) |> Enum.map(fn {_, group} ->
-      last = List.last(group)
-      if length(group) == 1, do: last, else: Map.merge(last, %{"occurrences" => length(group), "first_utc_ms" => hd(group)["utc_ms"]})
-    end) |> Enum.sort_by(fn row -> {if(row["stage"] in ~w(published settled validated), do: 0, else: 1), -row["seq"]} end)
-    {selected, _} = Enum.reduce(rows, {[], 0}, fn row, {acc, used} ->
-      size = byte_size(JSON.encode!(row)) + 1
-      if byte_size(JSON.encode!(base)) + used + size + 128 <= @budget, do: {[row | acc], used + size}, else: {acc, used}
-    end)
+    rows =
+      fresh
+      |> Enum.group_by(fn row ->
+        if row["event"] == "activity_lab" and row["trace"],
+          do: {row["trace"], row["stage"], row["kind"], row["status"]},
+          else: {row["event"], row["component"], row["stage"], row["reason"], row["status"]}
+      end)
+      |> Enum.map(fn {_, group} ->
+        last = List.last(group)
+
+        if length(group) == 1,
+          do: last,
+          else:
+            Map.merge(last, %{
+              "occurrences" => length(group),
+              "first_utc_ms" => hd(group)["utc_ms"]
+            })
+      end)
+      |> Enum.sort_by(fn row ->
+        {if(row["stage"] in ~w(published settled validated), do: 0, else: 1), -row["seq"]}
+      end)
+
+    {selected, _} =
+      Enum.reduce(rows, {[], 0}, fn row, {acc, used} ->
+        size = byte_size(JSON.encode!(row)) + 1
+
+        if byte_size(JSON.encode!(base)) + used + size + 128 <= @budget,
+          do: {[row | acc], used + size},
+          else: {acc, used}
+      end)
+
     represented = Enum.sum(Enum.map(selected, &Map.get(&1, "occurrences", 1)))
-    first_attempt = selected |> Enum.filter(&(&1["event"] == "activity_lab" and &1["trace"])) |> Enum.min_by(& &1["utc_ms"], fn -> nil end)
-    base |> Map.put("events", Enum.sort_by(selected, & &1["seq"]))
-      |> Map.put("missed", max(0, count - represented)) |> Map.put("oldest_attempt", field(first_attempt, "utc_ms"))
+
+    first_attempt =
+      selected
+      |> Enum.filter(&(&1["event"] == "activity_lab" and &1["trace"]))
+      |> Enum.min_by(& &1["utc_ms"], fn -> nil end)
+
+    base
+    |> Map.put("events", Enum.sort_by(selected, & &1["seq"]))
+    |> Map.put("missed", max(0, count - represented))
+    |> Map.put("oldest_attempt", field(first_attempt, "utc_ms"))
   end
 
   defp rotate(s, bytes, now) do
-    old = s.old_first
-    s = if old && now - old["captured_at_ms"] >= @expiry do
-      case File.rm(s.path <> ".1") do
-        :ok -> %{s | old_first: nil}
-        {:error, :enoent} -> %{s | old_first: nil}
-        _ -> s
-      end
-    else
-      s
-    end
+    s = expire_predecessor(s, now)
+
     case File.stat(s.path) do
-      {:ok, %{size: size}} ->
-        if size + bytes > s.max or (s.first && now - s.first["captured_at_ms"] >= @rotate_age) do
-          # Windows rename does not reliably replace a destination. Retire
-          # only the managed predecessor before promoting the current file.
-          case File.rm(s.path <> ".1") do
-            result when result in [:ok, {:error, :enoent}] ->
-              with :ok <- File.rename(s.path, s.path <> ".1"), do: {:ok, %{s | old_first: s.first, first: nil}}
-            error -> error
-          end
-        else
-          {:ok, s}
-        end
+      {:ok, %{size: size}} -> rotate_current(s, size, bytes, now)
       {:error, :enoent} -> {:ok, %{s | first: nil}}
       error -> error
     end
   end
 
   defp bounds(nil), do: {nil, nil}
+
   defp bounds(path) do
-    # Single streaming pass at startup, not at every rollup. A partial last
-    # line after a crash is ignored. No history is held in the BEAM.
+    # Stream startup metadata; ignore an incomplete final line after a crash.
     if File.regular?(path) do
-      Enum.reduce(File.stream!(path, :line), {nil, nil}, fn line, {first, last} ->
-        case JSON.decode(line) do
-          {:ok, %{"captured_at_ms" => n, "boot_id" => id} = sample} when is_integer(n) and is_binary(id) ->
-            summary = Map.take(sample, ~w(captured_at_ms boot_id last_seq oldest_attempt))
-            {merge_first(first,summary), summary}
-          _ -> {first, last}
-        end
-      end)
+      Enum.reduce(File.stream!(path, :line), {nil, nil}, &history_bound/2)
     else
       {nil, nil}
     end
   rescue
     _ -> {nil, nil}
   end
+
   defp merge_first(nil, sample), do: sample
+
   defp merge_first(first, sample) do
     oldest = first["oldest_attempt"] || sample["oldest_attempt"]
-    Map.put(first,"oldest_attempt",oldest)
+    Map.put(first, "oldest_attempt", oldest)
   end
+
   defp field(nil, _), do: nil
   defp field(map, key), do: map[key]
   defp sample_period(nil), do: nil
   defp sample_period(sample), do: div(sample["captured_at_ms"], @period)
-  defp history_range(first, last), do: %{earliest_ms: field(first, "captured_at_ms"), latest_ms: field(last, "captured_at_ms"), oldest_attempt_ms: field(first, "oldest_attempt")}
+
+  defp history_range(first, last),
+    do: %{
+      earliest_ms: field(first, "captured_at_ms"),
+      latest_ms: field(last, "captured_at_ms"),
+      oldest_attempt_ms: field(first, "oldest_attempt")
+    }
+
+  defp authority_fault(base, now) do
+    cond do
+      base[:state] != :armed ->
+        %{stage: :authority, reason: base[:state] || :unknown}
+
+      not is_integer(base[:seen_at_ms]) or now - base.seen_at_ms > 2500 ->
+        %{stage: :authority, reason: :stale_control_sample}
+
+      true ->
+        nil
+    end
+  end
+
+  defp recorder_fault(replay) do
+    cond do
+      not is_integer(replay[:heartbeat_ms]) or replay.heartbeat_ms > 3000 ->
+        %{stage: :writer, reason: :stale_heartbeat}
+
+      replay[:state] != :recording ->
+        %{stage: :recorder, reason: replay[:state] || :unknown}
+
+      true ->
+        nil
+    end
+  end
+
+  defp reader_fault(reader) do
+    cond do
+      reader[:status] in [
+        :decode_failed,
+        :unknown_format,
+        :sqlite_read_failed,
+        :identity_or_schema,
+        :range_unavailable,
+        :expired_or_missing,
+        :coverage_gap,
+        :reader_failure,
+        :sqlite_busy
+      ] ->
+        %{stage: :reader, reason: reader.status, page: reader[:refused_page] || reader[:cursor]}
+
+      reader[:status] in [:replay_unavailable, :waiting_baseline, :reconstructing] ->
+        %{stage: :reader, reason: reader.status}
+
+      true ->
+        nil
+    end
+  end
+
+  defp scenario_fault(scenario) do
+    if scenario[:status] in [:scenario_failure, :scenario_overtaken],
+      do: %{stage: :scenario, reason: scenario.status}
+  end
+
+  defp inference_fault(session) do
+    if session[:status] in [
+         :model_busy,
+         :model_unavailable,
+         :timeout,
+         :provider_unavailable,
+         :settlement_unavailable,
+         :issue_unknown,
+         :invalid_schema,
+         :unsupported_or_schema,
+         :unsupported,
+         :disclosure,
+         :decode_failed,
+         :model_quarantined,
+         :model_changed,
+         :context_unavailable,
+         :context_exceeded
+       ],
+       do: %{stage: :inference, reason: session.status, wait_ms: session[:oldest_wait_ms]}
+  end
+
+  defp presentation_fault(session) do
+    cond do
+      session[:subscribers] == 0 ->
+        %{stage: :presentation, reason: :no_subscriber, inference_failure: false}
+
+      (session[:sent_revision] || 0) > (session[:rendered_revision] || 0) ->
+        %{stage: :presentation, reason: :awaiting_visible_render, inference_failure: false}
+
+      true ->
+        nil
+    end
+  end
+
+  defp acquisition_fault(base) do
+    rates = base[:rates_per_second] || %{}
+
+    if rates[:mouse_received] == 0 do
+      %{stage: :acquisition, reason: :upstream_silence_unknown_cause}
+    end
+  end
+
+  defp append_rollup(
+         s,
+         now,
+         period,
+         %{"boot_id" => boot, "last_seq" => seq, "events" => events} = trace
+       ) do
+    last_seq = if boot == s.boot, do: s.seq, else: 0
+    fresh = Enum.filter(events, &(&1["seq"] > last_seq))
+
+    base =
+      trace
+      |> Map.take(~w(boot_id last_seq))
+      |> Map.merge(%{
+        "captured_at_ms" => now,
+        "desktop" => compact_snapshot(snapshot()),
+        "missed_periods" => if(s.period, do: max(0, period - s.period - 1), else: 0),
+        "write_failures" => s.failed,
+        "events" => [],
+        "missed" => max(0, seq - last_seq)
+      })
+
+    record = fit(base, fresh, seq - last_seq)
+    write_rollup(s, record, now, period, boot, seq)
+  end
+
+  defp append_rollup(_, _, _, _), do: :error
+
+  defp write_rollup(s, record, now, period, boot, seq) do
+    line = JSON.encode!(record) <> "\n"
+
+    with true <- byte_size(line) <= @budget,
+         {:ok, next} <- rotate(s, byte_size(line), now),
+         :ok <- File.write(s.path, line, [:append]) do
+      sample = Map.take(record, ~w(boot_id last_seq captured_at_ms oldest_attempt))
+
+      {:ok,
+       %{
+         next
+         | seq: seq,
+           boot: boot,
+           period: period,
+           first: merge_first(next.first, sample),
+           last: sample
+       }}
+    end
+  end
+
+  defp expire_predecessor(s, now) do
+    old = s.old_first
+
+    if old && now - old["captured_at_ms"] >= @expiry do
+      case File.rm(s.path <> ".1") do
+        result when result in [:ok, {:error, :enoent}] -> %{s | old_first: nil}
+        _ -> s
+      end
+    else
+      s
+    end
+  end
+
+  defp rotate_current(s, size, bytes, now) do
+    if size + bytes > s.max or (s.first && now - s.first["captured_at_ms"] >= @rotate_age) do
+      promote_current(s)
+    else
+      {:ok, s}
+    end
+  end
+
+  # Windows rename cannot reliably replace an existing destination.
+  defp promote_current(s) do
+    case File.rm(s.path <> ".1") do
+      result when result in [:ok, {:error, :enoent}] ->
+        with :ok <- File.rename(s.path, s.path <> ".1"),
+             do: {:ok, %{s | old_first: s.first, first: nil}}
+
+      error ->
+        error
+    end
+  end
+
+  defp history_bound(line, {first, last}) do
+    case JSON.decode(line) do
+      {:ok, %{"captured_at_ms" => n, "boot_id" => id} = sample}
+      when is_integer(n) and is_binary(id) ->
+        summary = Map.take(sample, ~w(captured_at_ms boot_id last_seq oldest_attempt))
+        {merge_first(first, summary), summary}
+
+      _ ->
+        {first, last}
+    end
+  end
 end

@@ -121,6 +121,7 @@ defmodule NookDesktop.JarvisHost.Session do
 
   defp revoke_previews(s) do
     if pid = Process.whereis(H.ActivityLab.Session), do: GenServer.cast(pid, :authority_changed)
+
     Enum.each(Map.keys(s.previews), fn id ->
       try do
         Jarvis.deny(@server, id)
@@ -145,7 +146,6 @@ defmodule NookDesktop.JarvisHost.Session do
       else
         s
       end
-
 
     requests =
       Enum.reduce(s.requests, %{}, fn {id, pending}, acc ->
@@ -208,27 +208,7 @@ defmodule NookDesktop.JarvisHost.Session do
   @impl true
   def handle_call({:observe, frame, gate}, {pid, _}, s) do
     if GenServer.whereis(s.activity) == pid do
-      s = expire(s)
-
-      if is_nil(frame) or frame.state in [:locked, :stopping, :arming] do
-        {:reply, :ok,
-         revoke_previews(%{s | binding: nil, deadline: nil, gate: nil})}
-      else
-        binding = {pid, gate, frame.boot, frame.epoch, frame.state}
-        if s.binding != binding do
-          if lab = Process.whereis(H.ActivityLab.Session), do: GenServer.cast(lab, :authority_changed)
-        end
-        s = update_binding(s, binding)
-
-        {:reply, :ok,
-         %{
-           s
-           | binding: binding,
-             gate: gate,
-             native: pid,
-             deadline: now() + 2_000
-         }}
-      end
+      observe_native(frame, gate, pid, expire(s))
     else
       {:reply, {:error, :denied}, s}
     end
@@ -251,37 +231,48 @@ defmodule NookDesktop.JarvisHost.Session do
   # Neither a browser nor a replay producer can issue model work directly.
   def handle_call(:activity_lab_binding, {pid, _}, s) do
     s = expire(s)
+
     reply =
       case s.binding do
         {_, gate, boot, epoch, :armed} when is_pid(gate) ->
-          if pid == Process.whereis(H.ActivityLab.Session) and Jarvis.gate_health(gate).phase == :armed,
-            do: {:ok, {boot, epoch}, gate}, else: {:error, :denied}
-        _ -> {:error, :unavailable}
+          if pid == Process.whereis(H.ActivityLab.Session) and
+               Jarvis.gate_health(gate).phase == :armed,
+             do: {:ok, {boot, epoch}, gate},
+             else: {:error, :denied}
+
+        _ ->
+          {:error, :unavailable}
       end
+
     {:reply, reply, s}
   catch
-    :exit, _ -> {:reply, {:error,:unavailable}, s}
+    :exit, _ -> {:reply, {:error, :unavailable}, s}
   end
 
   def handle_call({:activity_lab_issue, binding, run, interval, packet}, {pid, _}, s) do
     s = expire(s)
+
     reply =
       case s.binding do
         {_, gate, boot, epoch, :armed} when binding == {boot, epoch} ->
           if pid == Process.whereis(H.ActivityLab.Session),
             do: Jarvis.interpret_activity_lab(gate, binding, run, interval, packet, pid),
             else: {:error, :denied}
-        _ -> {:error, :denied}
+
+        _ ->
+          {:error, :denied}
       end
+
     {:reply, reply, s}
   catch
-    :exit, _ -> {:reply, {:error,:unavailable}, s}
+    :exit, _ -> {:reply, {:error, :unavailable}, s}
   end
 
   def handle_call({:activity_lab_invalidate, binding, run}, {pid, _}, s) do
     if pid == Process.whereis(H.ActivityLab.Session) and is_pid(s.gate) do
       _ = GenServer.call(s.gate, {:experiment_invalidate, binding, run})
     end
+
     {:reply, :ok, s}
   catch
     :exit, _ -> {:reply, :ok, s}
@@ -289,16 +280,22 @@ defmodule NookDesktop.JarvisHost.Session do
 
   def handle_call({:activity_lab_view, token}, {pid, _}, s) do
     s = expire(s)
+
     reply =
       case s.binding do
         {_, gate, boot, epoch, :armed} ->
           if pid == Process.whereis(H.ActivityLab.Session) and valid?(s, token) and
-               Jarvis.gate_health(gate).phase == :armed, do: {:ok, {boot, epoch}}, else: {:error, :denied}
-        _ -> {:error, :denied}
+               Jarvis.gate_health(gate).phase == :armed,
+             do: {:ok, {boot, epoch}},
+             else: {:error, :denied}
+
+        _ ->
+          {:error, :denied}
       end
+
     {:reply, reply, s}
   catch
-    :exit, _ -> {:reply, {:error,:unavailable}, s}
+    :exit, _ -> {:reply, {:error, :unavailable}, s}
   end
 
   def handle_call({:view, token, handle}, from, s) do
@@ -515,4 +512,21 @@ defmodule NookDesktop.JarvisHost.Session do
         {:error, :preview_denied}
     end
   end
+
+  defp observe_native(frame, gate, pid, s) do
+    if is_nil(frame) or frame.state in [:locked, :stopping, :arming] do
+      {:reply, :ok, revoke_previews(%{s | binding: nil, deadline: nil, gate: nil})}
+    else
+      binding = {pid, gate, frame.boot, frame.epoch, frame.state}
+      notify_lab_binding(s.binding, binding)
+      s = update_binding(s, binding)
+      {:reply, :ok, %{s | binding: binding, gate: gate, native: pid, deadline: now() + 2_000}}
+    end
+  end
+
+  defp notify_lab_binding(previous, binding) when previous != binding do
+    if lab = Process.whereis(H.ActivityLab.Session), do: GenServer.cast(lab, :authority_changed)
+  end
+
+  defp notify_lab_binding(_, _), do: :ok
 end

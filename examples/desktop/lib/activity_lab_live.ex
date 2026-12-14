@@ -10,9 +10,11 @@ if Mix.target() == :host do
     def mount(_params, _session, socket) do
       Process.flag(:sensitive, true)
       socket = assign(socket, token: nil, view: nil, notice: nil, page_title: "Activity Lab")
+
       if connected?(socket) do
         Process.send_after(self(), :tick, 0)
       end
+
       {:ok, socket}
     end
 
@@ -21,6 +23,7 @@ if Mix.target() == :host do
       Process.send_after(self(), :tick, 750)
       {:noreply, refresh(socket)}
     end
+
     def handle_info(:lab_invalidated, socket), do: {:noreply, clear(socket)}
     def handle_info(_, socket), do: {:noreply, socket}
 
@@ -35,6 +38,7 @@ if Mix.target() == :host do
     catch
       :exit, _ -> clear(socket)
     end
+
     defp refresh(socket) do
       case Session.snapshot(socket.assigns.token) do
         {:ok, view} -> assign(socket, :view, view)
@@ -43,6 +47,7 @@ if Mix.target() == :host do
     catch
       :exit, _ -> clear(socket)
     end
+
     defp clear(socket), do: assign(socket, token: nil, view: nil, notice: nil)
 
     @impl true
@@ -52,23 +57,34 @@ if Mix.target() == :host do
     catch
       :exit, _ -> {:noreply, clear(socket)}
     end
+
     def handle_event("mark", %{"id" => id, "mark" => mark}, socket) when mark in @marks do
       action(socket, fn token -> Session.mark(token, id, String.to_existing_atom(mark)) end)
     end
+
     def handle_event("live", _, socket), do: action(socket, &Session.live/1)
+
     def handle_event("playback", %{"from" => from, "to" => to, "seed" => seed}, socket) do
       action(socket, fn token ->
-        with {:ok, f, _} <- DateTime.from_iso8601(from), {:ok, t, _} <- DateTime.from_iso8601(to),
+        with {:ok, f, _} <- DateTime.from_iso8601(from),
+             {:ok, t, _} <- DateTime.from_iso8601(to),
              {seed, ""} <- Integer.parse(seed) do
-          Session.playback(token, DateTime.to_unix(f, :microsecond), DateTime.to_unix(t, :microsecond), seed)
+          Session.playback(
+            token,
+            DateTime.to_unix(f, :microsecond),
+            DateTime.to_unix(t, :microsecond),
+            seed
+          )
         else
           _ -> {:error, :invalid_range}
         end
       end)
     end
+
     def handle_event(_, _, socket), do: {:noreply, socket}
 
     defp action(%{assigns: %{token: nil}} = socket, _), do: {:noreply, clear(socket)}
+
     defp action(socket, fun) do
       case fun.(socket.assigns.token) do
         :ok -> {:noreply, refresh(assign(socket, :notice, nil))}
@@ -79,36 +95,70 @@ if Mix.target() == :host do
     end
 
     defp label(nil), do: "unknown"
-    defp label(value) when is_atom(value), do: value |> Atom.to_string() |> String.replace("_", " ")
+
+    defp label(value) when is_atom(value),
+      do: value |> Atom.to_string() |> String.replace("_", " ")
+
     defp label(value) when is_binary(value), do: String.replace(value, "_", " ")
     defp label(value) when is_integer(value) or is_float(value), do: to_string(value)
     defp label(value), do: inspect(value, limit: 20, printable_limit: 320)
+
     defp time(us) when is_integer(us) do
       case DateTime.from_unix(us, :microsecond) do
-        {:ok, dt} -> Calendar.strftime(dt, "%Y-%m-%d %H:%M:%S") <> "." <> String.pad_leading(Integer.to_string(Integer.mod(us, 1_000_000)), 6, "0")
-        _ -> "unknown"
+        {:ok, dt} ->
+          Calendar.strftime(dt, "%Y-%m-%d %H:%M:%S") <>
+            "." <> String.pad_leading(Integer.to_string(Integer.mod(us, 1_000_000)), 6, "0")
+
+        _ ->
+          "unknown"
       end
     end
+
     defp time(_), do: "unknown"
-    defp evidence_label(row) do
-      case row.kind do
-        :movement -> "#{row.count} movement reports; #{label(row.first_position)} to #{label(row.last_position)}; displacement #{label(row.displacement)}; bounds #{label(row.bounds)}"
-        :mouse -> "flags #{row.flags}; buttons #{row.buttons}; wheel #{row.wheel}; delta #{row.dx},#{row.dy}; position #{if(row.valid == 0, do: "unknown", else: "#{row.x},#{row.y}")}"
-        kind when kind in [:focus, :window, :baseline_window] -> "#{row[:app] || "unknown application"} / #{row[:title] || "unknown title"}; #{label(row[:status])}"
-        :gap -> "Coverage: #{label(row[:reason])}; #{label(row[:count])} known missing/excluded"
-        kind when kind in [:edit, :composition, :key, :navigation, :submit, :cancel, :response, :interruption, :resume] ->
-          "#{row[:document] || "fictional document"}; #{label(row[:operation] || row[:response] || row[:key])} #{row[:text] || ""}"
-        _ -> label(row.kind)
-      end
+
+    defp evidence_label(%{kind: :movement} = row) do
+      "#{row.count} movement reports; #{label(row.first_position)} to #{label(row.last_position)}; displacement #{label(row.displacement)}; bounds #{label(row.bounds)}"
     end
+
+    defp evidence_label(%{kind: :mouse} = row) do
+      "flags #{row.flags}; buttons #{row.buttons}; wheel #{row.wheel}; delta #{row.dx},#{row.dy}; position #{if(row.valid == 0, do: "unknown", else: "#{row.x},#{row.y}")}"
+    end
+
+    defp evidence_label(%{kind: kind} = row) when kind in [:focus, :window, :baseline_window] do
+      "#{row[:app] || "unknown application"} / #{row[:title] || "unknown title"}; #{label(row[:status])}"
+    end
+
+    defp evidence_label(%{kind: :gap} = row),
+      do: "Coverage: #{label(row[:reason])}; #{label(row[:count])} known missing/excluded"
+
+    defp evidence_label(%{kind: kind} = row)
+         when kind in [
+                :edit,
+                :composition,
+                :key,
+                :navigation,
+                :submit,
+                :cancel,
+                :response,
+                :interruption,
+                :resume
+              ] do
+      "#{row[:document] || "fictional document"}; #{label(row[:operation] || row[:response] || row[:key])} #{row[:text] || ""}"
+    end
+
+    defp evidence_label(row), do: label(row.kind)
     defp evidence_id(row), do: "#{row.recording}:#{row.seq}–#{Map.get(row, :last_seq, row.seq)}"
+
     defp duration(entry, start, finish) do
-      if is_integer(entry[start]) and is_integer(entry[finish]), do: "#{max(0, entry[finish] - entry[start])} ms", else: "not issued"
+      if is_integer(entry[start]) and is_integer(entry[finish]),
+        do: "#{max(0, entry[finish] - entry[start])} ms",
+        else: "not issued"
     end
 
     @impl true
     def render(assigns) do
       assigns = assign(assigns, :marks, @marks)
+
       ~H"""
       <main class="activity-lab">
         <header class="heading"><div class="identity"><span class="brand">Menu Nook / Jarvis</span><h1>Activity Lab</h1></div><a href="/jarvis">Private console</a></header>
