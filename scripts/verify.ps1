@@ -1,4 +1,4 @@
-param([switch]$Browser, [switch]$Dialyzer)
+param([switch]$Browser, [switch]$Dialyzer, [switch]$AllowClipboardFixtureElevation)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -34,6 +34,26 @@ try {
     }
     & ./out/capture-wake-check.exe
     $captureResult = $LASTEXITCODE
+    if ($captureResult -eq 77) {
+        if ($AllowClipboardFixtureElevation) {
+            # Verify the configured signer immediately before running only
+            # the synthetic clipboard fixture in a separate elevated process.
+            $fixture = (Resolve-Path -LiteralPath 'out/capture-wake-check.exe').Path
+            & ./scripts/sign.ps1 -Path $fixture -VerifyOnly
+            Write-Host 'Requesting UAC for the signed clipboard-only fixture.'
+            try {
+                $child = Start-Process -FilePath $fixture -ArgumentList '--clipboard-only' `
+                    -Verb RunAs -Wait -PassThru
+                try { $captureResult = $child.ExitCode } finally { $child.Dispose() }
+                Write-Host "Elevated clipboard fixture exit: $captureResult"
+            } catch {
+                Write-Host 'Clipboard elevation declined or unavailable.'
+                $captureResult = 77
+            }
+        } else {
+            Write-Host 'Private station needs elevation; retry with -AllowClipboardFixtureElevation.'
+        }
+    }
 
     & ./tests/control_check.ps1 -VcVars $vcvars
     if ($LASTEXITCODE) { throw 'Native control fixture failed.' }

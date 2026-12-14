@@ -6,11 +6,15 @@
 #include "../vendor/yyjson/yyjson.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <sddl.h>
+#include <wchar.h>
 
 static void require_test(BOOL condition, const char *message)
 {
     if (!condition) {
         fprintf(stderr, "%s (last Win32 error %lu)\n", message, GetLastError());
+        fflush(stdout);
+        fflush(stderr);
         ExitProcess(1);
     }
 }
@@ -82,10 +86,40 @@ static void check_clipboard_pipe(void)
 {
     HWINSTA original_station = GetProcessWindowStation();
     HDESK original_desktop = GetThreadDesktop(GetCurrentThreadId());
-    // Windows derives the unnamed station from the logon session. Never
-    // empty a clipboard on a station that another process already owns.
-    HWINSTA station = CreateWindowStationW(NULL, CWF_CREATE_ONLY, GENERIC_ALL, NULL);
-    require_test(station && SetProcessWindowStation(station), "could not isolate test clipboard");
+    // Never open a pre-existing station, even a noninteractive one. Use an
+    // owner/System-only descriptor; the test writes only synthetic content.
+    PSECURITY_DESCRIPTOR sd = NULL;
+    require_test(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        L"D:P(A;;GA;;;OW)(A;;GA;;;SY)", SDDL_REVISION_1, &sd, NULL),
+        "private clipboard security descriptor creation failed");
+    SECURITY_ATTRIBUTES attrs = {sizeof(attrs), sd, FALSE};
+    HWINSTA station = CreateWindowStationW(NULL, CWF_CREATE_ONLY, GENERIC_ALL, &attrs);
+    DWORD error = station ? ERROR_SUCCESS : GetLastError();
+    if (!station && (error == ERROR_ALREADY_EXISTS || error == ERROR_ACCESS_DENIED)) {
+        // The unnamed name belongs to the logon session. A unique explicit
+        // name avoids that collision but requires administrator membership.
+        WCHAR name[96];
+        require_test(swprintf_s(name, ARRAYSIZE(name), L"MenuNookClipboardTest-%lu-%llu",
+            GetCurrentProcessId(), GetTickCount64()) > 0, "private station name failed");
+        station = CreateWindowStationW(name, CWF_CREATE_ONLY, GENERIC_ALL, &attrs);
+        error = station ? ERROR_SUCCESS : GetLastError();
+        if (!station && (error == ERROR_ACCESS_DENIED || error == ERROR_PRIVILEGE_NOT_HELD)) {
+            LocalFree(sd);
+            fprintf(stderr, "Private named clipboard station requires elevation (Win32 %lu).\n", error);
+            fflush(stdout);
+            fflush(stderr);
+            ExitProcess(77);
+        }
+    }
+    LocalFree(sd);
+    SetLastError(error);
+    require_test(station != NULL, "could not create exclusive test clipboard station");
+    require_test(SetProcessWindowStation(station), "could not select test clipboard station");
+    USEROBJECTFLAGS flags = {0};
+    DWORD needed = 0;
+    require_test(GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS,
+        &flags, sizeof(flags), &needed) && !(flags.dwFlags & WSF_VISIBLE),
+        "refusing to use an interactive clipboard station");
     HDESK desktop = CreateDesktopW(L"MenuNookClipboardTest", NULL, NULL, 0, GENERIC_ALL, NULL);
     require_test(desktop && SetThreadDesktop(desktop), "could not enter private test desktop");
     HWND owner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
@@ -155,8 +189,13 @@ static void check_clipboard_pipe(void)
     puts("Clipboard fixture passed: private clipboard, metadata isolation, opt-in snapshot and clear.");
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--clipboard-only")) {
+        check_clipboard_pipe();
+        return 0;
+    }
+    if (argc != 1) return 2;
     WCHAR wide[PREVIEW_BYTES + 3] = {0};
     for (UINT i = 0; i < PREVIEW_BYTES - 1; ++i)
         wide[i] = L'x';

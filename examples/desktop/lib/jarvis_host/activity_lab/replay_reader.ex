@@ -1,6 +1,7 @@
 defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
   @moduledoc "One read-only cursor over committed native replay pages. No journal admission."
   use GenServer
+  require Logger
   alias Exqlite.Sqlite3, as: SQL
   alias NookDesktop.JarvisHost, as: H
   alias H.ActivityLab.Session
@@ -85,6 +86,16 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
     :exit, _ ->
       Process.send_after(self(), :read, 500)
       {:noreply, reset(s, nil)}
+  end
+
+  # The synchronous native helper collects exit_status itself. With exits
+  # trapped for SQLite cleanup, the normal linked-port EXIT can arrive later.
+  # It must not restart the cursor or expose a private state in a crash report.
+  def handle_info({:EXIT, port, :normal}, s) when is_port(port), do: {:noreply, s}
+
+  def handle_info(_message, s) do
+    Logger.error("Activity Lab replay reader received an unexpected message")
+    {:noreply, s}
   end
 
   defp step(%{db: nil} = s, credit) do

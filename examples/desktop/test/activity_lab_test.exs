@@ -3,6 +3,38 @@ if Mix.target() == :host do
     use ExUnit.Case, async: true
     alias NookDesktop.JarvisHost.ActivityLab.{ReplayReader, Scenario}
 
+    test "normal native helper port exit preserves the replay cursor" do
+      {name, args} =
+        case :os.type() do
+          {:win32, _} -> {"cmd.exe", [~c"/d", ~c"/c", ~c"exit 0"]}
+          _ -> {"true", []}
+        end
+
+      executable = System.find_executable(name)
+      assert is_binary(executable)
+
+      port =
+        Port.open({:spawn_executable, String.to_charlist(executable)}, [:exit_status, args: args])
+
+      assert_receive {^port, {:exit_status, 0}}, 5_000
+      state = %{cursor: 42, pending: %{rows: []}}
+      assert {:noreply, ^state} = ReplayReader.handle_info({:EXIT, port, :normal}, state)
+    end
+
+    test "unexpected reader messages do not crash or log private values" do
+      state = %{private: "fixture-private-reader-state"}
+      message = {:unexpected, "fixture-private-reader-message"}
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:noreply, ^state} = ReplayReader.handle_info(message, state)
+        end)
+
+      assert log =~ "Activity Lab replay reader received an unexpected message"
+      refute log =~ "fixture-private-reader-state"
+      refute log =~ "fixture-private-reader-message"
+    end
+
     test "format one preserves combined raw mouse fields, signed values and exact sequence" do
       mouse =
         <<42::little-64, 100::little-64, 200::little-64, 3::little-64, 4::little-64, 5::little-64,

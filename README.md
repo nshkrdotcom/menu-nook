@@ -210,7 +210,7 @@ Closing the control window leaves both processes in their current state. After s
 
 ### Verify from the repo
 
-Run `./scripts/verify.ps1` for the native build, Elixir tests, isolated named-pipe tests, and HTTP checks when Desktop Lab is running. Add `-Browser` with the current tray and release running, Edge and Node.js 22+ installed, and an unlocked desktop. The browser check opens a temporary input window and exercises **Clear buffer** on the running dashboard.
+Run `./scripts/verify.ps1` for the native build, Elixir tests, isolated named-pipe tests, and HTTP checks when Desktop Lab is running. If the logon session already owns the unnamed window station, add `-AllowClipboardFixtureElevation` to request UAC for the signed clipboard-only fixture. It creates an exclusive, noninteractive station; the interactive clipboard is never used. All other checks stay in the invoking account. Add `-Browser` with the current tray and release running, Edge and Node.js 22+ installed, and an unlocked desktop. The browser check opens a temporary input window and exercises **Clear buffer** on the running dashboard.
 
 ### Live IEx Development Loop
 
