@@ -7,7 +7,7 @@ if Mix.target() == :host do
 
     import ExUnit.Assertions, only: [assert: 1]
 
-    def counts, do: String.duplicate("00000000", 21)
+    def counts, do: String.duplicate("00000000", 21) <> " " <> String.duplicate("0", 112)
 
     def tail("card", value), do: value
     def tail(_, value), do: value <> " " <> counts()

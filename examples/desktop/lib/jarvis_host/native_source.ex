@@ -50,7 +50,9 @@ defmodule NookDesktop.JarvisHost.NativeSource do
         _ -> {:live, packet, %{state | last: {key, now}}}
       end
     else
-      _ -> {:error, :unavailable}
+      {:error, reason} -> {:error, reason}
+      {:ok, %{status: "unavailable"}} -> {:error, :rejected_frame}
+      _ -> {:error, :decode_failed}
     end
   end
 
@@ -70,8 +72,9 @@ defmodule NookDesktop.JarvisHost.NativeSource do
       {:ok, %{status: "empty"}} ->
         :empty
 
-      _ ->
-        {:error, :unavailable}
+      {:ok, %{status: "unavailable"}} -> {:error, :rejected_frame}
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :decode_failed}
     end
   end
 
@@ -96,6 +99,7 @@ defmodule NookDesktop.JarvisHost.NativeSource do
            page.checksum
          ]) do
       {:ok, %{status: "committed"}} -> {:ok, state}
+      {:error, reason} -> {:error, reason}
       _ -> {:error, :ack_pending}
     end
   end
@@ -105,7 +109,12 @@ defmodule NookDesktop.JarvisHost.NativeSource do
     data = Enum.join(["J5", "H", state.session, state.boot, state.epoch, seq, verb] ++ tail, " ")
     input = data <> " " <> H.Wire.mac(state.key, data) <> "\n"
 
-    with {:ok, raw} <- exchange(state, input), do: response(state, seq, raw)
+    case exchange(state, input) do
+      {:ok, raw} -> response(state, seq, raw)
+      {:error, :timeout} -> {:error, :timeout}
+      {:error, :unavailable} -> {:error, :unavailable}
+      _ -> {:error, :transport_failed}
+    end
   end
 
   defp exchange(%{exchange: run, key: key}, input) when is_function(run, 2), do: run.(key, input)
@@ -119,13 +128,12 @@ defmodule NookDesktop.JarvisHost.NativeSource do
     n = byte_size(raw) - 64
 
     with <<signed::binary-size(^n), mac::binary-size(64)>> <- raw,
-         true <- Plug.Crypto.secure_compare(H.Wire.mac(state.key, signed), mac),
+          :ok <- check(Plug.Crypto.secure_compare(H.Wire.mac(state.key, signed), mac), :invalid_mac),
          [head, body] <- :binary.split(signed, "\n"),
          ["J5", "N", session, boot, epoch, seq, status, first, count, length, checksum] <-
            :binary.split(head, " ", [:global]),
-         true <-
-           session == state.session and boot == state.boot and
-             epoch == Integer.to_string(state.epoch) and seq == Integer.to_string(sequence),
+         :ok <- check(session == state.session and boot == state.boot and
+             epoch == Integer.to_string(state.epoch) and seq == Integer.to_string(sequence), :binding_mismatch),
          true <- status in ~w(page live sample empty committed unavailable),
          {:ok, first} <- number(first, @max_seq),
          {:ok, count} <- number(count, 4_294_967_295),
@@ -136,11 +144,15 @@ defmodule NookDesktop.JarvisHost.NativeSource do
            valid_body?(status, first, count, length, body, checksum) do
       {:ok, %{status: status, first: first, count: count, body: body}}
     else
+      {:error, reason} -> {:error, reason}
       _ -> {:error, :invalid_frame}
     end
   end
 
   def response(_, _, _), do: {:error, :invalid_frame}
+
+  defp check(true, _), do: :ok
+  defp check(false, reason), do: {:error, reason}
 
   defp number(value, max) do
     case Integer.parse(value) do

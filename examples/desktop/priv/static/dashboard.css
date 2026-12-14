@@ -303,3 +303,16 @@ meter::-moz-meter-bar { background: var(--kind, var(--accent)); border-radius: 1
   .events-table :is(th, td):nth-child(5) { grid-area: 2 / 2 / 3 / 5; }
   .events-table td.empty { grid-area: 1 / 1 / 2 / -1; padding: 12px 7px; }
 }
+
+.activity-lab section { margin: 1.25rem 0; padding: 1rem; border: 1px solid #7775; border-radius: 8px; }
+.activity-lab h2, .activity-lab h3 { margin: 0.5rem 0; }
+.activity-lab form { display: flex; flex-wrap: wrap; align-items: end; gap: 0.6rem; }
+.activity-lab form label { display: flex; flex-direction: column; gap: 0.2rem; }
+.activity-lab .lab-table { max-height: 32rem; overflow: auto; }
+.activity-lab td { white-space: normal; overflow-wrap: anywhere; }
+.activity-lab [data-origin="simulated"] { color: #9970d2; font-weight: bold; }
+.activity-lab [data-origin="measured"] { color: #168caa; font-weight: bold; }
+.activity-lab .lab-result { border-top: 1px solid #7775; padding: 0.75rem 0; overflow-wrap: anywhere; }
+.activity-lab .lab-claims { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.6rem; }
+.activity-lab .lab-claims dd, .activity-lab .lab-health dd { margin: 0.25rem 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.activity-lab button[aria-pressed="true"] { outline: 2px solid currentColor; }

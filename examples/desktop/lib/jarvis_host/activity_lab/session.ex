@@ -1,0 +1,447 @@
+defmodule NookDesktop.JarvisHost.ActivityLab.Session do
+  @moduledoc "Bounded volatile interpretation coordinator. Producers have one synchronous batch credit each."
+  use GenServer
+  alias NookDesktop.JarvisHost, as: H
+  alias H.ActivityLab, as: Lab
+  alias Jarvis.Core.ActivityLab, as: Core
+  @impl true
+  defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
+  @tick 200
+  @quiet 2_000_000
+  @continuous 10_000_000
+  @display 2_097_152
+  @review_ms 1_800_000
+  @pending_age 120_000
+  @marks [:useful, :wrong, :unsupported, :disclosure, :unclear]
+
+  def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
+  def credit(kind), do: GenServer.call(__MODULE__, {:credit, kind})
+  def ingest(run, kind, rows, health), do: GenServer.call(__MODULE__, {:ingest, run, kind, rows, health}, 10_000)
+  def playback_finished(run, reason), do: GenServer.cast(__MODULE__, {:playback_finished, self(), run, reason})
+  def subscribe(token), do: GenServer.call(__MODULE__, {:subscribe, token})
+  def snapshot(token), do: GenServer.call(__MODULE__, {:snapshot, token})
+  def ack(token, revision), do: GenServer.call(__MODULE__, {:ack, token, revision})
+  def mark(token, interval, mark), do: GenServer.call(__MODULE__, {:mark, token, interval, mark})
+  def playback(token, from, to, seed), do: GenServer.call(__MODULE__, {:playback, token, from, to, seed})
+  def live(token), do: GenServer.call(__MODULE__, {:live, token})
+
+  @impl true
+  def init(_config) do
+    Process.flag(:sensitive, true)
+    Process.send_after(self(), :tick, 0)
+    {:ok, empty(%{}, 0)}
+  end
+
+  defp empty(subscribers, revision) do
+    %{binding: nil, gate: nil, run: nil, mode: :idle, seed: nil, started_mono: nil,
+      started_utc: nil, from_us: nil, to_us: nil, revision: revision, subscribers: subscribers,
+      current: [], opened: nil, last_input: nil, current_bytes: 0, prior: nil,
+      context: %{}, context_bytes: 0, recent: [], omissions: [], pending: [], running: nil,
+      history: [], reader: %{}, scenario: %{}, expectation: nil, status: :waiting_authority,
+      counts: %{}, last_summary: nil, last_status: nil, last_busy: nil}
+  end
+
+  defp mono, do: System.monotonic_time(:microsecond)
+  defp ms, do: System.monotonic_time(:millisecond)
+  defp utc, do: System.system_time(:microsecond)
+
+  defp authority do
+    GenServer.call(H.Session, :activity_lab_binding, 1500)
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
+
+  defp view_authority(token, s) do
+    s.binding != nil and GenServer.call(H.Session, {:activity_lab_view, token}, 1500) == {:ok, s.binding}
+  catch
+    :exit, _ -> false
+  end
+
+  defp invalidate(s) do
+    if s.run do
+      if s.running, do: trace(s, s.running, :settled, :stale)
+      Enum.each(s.pending, &trace(s, &1, :settled, :stale))
+      try do
+        GenServer.call(H.Session, {:activity_lab_invalidate, s.binding, s.run}, 1500)
+      catch
+        :exit, _ -> :ok
+      end
+    end
+    Enum.each(s.subscribers, fn {pid, _} -> send(pid, :lab_invalidated) end)
+    Enum.each(s.subscribers, fn {_, v} -> Process.demonitor(v.monitor, [:flush]) end)
+    H.DesktopTrace.lab_sample(:reader, %{status: :waiting_authority})
+    H.DesktopTrace.lab_sample(:scenario, %{status: :waiting_authority})
+    empty(%{}, s.revision + 1)
+  end
+
+  defp start(s, binding, gate, mode, from, to, seed) do
+    %{s | binding: binding, gate: gate, run: H.id(), mode: mode, from_us: from,
+      to_us: to, seed: seed, started_mono: mono(), started_utc: from || utc(),
+      status: :starting, revision: s.revision + 1}
+  end
+
+  defp refresh(s) do
+    case authority() do
+      {:ok, binding, gate} when binding == s.binding and gate == s.gate -> s
+      {:ok, binding, gate} -> start(invalidate(s), binding, gate, :live, nil, nil, 1)
+      _ -> if(s.binding, do: invalidate(s), else: s)
+    end
+  end
+
+  defp producer?(:replay, pid), do: pid == Process.whereis(Lab.ReplayReader)
+  defp producer?(:scenario, pid), do: pid == Process.whereis(Lab.Scenario)
+  defp producer?(_, _), do: false
+
+  @impl true
+  def handle_call({:credit, kind}, {pid, _}, s) do
+    reply = if producer?(kind, pid) and not is_nil(s.binding) and s.mode in [:live, :playback] do
+      {:ok, Map.take(s, [:run, :binding, :mode, :seed, :started_mono, :started_utc, :from_us, :to_us])}
+    else
+      {:error, :no_credit}
+    end
+    {:reply, reply, s}
+  end
+
+  def handle_call({:ingest, run, kind, rows, health}, {pid, _}, s) do
+    if producer?(kind, pid) and run == s.run and not is_nil(s.binding) and s.mode in [:live, :playback] and
+         is_list(rows) and length(rows) <= 4096 and :erlang.external_size(rows) <= @display do
+      s = case kind do
+        :replay -> %{s | reader: health}
+        :scenario -> %{s | scenario: Map.delete(health, :expectation), expectation: Map.get(health, :expectation, s.expectation)}
+      end
+      next = Enum.reduce(rows, s, &collect/2) |> prune() |> dispatch() |> report()
+      {:reply, :ok, next}
+    else
+      {:reply, {:error, :stale}, s}
+    end
+  end
+
+  def handle_call({:subscribe, token}, {pid, _}, s) do
+    if view_authority(token, s) and (Map.has_key?(s.subscribers, pid) or map_size(s.subscribers) < 8) do
+      v = Map.get(s.subscribers, pid) || %{monitor: Process.monitor(pid), sent: 0, ack: 0, at: nil}
+      {:reply, :ok, %{s | subscribers: Map.put(s.subscribers, pid, v)}}
+    else
+      {:reply, {:error, :denied}, s}
+    end
+  end
+
+  def handle_call({:snapshot, token}, {pid, _}, s) do
+    if authorized?(token, pid, s) do
+      next = put_in(s.subscribers[pid].sent, s.revision)
+      {:reply, {:ok, view(next)}, report(next)}
+    else
+      {:reply, {:error, :denied}, s}
+    end
+  end
+
+  def handle_call({:ack, token, revision}, {pid, _}, s) do
+    if authorized?(token, pid, s) and is_integer(revision) and revision >= s.subscribers[pid].ack and revision <= s.subscribers[pid].sent do
+      next = update_in(s.subscribers[pid], &%{&1 | ack: revision, at: ms()})
+      {:reply, :ok, report(next)}
+    else
+      {:reply, {:error, :denied}, s}
+    end
+  end
+
+  def handle_call({:mark, token, id, mark}, {pid, _}, s) do
+    if authorized?(token, pid, s) and mark in @marks and Enum.any?(s.history, &(&1.id == id and &1.status == :published)) do
+      history = Enum.map(s.history, fn row -> if row.id == id, do: Map.put(row, :mark, mark), else: row end)
+      H.Trace.emit(:activity_lab, %{component: :activity_lab, stage: :review, trace: id, run: s.run, status: mark})
+      {:reply, :ok, report(%{s | history: history, revision: s.revision + 1})}
+    else
+      {:reply, {:error, :denied}, s}
+    end
+  end
+
+  def handle_call({:playback, token, from, to, seed}, {pid, _}, s) do
+    if authorized?(token, pid, s) and is_integer(from) and is_integer(to) and is_integer(seed) and
+         seed in 0..2_147_483_647 and from < to and to <= utc() and to - from <= 3_600_000_000 and from >= utc() - 604_800_000_000 do
+      next = restart_run(s, :playback, from, to, seed)
+      {:reply, :ok, report(next)}
+    else
+      {:reply, {:error, :invalid_range}, s}
+    end
+  end
+  def handle_call({:live, token}, {pid, _}, s) do
+    if authorized?(token, pid, s), do: {:reply, :ok, report(restart_run(s, :live, nil, nil, 1))},
+      else: {:reply, {:error, :denied}, s}
+  end
+
+  defp restart_run(s, mode, from, to, seed) do
+    # A new review run discards old evidence and results, but keeps the
+    # authorized subscriber sockets. In-flight physical work settles normally.
+    if s.running, do: trace(s, s.running, :settled, :stale)
+    Enum.each(s.pending, &trace(s, &1, :settled, :stale))
+    try do
+      GenServer.call(H.Session, {:activity_lab_invalidate, s.binding, s.run}, 1500)
+    catch
+      :exit, _ -> :ok
+    end
+    start(empty(s.subscribers, s.revision), s.binding, s.gate, mode, from, to, seed)
+  end
+
+  defp authorized?(token, pid, s), do: Map.has_key?(s.subscribers, pid) and view_authority(token, s)
+
+  @impl true
+  def handle_cast({:playback_finished, pid, run, reason}, %{run: run, mode: :playback} = s) do
+    if producer?(:replay, pid) do
+      next = seal(s, :playback_end) |> Map.merge(%{mode: :playback_done, status: reason}) |> dispatch() |> report()
+      {:noreply, next}
+    else
+      {:noreply, s}
+    end
+  end
+  def handle_cast(:authority_changed, s), do: {:noreply, report(refresh(s))}
+  def handle_cast(_, s), do: {:noreply, s}
+
+  @impl true
+  def handle_info(:tick, s) do
+    Process.send_after(self(), :tick, @tick)
+    s = refresh(s)
+    s = cond do
+      s.opened && mono() - s.opened >= @continuous -> seal(s, :continuous)
+      s.last_input && mono() - s.last_input >= @quiet -> seal(s, :quiet)
+      true -> s
+    end
+    {:noreply, s |> prune() |> dispatch() |> report()}
+  end
+  def handle_info({:activity_lab_phase,run,id,phase,at}, %{run: run,running: %{id: id}} = s) do
+    running = case phase do
+      :issued -> Map.put(s.running,:provider_issued_at,at)
+      :returned -> Map.put(s.running,:provider_returned_at,at)
+      _ -> s.running
+    end
+    {:noreply, report(%{s | running: running})}
+  end
+  def handle_info({:activity_lab_result, run, id, result}, %{run: run, running: %{id: id} = interval} = s) do
+    next = refresh(s)
+    if next.run == run do
+      next = finish(%{next | running: nil}, interval, result) |> dispatch() |> report()
+      {:noreply, next}
+    else
+      {:noreply, report(next)}
+    end
+  end
+  def handle_info({:activity_lab_result, _, _, _}, s), do: {:noreply, bump(s, :stale)}
+  def handle_info({:DOWN, ref, :process, pid, _}, s) do
+    next = case s.subscribers[pid] do
+      %{monitor: ^ref} -> %{s | subscribers: Map.delete(s.subscribers, pid)}
+      _ -> s
+    end
+    {:noreply, report(next)}
+  end
+  def handle_info(_, s), do: {:noreply, s}
+
+  defp collect(row, s) do
+    if valid_row?(row) do
+      # A focus/coverage change terminates the previous candidate before the
+      # new evidence enters it. Baseline markers are not material activity.
+      s = if Core.boundary?(row), do: seal(s, row.kind), else: s
+      s = if row.kind in [:gap, :clock, :baseline_begin, :baseline_partial], do: %{s | context: %{}, context_bytes: 0, prior: nil}, else: s
+      s = remember_context(s, row)
+      old = List.first(s.current)
+      current = Core.append(s.current, row)
+      head = hd(current)
+      merged = not is_nil(old) and head.kind == :movement and old.kind == :movement and head.seq == old.seq and head.recording == old.recording
+      delta = :erlang.external_size(head) - if(merged, do: :erlang.external_size(old), else: 0)
+      material = Core.material?(row)
+      s = %{s | current: current, current_bytes: max(0, s.current_bytes + delta),
+        opened: s.opened || mono(), last_input: if(material, do: mono(), else: s.last_input),
+        revision: s.revision + 1}
+      s = bump(s, if(row.origin == :measured, do: :measured_read, else: :simulated_read), Map.get(row, :count, 1))
+      s = if merged, do: bump(s, :movement_reduced), else: s
+      if s.current_bytes >= 262_144 or mono() - s.opened >= @continuous, do: seal(s, :budget), else: s
+    else
+      bump(s, :invalid_observation)
+    end
+  end
+  defp valid_row?(%{origin: origin, recording: id, seq: seq, utc_us: utc, mono_us: mono, kind: kind}) do
+    origin in [:measured, :simulated] and is_binary(id) and is_integer(seq) and seq > 0 and
+      is_integer(utc) and is_integer(mono) and is_atom(kind)
+  end
+  defp valid_row?(_), do: false
+
+  defp remember_context(s, %{origin: :measured, kind: :window, event: 0x8001, subject: id, recording: rec}) do
+    %{s | context: Map.delete(s.context, {rec,id})}
+  end
+  defp remember_context(s, %{origin: :measured, kind: kind, subject: id, recording: rec} = row)
+       when kind in [:window, :focus, :baseline_window] and is_integer(id) do
+    context = Map.put(s.context, {rec,id}, row)
+    context = if map_size(context) > 64 or :erlang.external_size(context) > 262_144,
+      do: context |> Enum.sort_by(fn {_, v} -> -v.utc_us end) |> bounded(262_144) |> Map.new(), else: context
+    %{s | context: context, context_bytes: :erlang.external_size(context)}
+  end
+  defp remember_context(s, _), do: s
+
+  defp seal(%{current: []} = s, _), do: s
+  defp seal(s, reason) do
+    rows = Enum.reverse(s.current)
+    recent = Enum.take(Enum.reverse(rows) ++ s.recent, 256) |> bounded(393_216)
+    next = %{s | current: [], opened: nil, last_input: nil, current_bytes: 0, recent: recent,
+      revision: s.revision + 1}
+    if Enum.any?(rows, &Core.material?/1) do
+      # Earlier known window observations can support the same incarnation,
+      # never a later title or a different recording.
+      first_by_recording = rows |> Enum.group_by(& &1.recording) |> Map.new(fn {id, group} -> {id, Enum.min_by(group, & &1.seq).seq} end)
+      ids = rows |> Enum.flat_map(fn r -> for id <- [r[:foreground], r[:pointer], r[:subject]], is_integer(id) and id > 0, do: {r.recording,id} end) |> Enum.uniq()
+      earlier = next.context |> Map.take(ids) |> Map.values() |> Enum.filter(fn r ->
+        first = first_by_recording[r.recording]
+        is_integer(first) and r.seq < first and r.utc_us >= List.first(rows).utc_us - Core.context_us()
+      end)
+      prior = if s.prior && ms() - s.prior.at < @pending_age, do: s.prior.summary, else: nil
+      {packets, omitted} = Core.packets(earlier ++ rows, prior)
+      next = add_omissions(next, omitted)
+      Enum.reduce(packets, next, fn packet, acc ->
+        if Enum.any?(Map.values(packet.rows), &Core.material?/1) do
+          interval = %{id: H.id(), packet: packet, reason: reason, sealed_at: ms(),
+            issued_at: nil, provider_issued_at: nil, provider_returned_at: nil, expectation: acc.expectation, ranges: ranges(packet),
+            bytes: byte_size(packet.json), selected: length(packet.order)}
+          trace(acc, interval, :selected, :queued)
+          acc = bump(acc, :sealed)
+          pending = acc.pending ++ [interval]
+          if length(pending) > 2 do
+            [old | rest] = pending
+            acc = omit_interval(%{acc | pending: rest}, old, :queue_evicted)
+            finish(acc, old, {:error, :queue_evicted})
+          else
+            %{acc | pending: pending}
+          end
+        else
+          bump(acc, :context_only)
+        end
+      end)
+    else
+      bump(next, :idle_or_focus_only)
+    end
+  end
+
+  defp ranges(packet) do
+    packet.order |> Enum.map(&packet.rows[&1]) |> Enum.group_by(&{&1.origin, &1.recording})
+    |> Enum.map(fn {{origin, id}, rows} ->
+      %{origin: origin, recording: id, first_seq: Enum.min_by(rows, & &1.seq).seq,
+        last_seq: rows |> Enum.map(&Map.get(&1, :last_seq, &1.seq)) |> Enum.max(),
+        first_us: Enum.min_by(rows, & &1.utc_us).utc_us,
+        last_us: rows |> Enum.map(&(Map.get(&1, :last_us) || &1.utc_us)) |> Enum.max(),
+        first_page: rows |> Enum.map(& &1[:page]) |> Enum.reject(&is_nil/1) |> Enum.min(fn -> nil end),
+        last_page: rows |> Enum.map(& &1[:page]) |> Enum.reject(&is_nil/1) |> Enum.max(fn -> nil end)}
+    end)
+  end
+
+  defp add_omissions(s, []), do: s
+  defp add_omissions(s, rows), do: bump(%{s | omissions: Enum.take(Enum.reverse(rows) ++ s.omissions, 128)}, :omitted, length(rows))
+  defp omit_interval(s, interval, reason), do: add_omissions(s, Enum.map(interval.ranges, &Map.put(&1, :reason, reason)))
+
+  defp dispatch(%{running: nil, pending: [interval | rest], binding: binding} = s) when not is_nil(binding) do
+    if ms() - interval.sealed_at > @pending_age do
+      s = omit_interval(%{s | pending: rest}, interval, :expired)
+      finish(s, interval, {:error, :expired}) |> dispatch()
+    else
+      outcome = try do
+        GenServer.call(H.Session, {:activity_lab_issue, binding, s.run, interval.id, interval.packet}, 3000)
+      catch
+        :exit, _ -> {:error, :issue_unknown}
+      end
+      case outcome do
+        :ok ->
+          issued = %{interval | issued_at: ms()}
+          trace(s, issued, :reserved, :ok)
+          bump(%{s | running: issued, pending: rest, status: :model_running, last_busy: nil}, :reserved)
+        {:error, :model_busy} ->
+          if s.last_busy != interval.id, do: trace(s, interval, :reserved, :model_busy)
+          %{s | status: :model_busy, last_busy: interval.id}
+        {:error, reason} ->
+          finish(%{s | pending: rest, status: reason, last_busy: nil}, interval, {:error, reason}) |> dispatch()
+        _ -> finish(%{s | pending: rest}, interval, {:error, :issue_unknown}) |> dispatch()
+      end
+    end
+  end
+  defp dispatch(s), do: s
+
+  defp finish(s, interval, result) do
+    {status, answer} = case result do
+      {:ok, %{provenance: :experimental} = answer} -> {:published, answer}
+      {:error, reason} when is_atom(reason) -> {reason, nil}
+      _ -> {:invalid_schema, nil}
+    end
+    entry = interval |> Map.drop([:packet]) |> Map.merge(%{status: status, answer: answer,
+      evidence: Enum.map(interval.packet.order, &{&1, interval.packet.rows[&1]}),
+      settled_at: ms(), mark: nil})
+    trace(s, interval, if(answer, do: :published, else: :settled), status)
+    summary = Map.take(entry, [:id, :status, :selected, :bytes, :sealed_at, :issued_at, :settled_at])
+    prior = if answer do
+      %{at: ms(), summary: %{interval: interval.id, claims: Enum.map(answer.interpretations, &Map.take(&1,~w(subject activity stage outcome)))}}
+    else
+      s.prior
+    end
+    bump(%{s | history: [entry | s.history], last_summary: summary, prior: prior,
+      status: if(s.mode == :playback_done, do: s.status, else: status), revision: s.revision + 1}, status) |> prune()
+  end
+
+  defp prune(s) do
+    now = ms()
+    history = s.history |> Enum.filter(&(now - &1.settled_at < @review_ms)) |> Enum.take(100)
+    # Support must not outlive the bounded context. Retain terminal metadata
+    # and marks after dropping the sensitive detail and semantic fields.
+    history = Enum.map(history, fn entry ->
+      if now - entry.settled_at >= div(Core.context_us(), 1000),
+        do: %{entry | evidence: [], answer: nil, expectation: nil}, else: entry
+    end)
+    cutoff = display_now(s) - Core.context_us()
+    recent = Enum.filter(s.recent, &(&1.utc_us >= cutoff)) |> bounded(393_216)
+    context = s.context |> Enum.filter(fn {_,r} -> r.utc_us >= cutoff end) |> Map.new()
+    reserved = :erlang.external_size({s.current, context, recent, s.pending, s.running, s.omissions})
+    {kept, _} = Enum.reduce_while(history, {[], reserved}, fn entry, {acc, used} ->
+      size = :erlang.external_size(entry)
+      if used + size > @display, do: {:halt, {acc, used}}, else: {:cont, {[entry | acc], used + size}}
+    end)
+    prior = if s.prior && now - s.prior.at < @pending_age, do: s.prior, else: nil
+    %{s | history: Enum.reverse(kept), recent: recent, context: context, prior: prior, context_bytes: :erlang.external_size(context)}
+  end
+  defp bounded(rows, bytes) do
+    {kept,_} = Enum.reduce_while(rows, {[],0}, fn row,{acc,used} ->
+      size = :erlang.external_size(row)
+      if used + size <= bytes, do: {:cont,{[row|acc],used+size}}, else: {:halt,{acc,used}}
+    end)
+    Enum.reverse(kept)
+  end
+  defp display_now(%{mode: mode, started_mono: m, started_utc: u}) when mode in [:playback, :playback_done] and is_integer(m), do: u + max(0, mono() - m)
+  defp display_now(_), do: utc()
+
+  defp bump(s, key, n \\ 1), do: %{s | counts: Map.update(s.counts, key, n, &(&1 + n))}
+
+  defp trace(s, interval, stage, status) do
+    # Separate measured and synthetic ranges, never source identifiers which
+    # contain app/document content. One selected + one terminal event per range.
+    Enum.each(interval.ranges, fn range ->
+      H.Trace.emit(:activity_lab, %{component: :activity_lab, stage: stage, status: status,
+        trace: interval.id, packet: interval.id, attempt: 1, run: s.run, epoch: if(s.binding, do: elem(s.binding, 1)),
+        recording: range.recording, kind: range.origin, first_page: range.first_page,
+        last_page: range.last_page, first_seq: range.first_seq, end_seq: range.last_seq,
+        first_us: range.first_us, last_us: range.last_us, count: interval.selected,
+        bytes: interval.bytes, reason: interval.reason, seed: s.seed, scenario_version: Lab.Scenario.version(),
+        queue_ms: if(interval.issued_at, do: interval.issued_at - interval.sealed_at, else: ms() - interval.sealed_at),
+        duration_ms: if(interval.issued_at, do: ms() - interval.issued_at)})
+    end)
+  end
+
+  defp report(s) do
+    subscribers = Map.values(s.subscribers)
+    H.DesktopTrace.lab_sample(:session, %{status: s.status, run: s.run, mode: s.mode,
+      revision: s.revision, subscribers: length(subscribers),
+      sent_revision: subscribers |> Enum.map(& &1.sent) |> Enum.max(fn -> 0 end),
+      rendered_revision: subscribers |> Enum.map(& &1.ack) |> Enum.max(fn -> 0 end),
+      pending: length(s.pending), running: if(s.running, do: s.running.id),
+      oldest_wait_ms: case s.pending do [first | _] -> ms() - first.sealed_at; _ -> 0 end,
+      context_bytes: s.current_bytes + s.context_bytes, counts: s.counts, last_summary: s.last_summary,
+      sampled_at_ms: System.system_time(:millisecond)})
+    s
+  end
+
+  defp view(s) do
+    %{run: s.run, mode: s.mode, revision: s.revision, seed: s.seed, status: s.status,
+      reader: s.reader, scenario: s.scenario, counts: s.counts, omissions: s.omissions,
+      timeline: Enum.take(s.current ++ s.recent, 128) |> Core.order(),
+      history: s.history, pending: Enum.map(s.pending, &Map.drop(&1, [:packet, :expectation])),
+      running: if(s.running, do: Map.drop(s.running, [:packet, :expectation])), health: H.DesktopTrace.snapshot()}
+  end
+end

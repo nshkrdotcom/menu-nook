@@ -1,0 +1,416 @@
+defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
+  @moduledoc "One read-only cursor over committed native replay pages. No journal admission."
+  use GenServer
+  alias Exqlite.Sqlite3, as: SQL
+  alias NookDesktop.JarvisHost, as: H
+  alias H.ActivityLab.Session
+  @impl true
+  defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
+  @packed 88
+  @page_limit 256
+  @idle 100
+  @window_kinds %{3 => :focus, 0x0016 => :window, 0x0017 => :window,
+    0x8000 => :window, 0x8001 => :window, 0x8002 => :window, 0x8003 => :window,
+    0x800B => :window, 0x800C => :window,
+    0x10000 => :baseline_begin, 0x10001 => :baseline_window, 0x10002 => :baseline_end,
+    0x10003 => :clock, 0x10004 => :display, 0x10006 => :baseline_partial, 0x10007 => :focus}
+  @select "SELECT p.id,p.recording,p.first_seq,p.last_seq,p.first_mono,p.last_mono,p.utc_us,p.format,p.mouse_count,p.window_count,p.bytes,p.mouse,r.boot,r.epoch,r.frequency,r.end_reason FROM page p JOIN recording r ON r.id=p.recording"
+
+  def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
+
+  @impl true
+  def init(config) do
+    Process.flag(:sensitive, true)
+    Process.flag(:trap_exit, true)
+    Process.send_after(self(), :read, 0)
+    {:ok, %{config: config, db: nil, run: nil, cursor: nil, pending: nil, last_seq: nil,
+      recording: nil, windows: %{}, baseline: :waiting, high: nil, lower: nil,
+      read: 0, pages: 0, gap_count: 0, version: nil, last_status: nil,
+      playback_start: nil, source_start: nil, initial_high: nil, seeded: false, native_progress: %{}, reconstructed: 0}}
+  end
+
+  @impl true
+  def handle_info(:read, s) do
+    case Session.credit(:replay) do
+      {:ok, credit} ->
+        s = if s.run != credit.run, do: reset(s, credit.run), else: s
+        {next, delay} = step(s, credit)
+        Process.send_after(self(), :read, delay)
+        {:noreply, next}
+      _ ->
+        Process.send_after(self(), :read, @idle)
+        {:noreply, if(s.run, do: reset(s, nil), else: s)}
+    end
+  rescue
+    _ ->
+      Process.send_after(self(), :read, 500)
+      {:noreply, report(reset(s, s.run), :reader_failure)}
+  catch
+    :exit, _ ->
+      Process.send_after(self(), :read, 500)
+      {:noreply, reset(s, nil)}
+  end
+
+  defp step(%{db: nil} = s, credit) do
+    case open(s.config) do
+      {:ok, db, version} -> step(%{s | db: db, version: version}, credit)
+      {:error, reason} -> {report(s, reason), 500}
+    end
+  end
+
+  defp step(%{cursor: nil} = s, credit) do
+    case initial_cursor(s.db, credit) do
+      {:ok, low, high, start} ->
+        step(%{s | cursor: low - 1, lower: low, initial_high: high,
+          high: high, playback_start: credit.started_mono, source_start: start}, credit)
+      {:error, reason} ->
+        if credit.mode == :playback, do: Session.playback_finished(credit.run, reason)
+        {report(s, reason), @idle}
+    end
+  end
+
+  defp step(%{pending: %{rows: rows} = pending} = s, %{mode: :playback} = credit) do
+    elapsed = max(0, System.monotonic_time(:microsecond) - s.playback_start)
+    {due, later} = Enum.split_while(rows, &(&1.playback_offset <= elapsed))
+    if due == [] do
+      delay = min(100, max(1, div(hd(later).playback_offset - elapsed, 1000)))
+      {s, delay}
+    else
+      case publish(s, credit, due, :playback, max(0, elapsed - List.last(due).playback_offset)) do
+        {:ok, s} ->
+          if later == [] do
+            if pending.terminal, do: Session.playback_finished(credit.run, pending.terminal)
+            {%{s | cursor: pending.id, pending: nil}, if(pending.terminal, do: @idle, else: 0)}
+          else
+            {%{s | pending: %{pending | rows: later}}, 0}
+          end
+        :stale -> {reset(s, nil), @idle}
+      end
+    end
+  end
+
+  defp step(s, credit) do
+    case next_page(s.db, s.cursor, credit, s.initial_high) do
+      {:ok, page, progress} ->
+        accept_page(s, credit, page, progress)
+      {:empty, progress} ->
+        next = update_progress(s, progress)
+        status = cond do
+          credit.mode == :live -> :caught_up
+          System.monotonic_time(:microsecond) - credit.started_mono >= credit.to_us - credit.from_us ->
+            Session.playback_finished(credit.run, :playback_complete)
+            :playback_complete
+          true -> :playback_waiting_end
+        end
+        {report(next, status), @idle}
+      {:error, reason} ->
+        if credit.mode == :playback, do: Session.playback_finished(credit.run, reason)
+        {report(s, reason), 250}
+    end
+  end
+
+  defp accept_page(s, credit, page, progress) do
+    s = update_progress(s, progress)
+    cond do
+      (is_integer(s.last_seq) and s.recording == page.recording and page.first_seq != s.last_seq + 1) or
+          (is_nil(s.last_seq) and page.id > s.lower) ->
+        coverage = %{origin: :measured, recording: page.recording, page: page.id,
+          seq: if(s.last_seq, do: s.last_seq + 1, else: page.first_seq), last_seq: max((s.last_seq || page.first_seq - 1) + 1, page.first_seq - 1),
+          utc_us: page.utc, mono_us: page.first_mono, kind: :gap, reason: :expired_or_missing}
+        if credit.mode == :playback do
+          _ = publish(s, credit, [coverage], :expired_or_missing, 0)
+          Session.playback_finished(credit.run, :expired_or_missing)
+          {report(s, :expired_or_missing), @idle}
+        else
+          case publish(%{s | windows: %{}, baseline: :partial}, credit, [coverage], :expired_or_missing, 0) do
+            {:ok, next} -> {%{next | cursor: nil, last_seq: nil, recording: nil, seeded: false}, @idle}
+            :stale -> {reset(s, nil), @idle}
+          end
+        end
+      credit.mode == :playback and s.recording && s.recording != page.recording ->
+        Session.playback_finished(credit.run, :clock_or_recording_boundary)
+        {report(s, :clock_or_recording_boundary), @idle}
+      true ->
+        rows = page.rows
+        s = if s.recording != page.recording, do: %{s | windows: %{}, baseline: :waiting}, else: s
+        next = if credit.mode == :playback, do: s, else: Enum.reduce(rows, s, &apply_window/2)
+        next = %{next | recording: page.recording, last_seq: page.last_seq,
+          pages: next.pages + 1, read: next.read + Enum.count(rows, &(&1.kind == :mouse or (&1.kind in [:focus, :window] and &1[:event] < 65_536))),
+          reconstructed: next.reconstructed + Enum.count(rows, &(&1.kind in [:baseline_window, :baseline_begin, :baseline_end, :baseline_partial])),
+          gap_count: next.gap_count + Enum.count(rows, &(&1.kind == :gap))}
+        deliver_page(next, credit, page, rows)
+    end
+  end
+
+  # A live run begins at the latest complete baseline and high-water mark.
+  # Earlier pages reconstruct context only, not a backlog of old model calls.
+  defp deliver_page(s, %{mode: :live} = credit, page, _rows) when page.id <= s.initial_high do
+    next = %{s | cursor: page.id}
+    if page.id == s.initial_high do
+      context = baseline_rows(next, page.utc, page.first_mono)
+      case publish(next, credit, context, :baseline_ready, 0) do
+        {:ok, n} -> {%{n | seeded: true}, 0}
+        :stale -> {reset(s, nil), @idle}
+      end
+    else
+      {report(next, :reconstructing), 0}
+    end
+  end
+
+  defp deliver_page(s, %{mode: :live} = credit, page, rows) do
+    case publish(s, credit, rows, :reading, 0) do
+      {:ok, next} -> {%{next | cursor: page.id}, 0}
+      :stale -> {reset(s, nil), @idle}
+    end
+  end
+
+  defp deliver_page(s, %{mode: :playback} = credit, page, rows) do
+    {before, remaining} = Enum.split_while(rows, &(&1.utc_us < credit.from_us))
+    s = Enum.reduce(before, s, &apply_window/2)
+    relevant = Enum.take_while(remaining, &(&1.utc_us < credit.to_us))
+    cond do
+      Enum.any?(before, &(&1.kind == :gap and &1.reason != "excluded_context")) ->
+        Session.playback_finished(credit.run, :coverage_gap)
+        {report(s, :coverage_gap), @idle}
+      relevant == [] -> {%{s | cursor: page.id}, 0}
+      true ->
+        first = hd(relevant)
+        anchor = if s.seeded, do: s.source_start, else: first.mono_us - max(0, first.utc_us - credit.from_us)
+        context = if s.seeded, do: [], else: baseline_rows(s, credit.from_us, first.mono_us)
+        {prefix, tail} = Enum.split_while(relevant, &(&1.kind != :gap and &1.kind != :clock))
+        terminal = List.first(tail)
+        timed = Enum.map(context, &Map.put(&1, :playback_offset, 0)) ++
+          Enum.map(prefix ++ List.wrap(terminal), &Map.put(&1, :playback_offset, max(0, &1.mono_us - anchor)))
+        next = Enum.reduce(prefix, s, &apply_window/2)
+        step(%{next | pending: %{id: page.id, rows: timed, terminal: if(terminal, do: :coverage_gap)}, seeded: true, source_start: anchor}, credit)
+    end
+  end
+
+  defp publish(s, credit, rows, status, drift) do
+    s = report(s, status, drift)
+    case Session.ingest(credit.run, :replay, rows, health(s, status, drift)) do
+      :ok -> {:ok, s}
+      _ -> :stale
+    end
+  end
+
+  defp apply_window(%{kind: :baseline_begin}, s), do: %{s | windows: %{}, baseline: :building}
+  defp apply_window(%{kind: :baseline_end}, %{baseline: :building} = s), do: %{s | baseline: :complete}
+  defp apply_window(%{kind: :baseline_end}, s), do: s
+  defp apply_window(%{kind: :gap, reason: "excluded_context"}, s), do: s
+  defp apply_window(%{kind: :baseline_partial}, s), do: %{s | baseline: :partial}
+  defp apply_window(%{kind: :gap}, s), do: %{s | baseline: :partial, windows: %{}}
+  defp apply_window(%{kind: :window, event: 0x8001, subject: id}, s), do: %{s | windows: Map.delete(s.windows, id)}
+  defp apply_window(%{kind: kind, subject: id} = row, s) when kind in [:focus, :window, :baseline_window] and is_integer(id) do
+    # Bound metadata separately from the page. Oversized old windows are not
+    # quietly associated with a later mouse event.
+    windows = Map.put(s.windows, id, row)
+    windows = if map_size(windows) > 4096 or :erlang.external_size(windows) > 1_048_576,
+      do: windows |> Enum.sort_by(fn {_, v} -> -v.seq end) |> Enum.take(64) |> Map.new(), else: windows
+    %{s | windows: windows}
+  end
+  defp apply_window(_, s), do: s
+
+  defp baseline_rows(s, _utc, _mono), do: s.windows |> Map.values() |> Enum.sort_by(& &1.seq)
+
+  defp update_progress(s, progress), do: %{s | high: progress.high, lower: progress.lower, native_progress: progress.native}
+
+  defp health(s, status, drift) do
+    %{status: status, cursor: s.cursor, high: s.high, lower: s.lower, recording: s.recording,
+      last_seq: s.last_seq, read: s.read, pages: s.pages, gaps: s.gap_count,
+      baseline: s.baseline, sqlite_version: s.version, drift_us: drift, reconstructed: s.reconstructed,
+      native_version: s.native_progress[:sqlite_version], writer_page: s.native_progress[:page], writer_seq: s.native_progress[:seq],
+      writer_sample_us: s.native_progress[:sample_us], commit_us: s.native_progress[:commit_us], db_bytes: s.native_progress[:db_bytes],
+      free_bytes: s.native_progress[:free_bytes], wal_frames: s.native_progress[:wal_frames], checkpointed: s.native_progress[:checkpointed],
+      freelist_bytes: s.native_progress[:freelist_bytes], commit_lt10: s.native_progress[:commit_lt10], commit_lt50: s.native_progress[:commit_lt50],
+      commit_lt100: s.native_progress[:commit_lt100], commit_ge100: s.native_progress[:commit_ge100], sqlite_code: s.native_progress[:sqlite_code],
+      writer_committed: s.native_progress[:committed], writer_excluded: s.native_progress[:excluded], writer_lost: s.native_progress[:lost],
+      sampled_at_ms: System.system_time(:millisecond)}
+  end
+
+  defp report(s, status, drift \\ 0) do
+    H.DesktopTrace.lab_sample(:reader, health(s, status, drift))
+    if status != s.last_status do
+      H.Trace.emit(:activity_lab, %{component: :replay_reader, stage: :read,
+        status: status, run: s.run, recording: s.recording, first_page: s.lower,
+        last_page: s.cursor, end_seq: s.last_seq, count: s.read, gap_count: s.gap_count})
+    end
+    %{s | last_status: status}
+  end
+
+  defp reset(s, run) do
+    s = close(s)
+    %{s | run: run, cursor: nil, pending: nil, last_seq: nil, recording: nil,
+      windows: %{}, baseline: :waiting, high: nil, lower: nil, read: 0, pages: 0,
+      gap_count: 0, version: nil, last_status: nil, playback_start: nil,
+      source_start: nil, initial_high: nil, seeded: false, native_progress: %{}, reconstructed: 0}
+  end
+
+  defp close(%{db: nil} = s), do: s
+  defp close(s) do
+    _ = SQL.close(s.db)
+    %{s | db: nil, cursor: nil, pending: nil}
+  end
+  @impl true
+  def terminate(_, s) do
+    close(s)
+    :ok
+  end
+
+  defp open(config) do
+    path = Path.join(config.dir <> ".replay", "replay.sqlite3")
+    with {:ok, identity} when byte_size(identity) == 64 <- H.Process.run(config.helper,
+           ["--jarvis-replay-check", config.dir], timeout: 1500),
+         {:ok, %{type: :regular, links: 1}} <- File.lstat(path),
+         {:ok, db} <- SQL.open(path, mode: :readonly) do
+      result = with :ok <- SQL.execute(db, "PRAGMA query_only=ON;PRAGMA busy_timeout=250"),
+        {:ok, [[^identity, 1]]} <- query(db, "SELECT profile,format FROM identity", []),
+        {:ok, [[version]]} <- query(db, "SELECT sqlite_version()", []), do: {:ok, db, version}
+      case result do
+        {:ok, _, _} -> result
+        _ -> SQL.close(db); {:error, :identity_or_schema}
+      end
+    else
+      _ -> {:error, :replay_unavailable}
+    end
+  end
+
+  defp initial_cursor(db, %{mode: :live, binding: {boot, epoch}}) do
+    snapshot(db, fn ->
+      with {:ok, [[high]]} when is_integer(high) <- query(db,
+             "SELECT max(p.id) FROM page p JOIN recording r ON r.id=p.recording WHERE r.boot=? AND r.epoch=?", [boot, epoch]),
+           {:ok, [[low]]} when is_integer(low) <- query(db,
+             "SELECT max(b.page) FROM window_event b JOIN page p ON p.id=b.page JOIN recording r ON r.id=p.recording WHERE r.boot=? AND r.epoch=? AND b.kind=65536 AND EXISTS(SELECT 1 FROM window_event e JOIN page ep ON ep.id=e.page WHERE ep.recording=p.recording AND e.kind=65538 AND e.seq>b.seq AND e.page<=? AND NOT EXISTS(SELECT 1 FROM window_event x JOIN page xp ON xp.id=x.page WHERE xp.recording=p.recording AND x.seq>b.seq AND x.seq<e.seq AND x.kind IN (65536,65542)) AND NOT EXISTS(SELECT 1 FROM gap g JOIN page gp ON gp.id=g.page WHERE gp.recording=p.recording AND g.first_seq BETWEEN b.seq AND e.seq AND g.reason<>'excluded_context'))", [boot, epoch, high]) do
+        {:ok, low, high, nil}
+      else
+        _ -> {:error, :waiting_baseline}
+      end
+    end)
+  end
+
+  defp initial_cursor(db, %{mode: :playback, from_us: from, to_us: to}) do
+    snapshot(db, fn ->
+      with {:ok, [[recording]]} <- query(db,
+             "SELECT recording FROM page WHERE utc_us<=? ORDER BY utc_us DESC,id DESC LIMIT 1", [from]),
+           {:ok, [[low]]} when is_integer(low) <- query(db,
+             "SELECT max(b.page) FROM window_event b JOIN page p ON p.id=b.page WHERE p.recording=? AND b.kind=65536 AND b.utc_us<=? AND EXISTS(SELECT 1 FROM window_event e JOIN page ep ON ep.id=e.page WHERE ep.recording=p.recording AND e.kind=65538 AND e.seq>b.seq AND e.utc_us<=? AND NOT EXISTS(SELECT 1 FROM window_event x JOIN page xp ON xp.id=x.page WHERE xp.recording=p.recording AND x.seq>b.seq AND x.seq<e.seq AND x.kind IN (65536,65542)) AND NOT EXISTS(SELECT 1 FROM gap g JOIN page gp ON gp.id=g.page WHERE gp.recording=p.recording AND g.first_seq BETWEEN b.seq AND e.seq AND g.reason<>'excluded_context'))", [recording, from, from]),
+           {:ok, [[high]]} when is_integer(high) <- query(db, "SELECT max(id) FROM page WHERE utc_us<?", [to]) do
+        {:ok, low, high, from}
+      else
+        _ -> {:error, :range_unavailable}
+      end
+    end)
+  end
+
+  defp next_page(db, cursor, credit, upper) do
+    snapshot(db, fn ->
+      filter = case credit do
+        %{mode: :live, binding: {boot, epoch}} -> {"r.boot=? AND r.epoch=?", [boot, epoch]}
+        %{mode: :playback} -> {"p.id<=?", [upper]}
+      end
+      {condition, args} = filter
+      with {:ok, [[lower, high]]} <- query(db,
+             "SELECT min(p.id),max(p.id) FROM page p JOIN recording r ON r.id=p.recording WHERE " <> condition, args),
+           {:ok, rows} <- query(db, @select <> " WHERE " <> condition <> " AND p.id>? ORDER BY p.id LIMIT 1", args ++ [cursor]) do
+        native = case query(db, "SELECT page,seq,committed,excluded,lost,queue_bytes,sample_us,commit_us,db_bytes,free_bytes,wal_frames,checkpointed,sqlite_version,freelist_bytes,commit_lt10,commit_lt50,commit_lt100,commit_ge100,sqlite_code FROM progress ORDER BY page DESC LIMIT 1", []) do
+          {:ok, [v]} -> Map.new(Enum.zip([:page,:seq,:committed,:excluded,:lost,:queue_bytes,:sample_us,:commit_us,:db_bytes,:free_bytes,:wal_frames,:checkpointed,:sqlite_version,:freelist_bytes,:commit_lt10,:commit_lt50,:commit_lt100,:commit_ge100,:sqlite_code],v))
+          _ -> %{}
+        end
+        progress = %{lower: lower, high: high, native: native}
+        case rows do
+          [] -> {:empty, progress}
+          [row] ->
+            with {:ok, page} <- decode_page(db, row), do: {:ok, page, progress}
+        end
+      else
+        _ -> {:error, :sqlite_read_failed}
+      end
+    end)
+  end
+
+  defp decode_page(db, [id, recording, first, last, mono, last_mono, utc, 1, mice, windows, bytes, payload, boot, epoch, frequency, end_reason])
+       when is_integer(id) and is_binary(recording) and mice in 0..@page_limit and windows in 0..@page_limit and mice + windows <= @page_limit and is_binary(payload) and byte_size(payload) == bytes and bytes == mice * @packed do
+    with {:ok, mouse} <- decode_mouse(payload, recording, id),
+         {:ok, deltas} <- query(db, "SELECT seq,kind,mono_us,utc_us,event_time,incarnation,foreground,title,app,x,y,w,h,mx,my,mw,mh,dpi,status,observed_us FROM window_event WHERE page=? ORDER BY seq", [id]),
+         true <- length(deltas) == windows,
+         {:ok, gaps} <- query(db, "SELECT first_seq,last_seq,first_us,last_us,known_count,reason FROM gap WHERE page=?", [id]),
+         {:ok, rows} <- decode_rows(recording, id, mono, mouse, deltas, gaps),
+         true <- contiguous?(rows, first, last),
+         true <- Enum.all?(rows, &(&1.mono_us >= mono and &1.mono_us <= last_mono)) do
+      {:ok, %{id: id, recording: recording, first_seq: first, last_seq: last,
+        first_mono: mono, last_mono: last_mono, utc: utc, mouse_count: mice,
+        window_count: windows, rows: Enum.map(rows, &Map.merge(&1, %{boot: boot, epoch: epoch, frequency: frequency, end_reason: end_reason}))}}
+    else
+      _ -> {:error, :decode_failed}
+    end
+  end
+  defp decode_page(_, _), do: {:error, :unknown_format}
+
+  @doc false
+  def decode_mouse(payload, recording, page) when is_binary(payload) and rem(byte_size(payload), @packed) == 0 do
+    rows = for <<seq::little-unsigned-64, mono::little-unsigned-64, utc::little-unsigned-64,
+      device::little-unsigned-64, foreground::little-unsigned-64, pointer::little-unsigned-64,
+      flags::little-unsigned-16, buttons::little-unsigned-16, wheel::little-signed-16, valid::little-unsigned-16,
+      dx::little-signed-32, dy::little-signed-32, x::little-signed-32, y::little-signed-32,
+      raw_buttons::little-unsigned-32, extra::little-unsigned-32, event_time::little-unsigned-32,
+      reserved::little-unsigned-32 <- payload>> do
+      %{origin: :measured, recording: recording, page: page, seq: seq, last_seq: seq,
+        mono_us: mono, utc_us: utc, kind: :mouse, subject: if(foreground == 0, do: nil, else: foreground),
+        device: device, foreground: foreground, pointer: pointer, flags: flags, buttons: buttons,
+        wheel: wheel, valid: valid, dx: dx, dy: dy, x: x, y: y, raw_buttons: raw_buttons,
+        extra: extra, event_time: event_time, reserved: reserved}
+    end
+    if Enum.all?(rows, &(&1.seq > 0 and &1.reserved == 0 and &1.valid in 0..1)), do: {:ok, rows}, else: {:error, :decode_failed}
+  end
+  def decode_mouse(_, _, _), do: {:error, :decode_failed}
+
+  defp decode_rows(recording, id, mono, mouse, deltas, gaps) do
+    windows = Enum.map(deltas, fn [seq,event,m,u,event_time,subject,foreground,title,app,x,y,w,h,mx,my,mw,mh,dpi,status,observed] ->
+      %{origin: :measured, recording: recording, page: id, seq: seq, last_seq: seq, mono_us: m,
+        utc_us: u, event_time: event_time, event: event, kind: Map.fetch!(@window_kinds,event),
+        subject: subject, foreground: foreground, title: checked_text(title, 65_536), app: checked_text(app, 65_536), geometry: [x,y,w,h],
+        monitor: [mx,my,mw,mh], dpi: dpi, status: status, observed_us: observed}
+    end)
+    gap_rows = Enum.map(gaps, fn [first,last,utc,final,count,reason] ->
+      %{origin: :measured, recording: recording, page: id, seq: first, last_seq: last,
+        mono_us: mono, utc_us: utc, last_us: final, count: count, kind: :gap, reason: reason}
+    end)
+    {:ok, Enum.sort_by(mouse ++ windows ++ gap_rows, & &1.seq)}
+  rescue
+    _ -> {:error, :decode_failed}
+  end
+
+  defp checked_text(nil, _), do: nil
+  defp checked_text(text, max) when is_binary(text) and byte_size(text) <= max do
+    if String.valid?(text), do: text, else: raise(ArgumentError)
+  end
+
+  defp contiguous?(rows, first, last) do
+    Enum.reduce_while(rows, first, fn row, expected ->
+      if row.seq == expected and is_integer(row.last_seq) and row.last_seq >= expected,
+        do: {:cont, row.last_seq + 1}, else: {:halt, :error}
+    end) == last + 1
+  end
+
+  defp query(db, text, args) do
+    with {:ok, stmt} <- SQL.prepare(db, text) do
+      try do
+        with :ok <- SQL.bind(stmt, args), do: SQL.fetch_all(db, stmt)
+      after
+        SQL.release(db, stmt)
+      end
+    end
+  end
+
+  defp snapshot(db, fun) do
+    case SQL.execute(db, "BEGIN") do
+      :ok ->
+        try do
+          fun.()
+        after
+          _ = SQL.execute(db, "ROLLBACK")
+        end
+      _ -> {:error, :sqlite_busy}
+    end
+  end
+end

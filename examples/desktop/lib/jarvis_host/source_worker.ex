@@ -128,7 +128,7 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
   defp schedule({{:error, :capacity}, next}), do: later(next, :read, 1000, :capacity)
 
   defp schedule({{:error, reason}, next})
-       when reason in [:busy, :timeout, :unavailable, :ack_pending],
+       when reason in [:busy, :timeout, :unavailable, :ack_pending, :transport_failed, :rejected_frame, :invalid_frame, :invalid_mac, :binding_mismatch, :decode_failed, :invalid_page],
        do: later(next, :read, 250, :busy)
 
   defp schedule({_, s}) do

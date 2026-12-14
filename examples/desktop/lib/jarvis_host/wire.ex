@@ -29,7 +29,7 @@ defmodule NookDesktop.JarvisHost.Wire do
 
     with <<body::binary-size(^size), " ", proof::binary-size(64), "\n">> <- raw,
          true <- Plug.Crypto.secure_compare(mac(key, body), proof),
-         ["J4", "N", ^host, ^number, boot, ^challenge, decimal, state, counts] <-
+         ["J4", "N", ^host, ^number, boot, ^challenge, decimal, state, counts, recorder] <-
            :binary.split(body, " ", [:global]),
          true <- hex?(host, 32) and hex?(challenge, 32) and hex?(boot, 32) and boot != @zero,
          true <- is_nil(expected) or boot == expected,
@@ -37,13 +37,18 @@ defmodule NookDesktop.JarvisHost.Wire do
          true <- Integer.to_string(epoch) == decimal,
          true <- byte_size(counts) == @bytes * 2,
          {:ok, sample} <- Base.decode16(counts, case: :lower),
+         {:ok, <<mouse::64, window::64, excluded::64, committed::64, lost::64, queued::32, oldest::32, heartbeat::32, writer::32>>} <- Base.decode16(recorder, case: :lower),
+         true <- writer in 0..8,
          {:ok, mode} <- Map.fetch(@states, state) do
       metrics = Map.new(Enum.zip(@metrics, for(<<value::32 <- sample>>, do: value)))
       # Every unavailable desktop closes the gate. Preserve the cause for diagnostics.
       gate_state = if mode in [:inactive, :unknown], do: :locked, else: mode
 
       {:ok,
-       %{boot: boot, epoch: epoch, state: gate_state, reported_state: mode, metrics: metrics}}
+       %{boot: boot, epoch: epoch, state: gate_state, reported_state: mode, metrics: metrics,
+         recorder: %{mouse_received: mouse, window_received: window, excluded: excluded,
+           committed: committed, known_lost: lost, queued_bytes: queued, oldest_ms: oldest,
+           heartbeat_ms: heartbeat, state: Enum.at([:waiting, :recording, :locked, :queue_pressure, :storage_fault, :space_pressure, :hook_fault, :schema_fault, :stopped], writer)}}}
     else
       _ -> {:error, :invalid_frame}
     end

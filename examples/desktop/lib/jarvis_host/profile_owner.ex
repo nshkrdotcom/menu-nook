@@ -54,7 +54,8 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
         capability: cap,
         grants: Map.get(config, :live_grants, %{}),
         journal: journal,
-        memory: Map.get(config, :memory)
+        memory: Map.get(config, :memory),
+        experiment_route: Map.get(config, :context_route)
       })
 
     Process.monitor(gate)

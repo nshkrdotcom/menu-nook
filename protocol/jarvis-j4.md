@@ -11,12 +11,12 @@ Positive decimals are canonical signed int64 values.
 
 ```
 J4 H host seq boot challenge verb epoch_arg
-J4 N host seq boot challenge epoch state counts
+J4 N host seq boot challenge epoch state counts recorder
 J4 H host seq boot challenge card epoch state revision project review label text
 J4 N host seq boot challenge epoch card revision accepted
 ```
 
-The authenticated state reply ends its body with 21 fixed-width unsigned
+The authenticated state reply includes 21 fixed-width unsigned
 32-bit values, each eight lowercase hex digits, high digit first, concatenated
 in this order.
 
@@ -27,6 +27,17 @@ focus_changes hook_errors uia_errors subscribed subscription_errors status_error
 The final two fields are queue depths. Other fields count since tray start
 and wrap modulo 2^32. Counts are observational and confer no authority.
 The card acknowledgement is unchanged.
+
+The final `recorder` field is exactly 112 lowercase hex digits (56 bytes),
+high byte first. Five uint64 values: mouse reports received, window notifications
+received, excluded, committed, known lost. Four uint32 values: queued bytes,
+oldest pending age in milliseconds, writer heartbeat age in milliseconds, state.
+The latter is 0 waiting, 1 recording, 2 locked, 3 queue pressure, 4 storage
+fault, 5 space pressure, 6 hook fault, 7 schema fault, 8 stopped. Age saturates
+at uint32 maximum. Counts are per tray boot and exclude generated baselines.
+The worst signed state frame is 500 bytes of the 512-byte transport limit.
+No legacy state decoder is retained. Detailed progress belongs to the private
+[replay database](replay.md), not J4.
 
 Hello uses a zero boot and argument 0. Poll uses the returned boot and 0.
 Only confirm_arm with the arming epoch completes the handshake. Disarm sends

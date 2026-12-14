@@ -1,0 +1,187 @@
+if Mix.target() == :host do
+  defmodule NookDesktop.ActivityLabLive do
+    @moduledoc "Private, paired review surface. A render never initiates inference."
+    use Phoenix.LiveView, layout: false
+    alias NookDesktop.JarvisHost, as: H
+    alias H.ActivityLab.Session
+    @marks ~w(useful wrong unsupported disclosure unclear)
+
+    @impl true
+    def mount(_params, _session, socket) do
+      Process.flag(:sensitive, true)
+      socket = assign(socket, token: nil, view: nil, notice: nil, page_title: "Activity Lab")
+      if connected?(socket) do
+        Process.send_after(self(), :tick, 0)
+      end
+      {:ok, socket}
+    end
+
+    @impl true
+    def handle_info(:tick, socket) do
+      Process.send_after(self(), :tick, 750)
+      {:noreply, refresh(socket)}
+    end
+    def handle_info(:lab_invalidated, socket), do: {:noreply, clear(socket)}
+    def handle_info(_, socket), do: {:noreply, socket}
+
+    defp refresh(%{assigns: %{token: nil}} = socket) do
+      with {:ok, %{token: token}, _} <- H.Session.open(),
+           :ok <- Session.subscribe(token),
+           {:ok, view} <- Session.snapshot(token) do
+        assign(socket, token: token, view: view)
+      else
+        _ -> clear(socket)
+      end
+    catch
+      :exit, _ -> clear(socket)
+    end
+    defp refresh(socket) do
+      case Session.snapshot(socket.assigns.token) do
+        {:ok, view} -> assign(socket, :view, view)
+        _ -> clear(socket)
+      end
+    catch
+      :exit, _ -> clear(socket)
+    end
+    defp clear(socket), do: assign(socket, token: nil, view: nil, notice: nil)
+
+    @impl true
+    def handle_event("rendered", %{"revision" => revision}, socket) when is_integer(revision) do
+      if socket.assigns.token, do: Session.ack(socket.assigns.token, revision)
+      {:noreply, socket}
+    catch
+      :exit, _ -> {:noreply, clear(socket)}
+    end
+    def handle_event("mark", %{"id" => id, "mark" => mark}, socket) when mark in @marks do
+      action(socket, fn token -> Session.mark(token, id, String.to_existing_atom(mark)) end)
+    end
+    def handle_event("live", _, socket), do: action(socket, &Session.live/1)
+    def handle_event("playback", %{"from" => from, "to" => to, "seed" => seed}, socket) do
+      action(socket, fn token ->
+        with {:ok, f, _} <- DateTime.from_iso8601(from), {:ok, t, _} <- DateTime.from_iso8601(to),
+             {seed, ""} <- Integer.parse(seed) do
+          Session.playback(token, DateTime.to_unix(f, :microsecond), DateTime.to_unix(t, :microsecond), seed)
+        else
+          _ -> {:error, :invalid_range}
+        end
+      end)
+    end
+    def handle_event(_, _, socket), do: {:noreply, socket}
+
+    defp action(%{assigns: %{token: nil}} = socket, _), do: {:noreply, clear(socket)}
+    defp action(socket, fun) do
+      case fun.(socket.assigns.token) do
+        :ok -> {:noreply, refresh(assign(socket, :notice, nil))}
+        {:error, reason} -> {:noreply, assign(socket, :notice, reason)}
+      end
+    catch
+      :exit, _ -> {:noreply, clear(socket)}
+    end
+
+    defp label(nil), do: "unknown"
+    defp label(value) when is_atom(value), do: value |> Atom.to_string() |> String.replace("_", " ")
+    defp label(value) when is_binary(value), do: String.replace(value, "_", " ")
+    defp label(value) when is_integer(value) or is_float(value), do: to_string(value)
+    defp label(value), do: inspect(value, limit: 20, printable_limit: 320)
+    defp time(us) when is_integer(us) do
+      case DateTime.from_unix(us, :microsecond) do
+        {:ok, dt} -> Calendar.strftime(dt, "%Y-%m-%d %H:%M:%S") <> "." <> String.pad_leading(Integer.to_string(Integer.mod(us, 1_000_000)), 6, "0")
+        _ -> "unknown"
+      end
+    end
+    defp time(_), do: "unknown"
+    defp evidence_label(row) do
+      case row.kind do
+        :movement -> "#{row.count} movement reports; #{label(row.first_position)} to #{label(row.last_position)}; displacement #{label(row.displacement)}; bounds #{label(row.bounds)}"
+        :mouse -> "flags #{row.flags}; buttons #{row.buttons}; wheel #{row.wheel}; delta #{row.dx},#{row.dy}; position #{if(row.valid == 0, do: "unknown", else: "#{row.x},#{row.y}")}"
+        kind when kind in [:focus, :window, :baseline_window] -> "#{row[:app] || "unknown application"} / #{row[:title] || "unknown title"}; #{label(row[:status])}"
+        :gap -> "Coverage: #{label(row[:reason])}; #{label(row[:count])} known missing/excluded"
+        kind when kind in [:edit, :composition, :key, :navigation, :submit, :cancel, :response, :interruption, :resume] ->
+          "#{row[:document] || "fictional document"}; #{label(row[:operation] || row[:response] || row[:key])} #{row[:text] || ""}"
+        _ -> label(row.kind)
+      end
+    end
+    defp evidence_id(row), do: "#{row.recording}:#{row.seq}–#{Map.get(row, :last_seq, row.seq)}"
+    defp duration(entry, start, finish) do
+      if is_integer(entry[start]) and is_integer(entry[finish]), do: "#{max(0, entry[finish] - entry[start])} ms", else: "not issued"
+    end
+
+    @impl true
+    def render(assigns) do
+      assigns = assign(assigns, :marks, @marks)
+      ~H"""
+      <main class="activity-lab">
+        <header class="heading"><div class="identity"><span class="brand">Menu Nook / Jarvis</span><h1>Activity Lab</h1></div><a href="/jarvis">Private console</a></header>
+        <p>Local experiment only. Real mouse and window observations; fictional typing only. No task memory or export.</p>
+        <section :if={!@view} id="lab-unavailable" role="status">
+          <h2>Waiting for authorization</h2><p>No private evidence is delivered until the current unlocked, armed desktop binding is verified.</p>
+        </section>
+        <div :if={@view} id="lab-view" phx-hook="ActivityLabRevision" data-revision={@view.revision}>
+          <section id="lab-now">
+            <h2>Now</h2>
+            <dl class="metrics">
+              <div><dt>Mode</dt><dd>{label(@view.mode)}</dd></div>
+              <div><dt>Status</dt><dd>{label(@view.status)}</dd></div>
+              <div><dt>Native state</dt><dd>{label(@view.health[:state])}</dd></div>
+              <div><dt>Recorder</dt><dd>{label(get_in(@view.health, [:replay, :state]))}</dd></div>
+              <div><dt>Reader</dt><dd>{label(@view.reader[:status])}</dd></div>
+              <div><dt>Scenario</dt><dd>{label(@view.scenario[:status])}</dd></div>
+              <div><dt>Pending / running</dt><dd>{length(@view.pending)} / {if @view.running, do: 1, else: 0}</dd></div>
+              <div><dt>Measured / simulated read</dt><dd>{@view.counts[:measured_read] || 0} / {@view.counts[:simulated_read] || 0}</dd></div>
+            </dl>
+            <p>Current measured window: {case Enum.find(Enum.reverse(@view.timeline), &(&1.kind == :focus)) do nil -> "unknown"; row -> evidence_label(row) end}</p>
+            <form phx-submit="playback" id="lab-playback-form">
+              <label>From (UTC ISO 8601) <input name="from" placeholder="2026-01-01T12:00:00Z" required maxlength="40" /></label>
+              <label>To (UTC ISO 8601) <input name="to" placeholder="2026-01-01T12:01:00Z" required maxlength="40" /></label>
+              <label>Fictional seed <input name="seed" type="number" value={@view.seed} min="0" max="2147483647" required /></label>
+              <button type="submit">Play retained range at 1x</button><button type="button" phx-click="live">Return to live / clear review</button>
+            </form>
+            <p class="hint">Playback is limited to one hour of retained coverage. Stops at gaps or recording boundaries. The native writer continues independently.</p>
+            <p :if={@notice} role="status">{label(@notice)}</p>
+          </section>
+          <section id="lab-timeline">
+            <h2>Timeline</h2><p>UTC display order, not causal order. Measured and simulated sources are independent.</p>
+            <div class="lab-table"><table><thead><tr><th>UTC</th><th>Origin</th><th>Kind</th><th>Observation</th><th>Source range</th></tr></thead>
+              <tbody><tr :for={row <- @view.timeline}><td>{time(row.utc_us)}</td><td data-origin={row.origin}>{label(row.origin)}</td><td>{label(row.kind)}</td><td>{evidence_label(row)}</td><td>{evidence_id(row)}</td></tr></tbody>
+            </table></div>
+            <details :if={@view.omissions != []}><summary>Omitted ranges ({length(@view.omissions)})</summary>
+              <p :for={row <- @view.omissions}>{label(row.origin)} {row.recording} #{row.first_seq}–{row.last_seq}: {label(row.reason)} ({time(row.first_us)} – {time(row.last_us)})</p>
+            </details>
+            <p :if={@view.timeline == []}>No current observations. Check source health before interpreting silence.</p>
+          </section>
+          <section id="lab-interpretation">
+            <h2>Interpretation</h2>
+            <p>Only validated results are visible. Rejected output is never rendered. Review marks expire with the result.</p>
+            <p :if={@view.running}>Reserved interval {@view.running.id}: {@view.running.selected} observations, {@view.running.bytes} evidence bytes.</p>
+            <p :for={interval <- @view.pending}>Pending {interval.id}: {interval.selected} observations, {label(interval.reason)}.</p>
+            <article :for={entry <- @view.history} id={"lab-result-" <> entry.id} class="lab-result">
+              <h3>{label(entry.status)} · {entry.id}</h3>
+              <p>{entry.selected} selected observations · {entry.bytes} bytes · close {label(entry.reason)} · queue {duration(entry, :sealed_at, :issued_at)} · provider {duration(entry, :provider_issued_at, :provider_returned_at)} · model/settlement {duration(entry, :issued_at, :settled_at)}</p>
+              <p :for={range <- entry.ranges}>{label(range.origin)} #{range.first_seq}–{range.last_seq} ({time(range.first_us)} – {time(range.last_us)})</p>
+              <div :for={result <- if(entry.answer, do: entry.answer.interpretations, else: [])}>
+                <h4>{label(result["subject"])} (experimental)</h4>
+                <dl class="lab-claims"><div :for={field <- ~w(activity stage outcome objective change next_question)}><dt>{label(field)}</dt><dd>{label(result[field])} <small>{Enum.join(result["support"][field], ", ")}</small></dd></div></dl>
+                <p>Uncertainty: {Enum.map_join(result["uncertainty"], ", ", &label/1)}</p>
+              </div>
+              <p :if={entry.expectation}>Fictional expectation (evaluation only): {entry.expectation}</p>
+              <details :if={entry.evidence != []}><summary>Selected supporting observations ({length(entry.evidence)})</summary>
+                <p :for={{ref, row} <- entry.evidence}><b>{ref}</b> {label(row.origin)} {time(row.utc_us)} {evidence_id(row)} — {evidence_label(row)}</p>
+              </details>
+              <p :if={entry.status == :published and !entry.answer}>Supporting context expired; semantic detail removed.</p>
+              <div :if={entry.answer} role="group" aria-label="Review result">
+                <button :for={mark <- @marks} type="button" phx-click="mark" phx-value-id={entry.id} phx-value-mark={mark} aria-pressed={to_string(entry.mark == String.to_existing_atom(mark))}>{label(mark)}</button>
+              </div>
+            </article>
+            <p :if={@view.history == []}>No settled intervals.</p>
+          </section>
+          <section id="lab-health">
+            <h2>Health</h2><p>First supported blocked boundary: {label(@view.health[:first_blocked])}</p>
+            <p>Unknown upstream activity is not a known failure. Browser visibility does not determine model success.</p>
+            <dl :for={{name, group} <- Enum.sort(@view.health)} class="lab-health"><dt>{label(name)}</dt><dd>{label(group)}</dd></dl>
+          </section>
+        </div>
+      </main>
+      """
+    end
+  end
+end

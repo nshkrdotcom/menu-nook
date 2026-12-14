@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "jarvis_native.h"
+#include "replay.h"
 #include "jarvis_review_wire.h"
 #include "jarvis_delivery.h"
 #include "jarvis_uia.h"
@@ -40,6 +41,11 @@ static BOOL unlocked(void)
 }
 static WCHAR profile[MAX_PATH];
 static char boot[33], last_key[65], host_session[33];
+/* Longest signed J4 state frame: 500 bytes, including LF. */
+enum { J4_STATE_WORST = 2 + 1 + 3*32 + 2*19 + 8 + 21*8 + 56*2 + 9 + 66 };
+_Static_assert(J4_STATE_WORST == 500 && J4_STATE_WORST <= 512, "J4 state response exceeds transport budget");
+static BOOL recorder_started;
+static void try_replay_start(void);
 static ULONGLONG revision, last_request, arm_until;
 static ULONGLONG last_exchange, last_card_at;
 static JarvisReviewFrame review_card;
@@ -114,6 +120,7 @@ static BOOL random_hex(char *output, ULONG bytes)
 static void revoke_locked(void)
 {
     paused = TRUE;
+    replay_authority(0);
     set_retention_locked(FALSE);
     SecureZeroMemory(&invocations, sizeof(invocations));
     arm_until = 0;
@@ -366,6 +373,8 @@ static BOOL answer(char *request, DWORD len, char response[FRAME])
         if (!unlocked() || f.epoch != revision || !arm_until) goto unlock;
         paused = FALSE;
         arm_until = 0;
+        try_replay_start();
+        replay_authority(revision);
     }
     last_exchange = now;
     const char *state = desktop_state == DESKTOP_INACTIVE ? "inactive" :
@@ -373,8 +382,10 @@ static BOOL answer(char *request, DWORD len, char response[FRAME])
         desktop_state == DESKTOP_LOCKED ? "locked" : arm_until ? "arming" : paused ? "disarmed" : "armed";
     char counts[STAT_COUNT * 8 + 1];
     sample_metrics(counts);
-    HRESULT formatted = StringCchPrintfA(body, ARRAYSIZE(body), "J4 N %s %llu %s %s %llu %s %s",
-        host_session, (unsigned long long)f.sequence, boot, f.challenge, revision, state, counts);
+    char recorder[113];
+    replay_health(recorder);
+    HRESULT formatted = StringCchPrintfA(body, ARRAYSIZE(body), "J4 N %s %llu %s %s %llu %s %s %s",
+        host_session, (unsigned long long)f.sequence, boot, f.challenge, revision, state, counts, recorder);
     LeaveCriticalSection(&guard);
     ok = SUCCEEDED(formatted) && mac(key, body, expected) &&
         SUCCEEDED(StringCchPrintfA(response, FRAME, "%s %s\n", body, expected));
@@ -933,6 +944,94 @@ static BOOL profile_location(void)
         GetFileAttributesW(settings) != INVALID_FILE_ATTRIBUTES && profile_check(profile);
 }
 
+/* Separate owner-only sibling, outside the journal and its backup tree. */
+static BOOL replay_location(const WCHAR *dir, WCHAR path[MAX_PATH], char identity[65], BOOL create)
+{
+    WCHAR folder[MAX_PATH], checked[MAX_PATH], key_path[MAX_PATH];
+    if (!profile_check(dir) || FAILED(StringCchPrintfW(folder,MAX_PATH,L"%s.replay",dir)) ||
+        FAILED(StringCchPrintfW(key_path,MAX_PATH,L"%s\\identity.key",dir))) return FALSE;
+    HANDLE h = CreateFileW(key_path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    char key[65]={0}; DWORD n=0;
+    BOOL ok=ReadFile(h,key,64,&n,NULL) && n==64 && GetFileSize(h,NULL)==64 && hex(key,64) && mac(NULL,key,identity);
+    CloseHandle(h); SecureZeroMemory(key,sizeof(key));
+    if (!ok) return FALSE;
+    if (create && GetFileAttributesW(folder)==INVALID_FILE_ATTRIBUTES) {
+        /* Copy the already validated user/System owner and inheritable DACL,
+           protected from the broader sibling parent. OW is not the user SID. */
+        PSECURITY_DESCRIPTOR sd=NULL; PSID owner=NULL; PACL acl=NULL;
+        SECURITY_DESCRIPTOR descriptor;
+        if (GetNamedSecurityInfoW((WCHAR *)dir,SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,
+            &owner,NULL,&acl,NULL,&sd)!=ERROR_SUCCESS || !owner || !acl) { if (sd) LocalFree(sd); return FALSE; }
+        ok=InitializeSecurityDescriptor(&descriptor,SECURITY_DESCRIPTOR_REVISION) &&
+            SetSecurityDescriptorOwner(&descriptor,owner,FALSE) && SetSecurityDescriptorDacl(&descriptor,TRUE,acl,FALSE) &&
+            SetSecurityDescriptorControl(&descriptor,SE_DACL_PROTECTED,SE_DACL_PROTECTED);
+        SECURITY_ATTRIBUTES sa={sizeof(sa),&descriptor,FALSE};
+        if (ok) ok=CreateDirectoryW(folder,&sa) || GetLastError()==ERROR_ALREADY_EXISTS;
+        LocalFree(sd); if (!ok) return FALSE;
+    }
+    if (!ordinary_path(folder,TRUE,checked) || !private_acl(checked)) return FALSE;
+    const WCHAR *files[]={L"replay.sqlite3",L"replay.sqlite3-wal",L"replay.sqlite3-shm",L"replay.sqlite3-journal"};
+    for (unsigned i=0;i<ARRAYSIZE(files);++i) {
+        WCHAR item[MAX_PATH];
+        if (FAILED(StringCchPrintfW(item,MAX_PATH,L"%s\\%s",folder,files[i]))) return FALSE;
+        if (GetFileAttributesW(item)!=INVALID_FILE_ATTRIBUTES) {
+            if (!ordinary_path(item,FALSE,checked) || !private_acl(checked)) return FALSE;
+            HANDLE f=CreateFileW(checked,FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+            BY_HANDLE_FILE_INFORMATION info;
+            BOOL single=f!=INVALID_HANDLE_VALUE && GetFileInformationByHandle(f,&info) && info.nNumberOfLinks==1 &&
+                !(info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY));
+            if (f!=INVALID_HANDLE_VALUE) CloseHandle(f);
+            if (!single) return FALSE;
+        }
+    }
+    return SUCCEEDED(StringCchPrintfW(path,MAX_PATH,L"%s\\replay.sqlite3",folder));
+}
+
+/* Explicit stopped-pair forget. Hold the same singleton and profile file
+   handles used by the installed pair; no second running SQLite writer. */
+static BOOL replay_reset(const WCHAR *dir)
+{
+    HANDLE tray=CreateMutexW(NULL,FALSE,L"Local\\MenuNook.36d5ac08-a0ce-4fe7-9fe3-8e489e38afa3");
+    DWORD exists=GetLastError();
+    if (!tray || exists==ERROR_ALREADY_EXISTS) { if (tray) CloseHandle(tray); return FALSE; }
+    WCHAR root[MAX_PATH], lockpath[MAX_PATH], checked[MAX_PATH], path[MAX_PATH]; char identity[65];
+    BOOL ok=ordinary_path(dir,TRUE,root) && private_acl(root) &&
+        SUCCEEDED(StringCchPrintfW(lockpath,MAX_PATH,L"%s\\profile.lock",root));
+    HANDLE lock=INVALID_HANDLE_VALUE;
+    if (ok) {
+        DWORD attr=GetFileAttributesW(lockpath);
+        ok=attr==INVALID_FILE_ATTRIBUTES || (ordinary_path(lockpath,FALSE,checked) && private_acl(checked));
+    }
+    if (ok) {
+        lock=CreateFileW(lockpath,GENERIC_READ|GENERIC_WRITE,0,NULL,OPEN_ALWAYS,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+        BY_HANDLE_FILE_INFORMATION info;
+        ok=lock!=INVALID_HANDLE_VALUE && GetFileInformationByHandle(lock,&info) && info.nNumberOfLinks==1 &&
+            !(info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY));
+    }
+    if (ok) ok=replay_location(dir,path,identity,FALSE);
+    if (ok) {
+        const WCHAR *suffixes[]={L"",L"-wal",L"-shm",L"-journal"};
+        for (unsigned i=0;i<ARRAYSIZE(suffixes);++i) {
+            WCHAR file[MAX_PATH];
+            if (FAILED(StringCchPrintfW(file,MAX_PATH,L"%s%s",path,suffixes[i]))) { ok=FALSE; break; }
+            if (!DeleteFileW(file) && GetLastError()!=ERROR_FILE_NOT_FOUND) { ok=FALSE; break; }
+        }
+    }
+    if (lock!=INVALID_HANDLE_VALUE) CloseHandle(lock);
+    CloseHandle(tray); return ok;
+}
+
+static void try_replay_start(void)
+{
+    if (recorder_started) return;
+    WCHAR replay_path[MAX_PATH]; char replay_identity[65];
+    recorder_started = replay_location(profile,replay_path,replay_identity,TRUE) && replay_start(replay_path,replay_identity,boot);
+    if (!recorder_started) replay_unavailable();
+    SecureZeroMemory(replay_identity,sizeof(replay_identity));
+}
+
 BOOL jarvis_native_start(HWND window)
 {
     if (!profile_location() || !random_hex(boot, 16)) return FALSE;
@@ -949,6 +1048,9 @@ BOOL jarvis_native_start(HWND window)
         DeleteCriticalSection(&guard);
         return FALSE;
     }
+    EnterCriticalSection(&guard);
+    try_replay_start();
+    LeaveCriticalSection(&guard);
     automation = (ActivityMonitor){stop_event, active_window, observed_action};
     observation_thread = CreateThread(NULL, 0, observation_server, NULL, 0, NULL);
     automation_thread = CreateThread(NULL, 0, jarvis_uia_monitor, &automation, 0, NULL);
@@ -961,12 +1063,15 @@ void jarvis_native_stop(HWND window)
 {
     if (!enabled) return;
     (void)window;
+    replay_authority(0);
     track_foreground(0);
     SetEvent(stop_event);
     if (automation_thread) { WaitForSingleObject(automation_thread, INFINITE); CloseHandle(automation_thread); }
     WaitForSingleObject(server_thread, INFINITE);
     CloseHandle(server_thread);
     if (observation_thread) { WaitForSingleObject(observation_thread, INFINITE); CloseHandle(observation_thread); }
+    replay_stop();
+    recorder_started=FALSE;
     CloseHandle(stop_event);
     SecureZeroMemory(last_key, sizeof(last_key));
     clear_card_locked();
@@ -1579,6 +1684,13 @@ int jarvis_native_helper(int argc, WCHAR **argv)
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-profile-lock")) return hold_profile(argv[2]);
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-exchange")) return exchange(FALSE, argv[2]);
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-observe")) return exchange(TRUE, argv[2]);
+    if (argc == 3 && !wcscmp(argv[1], L"--jarvis-replay-reset")) return ok_result(replay_reset(argv[2]));
+    if (argc == 3 && !wcscmp(argv[1], L"--jarvis-replay-check")) {
+        WCHAR path[MAX_PATH]; char identity[65];
+        if (!replay_location(argv[2],path,identity,FALSE)) return 1;
+        DWORD written=0;
+        return WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),identity,64,&written,NULL) && written==64 ? 0 : 1;
+    }
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-profile-check")) return ok_result(profile_check(argv[2]));
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-checkout")) return ok_result(checkout(argv[2], checked));
     if (argc == 4 && !wcscmp(argv[1], L"--jarvis-work-read")) return work_read(argv[2], argv[3], FALSE);

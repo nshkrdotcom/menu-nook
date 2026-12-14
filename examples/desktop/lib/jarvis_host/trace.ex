@@ -20,6 +20,9 @@ defmodule NookDesktop.JarvisHost.Trace do
             {"source_manager", H.SourceManager},
             {"activity", H.Activity},
             {"session", H.Session},
+            {"lab_session", H.ActivityLab.Session},
+            {"replay_reader", H.ActivityLab.ReplayReader},
+            {"scenario", H.ActivityLab.Scenario},
             {"trace", Jarvis.Diagnostics}
           ],
           into: %{},
@@ -38,7 +41,7 @@ defmodule NookDesktop.JarvisHost.Trace do
     important =
       Enum.filter(filtered, fn row ->
         row["event"] in ~w(runtime_start_phase runtime_start_failed runtime_started interpretation_queued
-        interpretation_started interpretation_admission interpretation_finished inference_finished
+        interpretation_started interpretation_admission interpretation_finished inference_finished activity_lab
         citation_validation worker_exception worker_failed store_failure store_history report_failed) or
           row["status"] in ~w(error failed cancelled interrupted denied timeout off_current_chain)
       end)

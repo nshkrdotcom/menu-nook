@@ -1,4 +1,5 @@
 #include "capture.h"
+#include "replay.h"
 #include "clipboard.h"
 #include <stdint.h>
 #include <wtsapi32.h>
@@ -231,10 +232,15 @@ static void CALLBACK win_event_proc(HWINEVENTHOOK hook, DWORD event, HWND hwnd,
     LONG id_object, LONG id_child, DWORD event_thread, DWORD event_time)
 {
     (void)hook;
-    (void)id_child;
     (void)event_thread;
-    (void)event_time;
 
+    if (hwnd && (event == EVENT_SYSTEM_FOREGROUND || event == EVENT_SYSTEM_MINIMIZESTART ||
+        event == EVENT_SYSTEM_MINIMIZEEND || (id_object == OBJID_WINDOW && id_child == 0 &&
+        (event == EVENT_OBJECT_CREATE || event == EVENT_OBJECT_DESTROY || event == EVENT_OBJECT_SHOW ||
+         event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_NAMECHANGE || event == EVENT_OBJECT_LOCATIONCHANGE) &&
+        ((event == EVENT_OBJECT_DESTROY && replay_known_window(hwnd)) || GetAncestor(hwnd, GA_ROOT) == hwnd)))) {
+        replay_window(event, hwnd, event_time);
+    }
     if (event == EVENT_SYSTEM_FOREGROUND) {
         record_foreground(hwnd, EV_FOCUS);
         return;
@@ -273,6 +279,7 @@ static void handle_raw_input(LPARAM lparam)
             (int32_t)kb->Message, capture_modifiers(kb));
     } else if (ri->header.dwType == RIM_TYPEMOUSE) {
         const RAWMOUSE *m = &ri->data.mouse;
+        replay_mouse(m, ri->header.hDevice, (DWORD)GetMessageTime());
         POINT pt = {0, 0};
         GetCursorPos(&pt);
 
@@ -306,17 +313,24 @@ static LRESULT CALLBACK capture_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPA
     case WM_CLIPBOARDUPDATE:
         clipboard_queue();
         return 0;
+    case WM_TIMER:
+        replay_baseline();
+        return 0;
     case WM_WTSSESSION_CHANGE:
+        if (wparam == WTS_SESSION_LOCK || wparam == WTS_SESSION_LOGOFF || wparam == WTS_CONSOLE_DISCONNECT || wparam == WTS_REMOTE_DISCONNECT) replay_authority(0);
         if (wparam == WTS_SESSION_UNLOCK)
             sample_modifiers();
         push_event(EV_SESSION, (uint16_t)wparam, (int32_t)lparam, 0, 0, 0);
         return 0;
     case WM_POWERBROADCAST:
-        if (wparam == PBT_APMRESUMEAUTOMATIC)
+        if (wparam == PBT_APMRESUMEAUTOMATIC) {
+            replay_clock();
             sample_modifiers();
+        }
         push_event(EV_POWER, (uint16_t)wparam, 0, 0, 0, 0);
         return TRUE;
     case WM_DISPLAYCHANGE:
+        replay_window(0x10004u, NULL, (DWORD)GetMessageTime());
         push_event(EV_DISPLAY, (uint16_t)wparam, LOWORD(lparam), HIWORD(lparam), 0, 0);
         return 0;
     case WM_DESTROY:
@@ -357,17 +371,19 @@ static DWORD WINAPI capture_thread_proc(LPVOID param)
     rids[1].dwFlags = RIDEV_INPUTSINK;
     rids[1].hwndTarget = hwnd;
     sample_modifiers();
-    RegisterRawInputDevices(rids, 2, sizeof(RAWINPUTDEVICE));
+    BOOL raw_ok = RegisterRawInputDevices(rids, 2, sizeof(RAWINPUTDEVICE));
 
     WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
     AddClipboardFormatListener(hwnd);
 
     HWINEVENTHOOK h_fg = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
         NULL, win_event_proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-    HWINEVENTHOOK h_loc = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE,
+    HWINEVENTHOOK h_obj = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_NAMECHANGE,
         NULL, win_event_proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-    HWINEVENTHOOK h_name = SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE,
+    HWINEVENTHOOK h_min = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND,
         NULL, win_event_proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    UINT_PTR baseline_timer = SetTimer(hwnd, 10, 250, NULL);
+    replay_hooks(raw_ok && h_fg && h_obj && h_min && baseline_timer);
 
     record_foreground(GetForegroundWindow(), EV_FOCUS);
 
@@ -378,8 +394,10 @@ static DWORD WINAPI capture_thread_proc(LPVOID param)
     }
 
     if (h_fg) UnhookWinEvent(h_fg);
-    if (h_loc) UnhookWinEvent(h_loc);
-    if (h_name) UnhookWinEvent(h_name);
+    if (h_obj) UnhookWinEvent(h_obj);
+    if (h_min) UnhookWinEvent(h_min);
+    if (baseline_timer) KillTimer(hwnd, baseline_timer);
+    replay_hooks(FALSE);
     WTSUnRegisterSessionNotification(hwnd);
     RemoveClipboardFormatListener(hwnd);
     clipboard_reset();

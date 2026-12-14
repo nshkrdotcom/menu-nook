@@ -21,5 +21,8 @@ defmodule NookDesktop.DashboardRouter do
   scope "/" do
     pipe_through(:browser)
     live("/", NookDesktop.DashboardLive)
+    if Mix.target() == :host do
+      live("/activity-lab", NookDesktop.ActivityLabLive)
+    end
   end
 end

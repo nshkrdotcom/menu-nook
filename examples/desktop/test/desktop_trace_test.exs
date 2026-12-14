@@ -10,7 +10,9 @@ defmodule NookDesktop.DesktopTraceTest do
   end
 
   test "idle samples, rejection and rotation preserve only operational data", %{tmp_dir: dir} do
-    pid = start_supervised!({DesktopTrace, dir: dir, max_bytes: 1})
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_800_000_000_000)
+    pid = start_supervised!({DesktopTrace, dir: dir, max_bytes: 1, clock: fn -> :atomics.get(clock,1) end})
     path = Path.join(dir, "desktop-trace.jsonl")
     live = {"desktop", "native", "live"}
 
@@ -32,10 +34,12 @@ defmodule NookDesktop.DesktopTraceTest do
              "events" => [%{"event" => "source_failure", "reason" => "other"}]
            } = read(path)
 
+    :atomics.add(clock, 1, 30_000)
     flush(pid)
     assert read(path)["events"] == []
     assert length(read(path <> ".1")["events"]) == 1
     DesktopTrace.disconnected()
+    :atomics.add(clock, 1, 30_000)
     flush(pid)
     assert read(path <> ".1")["events"] == []
     assert read(path)["desktop"]["state"] == "disconnected"
@@ -50,7 +54,7 @@ defmodule NookDesktop.DesktopTraceTest do
     File.mkdir!(missing)
     flush(pid)
     assert DesktopTrace.snapshot().history == :ok
-    assert %{"missed" => 4, "last_seq" => 260} = read(Path.join(missing, "desktop-trace.jsonl"))
+    assert %{"missed" => 0, "last_seq" => 260, "events" => [%{"occurrences" => 260}]} = read(Path.join(missing, "desktop-trace.jsonl"))
   end
 
   defp flush(pid) do

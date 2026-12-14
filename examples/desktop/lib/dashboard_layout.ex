@@ -3,6 +3,7 @@ defmodule NookDesktop.DashboardLayout do
   use Phoenix.Component
 
   def root(assigns) do
+    assigns = assign_new(assigns, :page_title, fn -> "Desktop Capture" end)
     ~H"""
     <!DOCTYPE html>
     <html lang="en">
@@ -10,7 +11,7 @@ defmodule NookDesktop.DashboardLayout do
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="csrf-token" content={Plug.CSRFProtection.get_csrf_token()} />
-        <title>Desktop Capture · Menu Nook</title>
+        <title>{@page_title} · Menu Nook</title>
         <link rel="stylesheet" href="/assets/dashboard.css" />
         <link rel="icon" href="/favicon.ico" />
         <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any" />

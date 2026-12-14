@@ -148,7 +148,8 @@ defmodule NookDesktop.JarvisHost.Supervisor do
       {H.SourceManager, config},
       {H.EditorRelay, config},
       H.Session,
-      {H.Activity, config}
+      {H.Activity, config},
+      {H.ActivityLab, config}
     ]
 
     Supervisor.init(children, strategy: :rest_for_one, max_restarts: 3, max_seconds: 30)

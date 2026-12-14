@@ -111,6 +111,38 @@ Right-click the tray → **Capture (Local RAM)** → **Inspect Memory Buffer...*
 
 ---
 
+## Paired Activity Lab experiment
+
+The paired source implementation adds a separate WinSQLite3 recorder for real
+mouse reports and eligible top-level window notifications (including sampled
+screen coordinates, raw flags, buttons/wheel, application/title, geometry,
+DPI, timestamps, incarnations and explicit gaps). It does not read, bridge or
+persist the generic in-memory keyboard ring. The private store is the profile's
+`.replay` sibling, normally `%LOCALAPPDATA%\Menu Nook\Jarvis.replay`, with seven-day
+rolling retention, a 128 GiB ceiling, 16 GiB free-space floor and 16 MiB bounded
+staging. Actual retention depends on rates and storage pressure. See
+[format 1](protocol/replay.md) and [J4](protocol/jarvis-j4.md).
+
+The existing paired provider starts a read-only cursor, deterministic fictional
+typing source and bounded volatile interpretation session automatically. Open
+**Activity Lab** at `/activity-lab` on the existing loopback endpoint; browser
+connection is not required for acquisition or inference. Fictional events and
+model payloads stay in RAM; there is no experimental publication to the journal,
+current tasks or memory. Review detail is bounded (120 seconds context, 24,000
+bytes per packet, one running and two pending requests, 2 MiB display, at most 100
+results and 30 minutes). Live or retained 1x playback uses the same pipeline.
+Lock, run reset, or provider restart clears review state. `scripts/inspect.ps1`
+shows first blocked stage and current progress; use `-History -From <UTC> -To
+<UTC> -Attempt <id>` for bounded saved inspection. History is two 64 MiB files
+with a 6 KiB/30-second rollup budget. `scripts/forget-replay.ps1 -ConfirmForgetAll`
+forgets the independent store with both processes stopped. Do not copy the store,
+WAL, private data or history into a source archive.
+
+This is source implementation, not an installed qualification. Commit/push Jarvis
+first, update `jarvis-pair.json` to its exact SHA, then build the matched signed
+pair and run the checks in 0753 and ITERATION. Existing baseline installs and
+long-term task/memory behavior are separate.
+
 ## Provider Framework
 
 The [local provider protocol](protocol/provider-v1.md) is language-neutral HTTP/JSON over loopback (`127.0.0.1`). Nook's WinHTTP worker is only started when at least one provider is enrolled in `tray.ini`.

@@ -1,0 +1,51 @@
+# Private replay format 1
+
+The signed tray owns the only writer. `%LOCALAPPDATA%\Menu Nook\Jarvis.replay\replay.sqlite3` is an independent private sibling of the profile, not a journal or backup member. The signed helper verifies the profile hash and ACL/ordinary-path checks before the paired read-only cursor opens SQLite. WAL and SHM are part of the same protection and quota. No keyboard record exists. The writer is authorized by the existing J4 epoch, independent of generic capture. The authenticated state response carries only aggregate health.
+
+## Mouse payload
+
+All values little-endian, exactly 88 bytes per report, concatenated in source order. No native pointers or padded structures. IDs are scoped to the recording; zero means unresolved/not present. UTC is Unix microseconds, monotonic time is the tray's QPC converted to microseconds; `event_time` is the original Windows message time in milliseconds.
+
+| Offset | Bytes | Field |
+|---:|---:|---|
+| 0 | 8 | source sequence |
+| 8 | 8 | receipt monotonic microseconds |
+| 16 | 8 | receipt UTC microseconds |
+| 24 | 8 | device identity |
+| 32 | 8 | foreground incarnation |
+| 40 | 8 | pointer-window incarnation |
+| 48 | 2 | raw mouse flags (relative/absolute/virtual desktop) |
+| 50 | 2 | combined button/wheel flags |
+| 52 | 2 | signed raw button data / wheel delta |
+| 54 | 2 | sampled position valid (0 or 1) |
+| 56 | 4 | signed raw X axis |
+| 60 | 4 | signed raw Y axis |
+| 64 | 4 | signed cursor screen X |
+| 68 | 4 | signed cursor screen Y |
+| 72 | 4 | raw buttons |
+| 76 | 4 | extra information |
+| 80 | 4 | original Windows event time |
+| 84 | 4 | reserved, must be zero |
+
+Combined reports are not split. Invalid positions do not support position claims. Window geometry and sampled positions use the DPI-aware tray's screen coordinates; raw absolute-axis flags retain their distinct basis. Unresolved metadata is not repaired from the current desktop.
+
+## Relational contract
+
+`src/replay.c` declares the authoritative schema. `identity` binds the format and profile hash. `recording` holds the random recording ID, profile hash, tray boot, epoch, UTC/QPC anchors and frequency, end time and controlled end reason. `page` uses an AUTOINCREMENT key, inclusive source and monotonic ranges, first UTC, format, counts, packed byte length and mouse BLOB. `window_event` stores each occurrence's source position, event code/time, incarnation and foreground IDs, title/app, nullable rectangle/monitor geometry, DPI, lookup status and observed time. Event codes are Windows WinEvent codes or the reserved codes below. `gap` is a content-free page with inclusive affected sequence/time bounds, known count and controlled reason. `progress` is one row per recording with the atomic committed cursor, totals, sampled queue bytes, sample UTC, preceding commit duration, physical bytes, volume free bytes, WAL and checkpoint counts, writer SQLite version, freelist bytes, completed commit histogram (<10, <50, <100, >=100 ms) and preceding SQLite result. Detailed counters are snapshots; live J4 totals and heartbeat may be newer.
+
+| Reserved code | Meaning |
+|---|---|
+| `0x10000` | baseline begin |
+| `0x10001` | baseline window |
+| `0x10002` | complete enumeration end |
+| `0x10003` | clock boundary |
+| `0x10004` | display change |
+| `0x10005` | queue gap (stored in gap table, not window_event) |
+| `0x10006` | incomplete enumeration |
+| `0x10007` | baseline foreground |
+
+A usable complete baseline has its own end without intervening new begin, partial marker or unexpected gap. Intentional protected-context exclusions are explicit and never fabricated as observations. A recording boundary prevents joining incarnations. Readers never write or checkpoint and release the transaction before scheduling, assembly or rendering. Page/format/count/sequence checks refuse malformed pages. No migration or alternate reader is provided for the experimental store. If the store identity/schema is refused, diagnose it before an explicit stopped-pair reset.
+
+## Owner operations
+
+`/activity-lab` is paired-only and needs the current unlocked arm. Returning to live clears review RAM; lock, restart and invalidated authority do likewise. Historical selection uses the same read-only cursor and a frozen upper page, with monotonic pacing and a one-hour maximum selection. The native writer keeps running. Playback stops at an explicit gap or recording boundary. `scripts/forget-replay.ps1 -ConfirmForgetAll` requires the installed pair to be stopped and deletes the entire independent store (not journal evidence), including SQLite sidecars. This is logical deletion, not secure erasure. Keep the exact Jarvis pair pin updated after committing/pushing the associated Jarvis changes. See the implementation docset for qualification and remaining limitations.
