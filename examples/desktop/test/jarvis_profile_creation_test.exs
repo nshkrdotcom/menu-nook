@@ -322,6 +322,103 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
   if match?({:win32, _}, :os.type()) do
     @measured {"desktop", "native", "measured"}
+
+    @tag :slow
+    @tag :activity_lab_qualification
+    @tag timeout: 240_000
+    test "local Activity Lab publishes volatile fictional interpretation and revokes on lock" do
+      {model, digest} = lab_model()
+
+      base = %{
+        fixture("Menu Nook/Jarvis")
+        | model: model,
+          models: [model],
+          qualified_models: [model]
+      }
+
+      config = JournalProfile.configured(base, %{"context_model_digest" => digest})
+      {host, session} = start_paired_host(config, :editor)
+      lab = H.ActivityLab.Session
+      await_host(fn -> lab.subscribe(session.token) == :ok end)
+      entry = await_lab(session.token, System.monotonic_time(:millisecond) + 150_000)
+      assert %{status: :published, answer: %{provenance: :experimental}} = entry
+      assert Enum.any?(entry.evidence, fn {_, row} -> row.origin == :simulated end)
+      assert Enum.all?(entry.evidence, fn {_, row} -> row.origin == :simulated end)
+      assert {:ok, view} = lab.snapshot(session.token)
+      assert :ok = lab.ack(session.token, view.revision)
+      assert :ok = lab.mark(session.token, entry.id, :useful)
+      assert {:ok, marked} = lab.snapshot(session.token)
+      assert Enum.any?(marked.history, &(&1.id == entry.id and &1.mark == :useful))
+      assert "+" = native_command(host, "lock")
+      await_host(fn -> lab.snapshot(session.token) == {:error, :denied} end)
+      assert_receive :lab_invalidated, 5_000
+      assert {:error, :denied} = lab.mark(session.token, entry.id, :wrong)
+      stop_supervised!(H.Supervisor)
+      stop_supervised!(Agent)
+      assert_lab_private(config.dir, entry.evidence)
+
+      IO.puts(
+        "PASS: local experimental publication, review, lock revocation and fixture payload absence"
+      )
+    end
+
+    defp lab_model do
+      case {System.get_env("NOOK_QA_ACTIVITY_MODEL"), System.get_env("NOOK_QA_ACTIVITY_DIGEST")} do
+        {model, digest} when is_binary(model) and is_binary(digest) ->
+          assert {:ok, [^model]} = NookDesktop.JarvisConfig.models(model)
+          assert Regex.match?(~r/\A[0-9a-f]{64}\z/, digest)
+          {model, digest}
+
+        {nil, nil} ->
+          NookDesktop.ControlFixture.local_model()
+
+        _ ->
+          flunk("Incomplete fixture model identity")
+      end
+    end
+
+    defp await_lab(token, deadline) do
+      assert {:ok, view} = H.ActivityLab.Session.snapshot(token)
+
+      case Enum.find(view.history, &(&1.status == :published and not is_nil(&1.answer))) do
+        nil ->
+          if System.monotonic_time(:millisecond) < deadline do
+            Process.sleep(250)
+            await_lab(token, deadline)
+          else
+            statuses = Enum.frequencies_by(view.history, & &1.status)
+
+            flunk(
+              "No published experiment result; dispositions #{inspect(statuses)}; counts #{inspect(view.counts)}"
+            )
+          end
+
+        entry ->
+          entry
+      end
+    end
+
+    defp assert_lab_private(dir, evidence) do
+      documents =
+        evidence
+        |> Enum.map(fn {_, row} -> row[:document] end)
+        |> Enum.filter(&is_binary/1)
+        |> Enum.uniq()
+
+      assert documents != []
+
+      paths =
+        Path.wildcard(Path.join(dir, "journal*.sqlite3*")) ++
+          Path.wildcard(Path.join(dir, "desktop-trace.jsonl*"))
+
+      assert paths != []
+
+      for path <- paths, File.regular?(path), doc <- documents do
+        assert :nomatch == :binary.match(File.read!(path), doc),
+               "Fictional document identity appeared in a fixture persistent store"
+      end
+    end
+
     @tag :live
     test "live-only button actions never enter the retained stream" do
       config = fixture()

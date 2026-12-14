@@ -9,14 +9,43 @@
 #include <sddl.h>
 #include <wchar.h>
 
+static HANDLE fixture_report = INVALID_HANDLE_VALUE;
+
+static void report_line(const char *message)
+{
+    if (fixture_report != INVALID_HANDLE_VALUE) {
+        DWORD written;
+        (void)WriteFile(fixture_report,message,(DWORD)strlen(message),&written,NULL);
+        (void)FlushFileBuffers(fixture_report);
+    }
+}
+
 static void require_test(BOOL condition, const char *message)
 {
     if (!condition) {
-        fprintf(stderr, "%s (last Win32 error %lu)\n", message, GetLastError());
+        DWORD error=GetLastError();
+        char line[512];
+        sprintf_s(line,sizeof(line),"%s (last Win32 error %lu)\n",message,error);
+        fputs(line,stderr);
+        report_line(line);
         fflush(stdout);
         fflush(stderr);
         ExitProcess(1);
     }
+}
+
+/* Elevated diagnostics are written to a fresh, token-named file in the
+   invoking user's temp directory. No caller-supplied path or overwrite. */
+static void open_report(const char *token)
+{
+    require_test(strlen(token)==32 && strspn(token,"0123456789abcdef")==32,"invalid report token");
+    WCHAR path[MAX_PATH];
+    DWORD n=GetTempPathW(ARRAYSIZE(path),path);
+    require_test(n>0 && n<ARRAYSIZE(path),"fixture temp path unavailable");
+    require_test(swprintf_s(path+n,ARRAYSIZE(path)-n,L"nook-clipboard-%hs.txt",token)>0,"fixture report name");
+    fixture_report=CreateFileW(path,GENERIC_WRITE,FILE_SHARE_READ,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
+    require_test(fixture_report!=INVALID_HANDLE_VALUE,"fixture report creation failed");
+    report_line("Elevated clipboard fixture started.\n");
 }
 
 typedef struct {
@@ -86,42 +115,35 @@ static void check_clipboard_pipe(void)
 {
     HWINSTA original_station = GetProcessWindowStation();
     HDESK original_desktop = GetThreadDesktop(GetCurrentThreadId());
-    // Never open a pre-existing station, even a noninteractive one. Use an
-    // owner/System-only descriptor; the test writes only synthetic content.
-    PSECURITY_DESCRIPTOR sd = NULL;
-    require_test(ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        L"D:P(A;;GA;;;OW)(A;;GA;;;SY)", SDDL_REVISION_1, &sd, NULL),
-        "private clipboard security descriptor creation failed");
-    SECURITY_ATTRIBUTES attrs = {sizeof(attrs), sd, FALSE};
-    HWINSTA station = CreateWindowStationW(NULL, CWF_CREATE_ONLY, GENERIC_ALL, &attrs);
-    DWORD error = station ? ERROR_SUCCESS : GetLastError();
-    if (!station && (error == ERROR_ALREADY_EXISTS || error == ERROR_ACCESS_DENIED)) {
-        // The unnamed name belongs to the logon session. A unique explicit
-        // name avoids that collision but requires administrator membership.
-        WCHAR name[96];
-        require_test(swprintf_s(name, ARRAYSIZE(name), L"MenuNookClipboardTest-%lu-%llu",
-            GetCurrentProcessId(), GetTickCount64()) > 0, "private station name failed");
-        station = CreateWindowStationW(name, CWF_CREATE_ONLY, GENERIC_ALL, &attrs);
-        error = station ? ERROR_SUCCESS : GetLastError();
-        if (!station && (error == ERROR_ACCESS_DENIED || error == ERROR_PRIVILEGE_NOT_HELD)) {
-            LocalFree(sd);
-            fprintf(stderr, "Private named clipboard station requires elevation (Win32 %lu).\n", error);
-            fflush(stdout);
-            fflush(stderr);
-            ExitProcess(77);
-        }
+    // Explicitly named, fresh station only. Never open the logon station.
+    // The creator's default security descriptor is used; CWF_CREATE_ONLY
+    // guarantees we cannot attach to someone else's pre-existing clipboard.
+    WCHAR name[96];
+    require_test(swprintf_s(name,ARRAYSIZE(name),L"MenuNookClipboardTest-%lu-%llu",
+        GetCurrentProcessId(),GetTickCount64())>0,"private station name failed");
+    HWINSTA station=CreateWindowStationW(name,CWF_CREATE_ONLY,GENERIC_ALL,NULL);
+    DWORD error=station?ERROR_SUCCESS:GetLastError();
+    if (!station && (error==ERROR_ACCESS_DENIED || error==ERROR_PRIVILEGE_NOT_HELD) &&
+        fixture_report==INVALID_HANDLE_VALUE) {
+        fprintf(stderr,"Private named clipboard station requires elevation (Win32 %lu).\n",error);
+        fflush(stdout); fflush(stderr); ExitProcess(77);
     }
-    LocalFree(sd);
     SetLastError(error);
-    require_test(station != NULL, "could not create exclusive test clipboard station");
-    require_test(SetProcessWindowStation(station), "could not select test clipboard station");
-    USEROBJECTFLAGS flags = {0};
-    DWORD needed = 0;
-    require_test(GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS,
-        &flags, sizeof(flags), &needed) && !(flags.dwFlags & WSF_VISIBLE),
-        "refusing to use an interactive clipboard station");
+    require_test(station!=NULL,"could not create exclusive test clipboard station");
+    report_line("Exclusive station created.\n");
+    require_test(SetProcessWindowStation(station),"could not select test clipboard station");
+    USEROBJECTFLAGS flags={0};
+    DWORD needed=0;
+    WCHAR selected[96];
+    HWINSTA current=GetProcessWindowStation();
+    require_test(GetUserObjectInformationW(current,UOI_NAME,selected,sizeof(selected),&needed) &&
+        !wcscmp(selected,name),"refusing clipboard on mismatched station");
+    require_test(GetUserObjectInformationW(current,UOI_FLAGS,&flags,sizeof(flags),&needed) &&
+        !(flags.dwFlags&WSF_VISIBLE),"refusing to use an interactive clipboard station");
+    report_line("Exclusive noninteractive station selected.\n");
     HDESK desktop = CreateDesktopW(L"MenuNookClipboardTest", NULL, NULL, 0, GENERIC_ALL, NULL);
     require_test(desktop && SetThreadDesktop(desktop), "could not enter private test desktop");
+    report_line("Private desktop selected.\n");
     HWND owner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
     require_test(owner != NULL, "private clipboard owner creation failed");
     require_test(OpenClipboard(owner), "private clipboard open failed");
@@ -161,21 +183,22 @@ static void check_clipboard_pipe(void)
     clipboard_queue();
     yyjson_doc *doc = read_batch(&metadata, 1000);
     yyjson_val *row = yyjson_arr_get_first(yyjson_obj_get(yyjson_doc_get_root(doc), "events"));
-    require_test(row && !strcmp(yyjson_get_str(yyjson_obj_get(row, "t")), "CLIP") &&
+    const char *type = row ? yyjson_get_str(yyjson_obj_get(row, "t")) : NULL;
+    require_test(type && !strcmp(type, "CLIP") &&
         yyjson_get_uint(yyjson_obj_get(row, "f")) == CLIP_CAPTURED &&
         !yyjson_obj_get(row, "text") && !yyjson_obj_get(row, "paths"), "generic pipe must expose only clipboard metadata");
     yyjson_doc_free(doc);
     connect_test(&preview, CLIPBOARD_PIPE_NAME);
     doc = read_batch(&preview, 1000);
-    require_test(!strcmp(yyjson_get_str(yyjson_obj_get(yyjson_doc_get_root(doc), "text")),
-        "clipboard fixture"), "private clipboard content mismatch");
+    const char *text = yyjson_get_str(yyjson_obj_get(yyjson_doc_get_root(doc), "text"));
+    require_test(text && !strcmp(text,"clipboard fixture"), "private clipboard content mismatch");
     yyjson_doc_free(doc);
     CloseHandle(preview.pipe);
     clipboard_reset();
     connect_test(&preview, CLIPBOARD_PIPE_NAME);
     doc = read_batch(&preview, 1000);
-    require_test(!strcmp(yyjson_get_str(yyjson_obj_get(yyjson_doc_get_root(doc), "status")),
-        "unavailable"), "cleared clipboard preview remained accessible");
+    const char *status = yyjson_get_str(yyjson_obj_get(yyjson_doc_get_root(doc), "status"));
+    require_test(status && !strcmp(status,"unavailable"), "cleared clipboard preview remained accessible");
     yyjson_doc_free(doc);
     CloseHandle(preview.pipe);
     CloseHandle(metadata.pipe);
@@ -187,12 +210,15 @@ static void check_clipboard_pipe(void)
     CloseDesktop(desktop);
     CloseWindowStation(station);
     puts("Clipboard fixture passed: private clipboard, metadata isolation, opt-in snapshot and clear.");
+    report_line("PASS: private clipboard, metadata isolation, opt-in snapshot and clear.\n");
 }
 
 int main(int argc, char **argv)
 {
-    if (argc == 2 && !strcmp(argv[1], "--clipboard-only")) {
+    if (argc == 3 && !strcmp(argv[1], "--clipboard-only")) {
+        open_report(argv[2]);
         check_clipboard_pipe();
+        CloseHandle(fixture_report);
         return 0;
     }
     if (argc != 1) return 2;

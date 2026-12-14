@@ -138,6 +138,18 @@ with a 6 KiB/30-second rollup budget. `scripts/forget-replay.ps1 -ConfirmForgetA
 forgets the independent store with both processes stopped. Do not copy the store,
 WAL, private data or history into a source archive.
 
+For current-format local-model qualification run
+`./scripts/qualify-jarvis-product.ps1` (no installation). It uses the exact
+installed local model identity in a disposable profile and exercises the
+Activity Lab publication, review and lock boundary. The historical checkout
+smoke is not a qualification entry point for journal format 1. The signed
+native replay writer fixture is part of `./scripts/verify.ps1`; add
+`-ReplayStress` for 480,000 and 1,048,593 synthetic reports at 8,000/s with a
+stalled read-only snapshot, then forced writer pressure and reopen. These are
+typed synthetic reports on a private desktop, not physical capture evidence.
+The clipboard-only elevated fixture writes a token-named synthetic diagnostic
+report; the interactive clipboard is never selected.
+
 This is source implementation, not an installed qualification. Commit/push Jarvis
 first, update `jarvis-pair.json` to its exact SHA, then build the matched signed
 pair and run the checks in 0753 and ITERATION. Existing baseline installs and

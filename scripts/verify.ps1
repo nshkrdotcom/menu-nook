@@ -1,4 +1,4 @@
-param([switch]$Browser, [switch]$Dialyzer, [switch]$AllowClipboardFixtureElevation)
+param([switch]$Browser, [switch]$Dialyzer, [switch]$AllowClipboardFixtureElevation, [switch]$ReplayStress)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -42,12 +42,21 @@ try {
             & ./scripts/sign.ps1 -Path $fixture -VerifyOnly
             Write-Host 'Requesting UAC for the signed clipboard-only fixture.'
             try {
-                $child = Start-Process -FilePath $fixture -ArgumentList '--clipboard-only' `
+                $token = [Guid]::NewGuid().ToString('N')
+                $report = Join-Path ([IO.Path]::GetTempPath()) "nook-clipboard-$token.txt"
+                $child = Start-Process -FilePath $fixture -ArgumentList @('--clipboard-only',$token) `
                     -Verb RunAs -Wait -PassThru
                 try { $captureResult = $child.ExitCode } finally { $child.Dispose() }
                 Write-Host "Elevated clipboard fixture exit: $captureResult"
+                if (Test-Path -LiteralPath $report -PathType Leaf) {
+                    Get-Content -LiteralPath $report | ForEach-Object { Write-Host "CLIPBOARD: $_" }
+                    Remove-Item -LiteralPath $report -Force
+                } else {
+                    Write-Host 'Elevated fixture did not create its diagnostic report.'
+                    if (!$captureResult) { $captureResult = 1 }
+                }
             } catch {
-                Write-Host 'Clipboard elevation declined or unavailable.'
+                Write-Host 'Clipboard elevation or diagnostic collection failed.'
                 $captureResult = 77
             }
         } else {
@@ -83,7 +92,17 @@ try {
     & ./out/jarvis-observe-wire-check.exe
     if ($LASTEXITCODE) { throw 'Jarvis observation wire fixture failed.' }
 
+    $replayCompile = 'cl /nologo /TC /std:c17 /W4 /WX /DUNICODE /D_UNICODE /Foout\\verify-objects\\ /Feout\replay-check.exe tests\replay_check.c /link user32.lib gdi32.lib bcrypt.lib winsqlite3.lib'
+    & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $replayCompile)
+    if ($LASTEXITCODE) { throw 'Native replay writer fixture did not compile.' }
+    if ($env:MENU_NOOK_SIGN_THUMBPRINT -or (Test-Path -LiteralPath $signConfig)) {
+        & ./scripts/sign.ps1 -Path out/replay-check.exe
+    }
+    if ($ReplayStress) { & ./out/replay-check.exe --stress }
+    else { & ./out/replay-check.exe }
+    $replayResult = $LASTEXITCODE
     if ($captureResult) { throw 'Native capture fixture failed.' }
+    if ($replayResult) { throw 'Native replay writer fixture failed.' }
 
     . ./scripts/nook-lifecycle.ps1
     $nook = New-NookContext $root
