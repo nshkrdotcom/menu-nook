@@ -111,39 +111,11 @@ static DWORD WINAPI inspect_metadata(void *preview)
     return 0;
 }
 
-static void check_clipboard_pipe(void)
+static DWORD WINAPI private_clipboard_worker(void *context)
 {
-    HWINSTA original_station = GetProcessWindowStation();
-    HDESK original_desktop = GetThreadDesktop(GetCurrentThreadId());
-    // Explicitly named, fresh station only. Never open the logon station.
-    // The creator's default security descriptor is used; CWF_CREATE_ONLY
-    // guarantees we cannot attach to someone else's pre-existing clipboard.
-    WCHAR name[96];
-    require_test(swprintf_s(name,ARRAYSIZE(name),L"MenuNookClipboardTest-%lu-%llu",
-        GetCurrentProcessId(),GetTickCount64())>0,"private station name failed");
-    HWINSTA station=CreateWindowStationW(name,CWF_CREATE_ONLY,GENERIC_ALL,NULL);
-    DWORD error=station?ERROR_SUCCESS:GetLastError();
-    if (!station && (error==ERROR_ACCESS_DENIED || error==ERROR_PRIVILEGE_NOT_HELD) &&
-        fixture_report==INVALID_HANDLE_VALUE) {
-        fprintf(stderr,"Private named clipboard station requires elevation (Win32 %lu).\n",error);
-        fflush(stdout); fflush(stderr); ExitProcess(77);
-    }
-    SetLastError(error);
-    require_test(station!=NULL,"could not create exclusive test clipboard station");
-    report_line("Exclusive station created.\n");
-    require_test(SetProcessWindowStation(station),"could not select test clipboard station");
-    USEROBJECTFLAGS flags={0};
-    DWORD needed=0;
-    WCHAR selected[96];
-    HWINSTA current=GetProcessWindowStation();
-    require_test(GetUserObjectInformationW(current,UOI_NAME,selected,sizeof(selected),&needed) &&
-        !wcscmp(selected,name),"refusing clipboard on mismatched station");
-    require_test(GetUserObjectInformationW(current,UOI_FLAGS,&flags,sizeof(flags),&needed) &&
-        !(flags.dwFlags&WSF_VISIBLE),"refusing to use an interactive clipboard station");
-    report_line("Exclusive noninteractive station selected.\n");
-    HDESK desktop = CreateDesktopW(L"MenuNookClipboardTest", NULL, NULL, 0, GENERIC_ALL, NULL);
-    require_test(desktop && SetThreadDesktop(desktop), "could not enter private test desktop");
-    report_line("Private desktop selected.\n");
+    HDESK desktop = (HDESK)context;
+    require_test(SetThreadDesktop(desktop), "could not attach fresh thread to private desktop");
+    report_line("Fresh clipboard thread attached to private desktop.\n");
     HWND owner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
     require_test(owner != NULL, "private clipboard owner creation failed");
     require_test(OpenClipboard(owner), "private clipboard open failed");
@@ -205,10 +177,55 @@ static void check_clipboard_pipe(void)
     capture_pipe_stop();
     clipboard_stop();
     DestroyWindow(owner);
-    require_test(SetProcessWindowStation(original_station) && SetThreadDesktop(original_desktop),
-        "could not restore test window station");
-    CloseDesktop(desktop);
-    CloseWindowStation(station);
+    return 0;
+}
+
+static void check_clipboard_pipe(void)
+{
+    HWINSTA original_station = GetProcessWindowStation();
+    // Explicitly named, fresh station only. Never open the logon station.
+    // The creator's default security descriptor is used; CWF_CREATE_ONLY
+    // guarantees we cannot attach to someone else's pre-existing clipboard.
+    WCHAR name[96];
+    require_test(swprintf_s(name,ARRAYSIZE(name),L"MenuNookClipboardTest-%lu-%llu",
+        GetCurrentProcessId(),GetTickCount64())>0,"private station name failed");
+    HWINSTA station=CreateWindowStationW(name,CWF_CREATE_ONLY,GENERIC_ALL,NULL);
+    DWORD error=station?ERROR_SUCCESS:GetLastError();
+    if (!station && (error==ERROR_ACCESS_DENIED || error==ERROR_PRIVILEGE_NOT_HELD) &&
+        fixture_report==INVALID_HANDLE_VALUE) {
+        fprintf(stderr,"Private named clipboard station requires elevation (Win32 %lu).\n",error);
+        fflush(stdout); fflush(stderr); ExitProcess(77);
+    }
+    SetLastError(error);
+    require_test(station!=NULL,"could not create exclusive test clipboard station");
+    report_line("Exclusive station created.\n");
+    require_test(SetProcessWindowStation(station),"could not select test clipboard station");
+    USEROBJECTFLAGS flags={0};
+    DWORD needed=0;
+    WCHAR selected[96];
+    HWINSTA current=GetProcessWindowStation();
+    require_test(GetUserObjectInformationW(current,UOI_NAME,selected,sizeof(selected),&needed) &&
+        !wcscmp(selected,name),"refusing clipboard on mismatched station");
+    require_test(GetUserObjectInformationW(current,UOI_FLAGS,&flags,sizeof(flags),&needed) &&
+        !(flags.dwFlags&WSF_VISIBLE),"refusing to use an interactive clipboard station");
+    report_line("Exclusive noninteractive station selected.\n");
+    /* Newly created threads that perform clipboard work must resolve the
+       default desktop in this exclusive station, not WinSta0. The original
+       console thread may already own windows and cannot switch desktops. */
+    HDESK desktop = CreateDesktopW(L"Default", NULL, NULL, 0, GENERIC_ALL, NULL);
+    require_test(desktop != NULL, "could not create private default desktop");
+    report_line("Private default desktop created.\n");
+    HANDLE worker = CreateThread(NULL, 0, private_clipboard_worker, desktop, 0, NULL);
+    require_test(worker != NULL, "could not start private clipboard thread");
+    require_test(WaitForSingleObject(worker, 15000) == WAIT_OBJECT_0,
+        "private clipboard thread did not finish");
+    DWORD result = 1;
+    require_test(GetExitCodeThread(worker, &result) && result == 0,
+        "private clipboard thread failed");
+    CloseHandle(worker);
+    require_test(CloseDesktop(desktop), "could not close private desktop");
+    require_test(SetProcessWindowStation(original_station), "could not restore test window station");
+    require_test(CloseWindowStation(station), "could not close private station");
     puts("Clipboard fixture passed: private clipboard, metadata isolation, opt-in snapshot and clear.");
     report_line("PASS: private clipboard, metadata isolation, opt-in snapshot and clear.\n");
 }

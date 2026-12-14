@@ -338,6 +338,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
       config = JournalProfile.configured(base, %{"context_model_digest" => digest})
       {host, session} = start_paired_host(config, :editor)
+      assert_lab_context(config.context_route)
       lab = H.ActivityLab.Session
       await_host(fn -> lab.subscribe(session.token) == :ok end)
       entry = await_lab(session.token, System.monotonic_time(:millisecond) + 150_000)
@@ -377,6 +378,25 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       end
     end
 
+    defp assert_lab_context(route) do
+      assert Jarvis.Cognition.ModelIdentity.current?(route)
+
+      case Jarvis.Cognition.ModelIdentity.context_limit(route) do
+        {:ok, context} ->
+          IO.puts("Exact local context ceiling: #{context}")
+
+        {:error, _} ->
+          flunk("Local context metadata unavailable; stages #{inspect(lab_metadata_health())}")
+      end
+    end
+
+    defp lab_metadata_health do
+      Jarvis.Diagnostics.snapshot(1024)
+      |> Map.get("events", [])
+      |> Enum.filter(&(&1["event"] == "activity_lab" and &1["stage"] == "context_metadata"))
+      |> Enum.frequencies_by(&{&1["status"], &1["reason"], &1["count"]})
+    end
+
     defp await_lab(token, deadline) do
       assert {:ok, view} = H.ActivityLab.Session.snapshot(token)
 
@@ -389,7 +409,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
             statuses = Enum.frequencies_by(view.history, & &1.status)
 
             flunk(
-              "No published experiment result; dispositions #{inspect(statuses)}; counts #{inspect(view.counts)}"
+              "No published experiment result; dispositions #{inspect(statuses)}; counts #{inspect(view.counts)}; metadata #{inspect(lab_metadata_health())}"
             )
           end
 

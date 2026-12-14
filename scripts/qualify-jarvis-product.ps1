@@ -37,8 +37,15 @@ try {
         $_.name -ceq $model -and $_.digest -ceq $digest -and $_.size -gt 0 -and !$_.remote_host -and !$_.remote_model
     })
     if ($matches.Count -ne 1) { throw 'Pinned local model is missing or changed.' }
-    $info = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/show' -Method Post -ContentType 'application/json' -Body (@{model=$model} | ConvertTo-Json -Compress) -TimeoutSec 5 -MaximumRedirection 0
+    $show = Invoke-WebRequest -Uri 'http://127.0.0.1:11434/api/show' -Method Post -UseBasicParsing -ContentType 'application/json' -Body (@{model=$model;verbose=$false} | ConvertTo-Json -Compress) -TimeoutSec 8 -MaximumRedirection 0
+    $info = $show.Content | ConvertFrom-Json
     if ($info.remote_host -or $info.remote_model) { throw 'Remote inference is prohibited.' }
+    $lengths = @($info.model_info.PSObject.Properties | Where-Object {
+        $_.Name -like '*.context_length' -and $_.Value -is [ValueType] -and $_.Value -gt 0
+    } | ForEach-Object { [long]$_.Value })
+    $chunked = [string]$show.Headers['Transfer-Encoding'] -match 'chunked'
+    $replyBytes = [Text.Encoding]::UTF8.GetByteCount([string]$show.Content)
+    Write-Host "Ollama metadata: HTTP $($show.StatusCode); chunked=$chunked; bytes=$replyBytes; advertised context=$($lengths -join ',')"
     Write-Host "Qualified local model: $model"
     $runtime = Join-Path $root 'out\dev-runtime'
     $mix = Join-Path $runtime 'elixir\bin\mix.bat'
