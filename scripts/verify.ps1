@@ -25,7 +25,7 @@ try {
     $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
     $objects = Join-Path $root 'out\verify-objects'
     [void](New-Item -ItemType Directory -Force -Path $objects)
-    $compile = 'cl /nologo /TC /std:c17 /W4 /WX /DUNICODE /D_UNICODE /Foout\\verify-objects\\ /Feout\capture-wake-check.exe tests\capture_wake_check.c vendor\yyjson\yyjson.c /link user32.lib gdi32.lib advapi32.lib wtsapi32.lib shell32.lib'
+    $compile = 'cl /nologo /TC /std:c17 /W4 /WX /DUNICODE /D_UNICODE /Foout\\verify-objects\\ /Feout\capture-wake-check.exe tests\capture_wake_check.c src\replay.c vendor\yyjson\yyjson.c /link user32.lib gdi32.lib advapi32.lib wtsapi32.lib shell32.lib bcrypt.lib winsqlite3.lib'
     & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $compile)
     if ($LASTEXITCODE) { throw 'Native capture fixture did not compile.' }
     $signConfig = Join-Path $env:USERPROFILE '.config\menu-nook\development-signing.json'
