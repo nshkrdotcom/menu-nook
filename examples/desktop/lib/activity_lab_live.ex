@@ -197,20 +197,24 @@ if Mix.target() == :host do
         <section :if={!@view} id="lab-unavailable" role="status">
           <h2>Waiting for authorization</h2><p>No private evidence is delivered until the current unlocked, armed desktop binding is verified.</p>
         </section>
-        <div :if={@view} id="lab-view" data-run={@view.run} data-revision={@view.revision}>
+        <div :if={@view} id="lab-view" data-run={@view.run} data-revision={@view.revision} data-mode={@view.mode}>
           <section id="lab-now">
             <h2>Now</h2>
             <dl class="metrics">
               <div><dt>Mode</dt><dd>{label(@view.mode)}</dd></div>
               <div><dt>Status</dt><dd>{label(@view.status)}</dd></div>
+              <div :if={@view.playback_end} id="lab-playback-outcome"><dt>Playback outcome</dt><dd data-outcome={@view.playback_end}>{label(@view.playback_end)}</dd></div>
               <div><dt>Native state</dt><dd>{label(@view.health[:state])}</dd></div>
               <div><dt>Recorder</dt><dd>{label(get_in(@view.health, [:replay, :state]))}</dd></div>
               <div><dt>Reader</dt><dd>{label(@view.reader[:status])}</dd></div>
+              <div><dt>Baseline</dt><dd>{label(@view.reader[:baseline])}</dd></div>
               <div><dt>Scenario</dt><dd>{label(@view.scenario[:status])}</dd></div>
               <div><dt>Pending / running</dt><dd>{length(@view.pending)} / {if @view.running, do: 1, else: 0}</dd></div>
               <div><dt>Measured / simulated read</dt><dd>{@view.counts[:measured_read] || 0} / {@view.counts[:simulated_read] || 0}</dd></div>
             </dl>
-            <p>Current measured window: {case Enum.find(Enum.reverse(@view.timeline), &(&1.kind == :focus)) do nil -> "unknown"; row -> evidence_label(row) end}</p>
+            <p>Latest measured focus observation (not a current-window guarantee): {case Enum.find(Enum.reverse(@view.timeline), &(&1.kind == :focus)) do nil -> "unknown"; row -> evidence_label(row) end}</p>
+            <p id="lab-retained-span">Retained page timestamps: {time(@view.reader[:earliest_us])} – {time(@view.reader[:latest_us])} UTC. This span may contain gaps.</p>
+            <p :if={@view.from_us}>Selected range: {time(@view.from_us)} – {time(@view.to_us)} UTC (1x).</p>
             <form phx-submit="playback" id="lab-playback-form">
               <label>From (UTC ISO 8601) <input name="from" placeholder="2026-01-01T12:00:00Z" required maxlength="40" /></label>
               <label>To (UTC ISO 8601) <input name="to" placeholder="2026-01-01T12:01:00Z" required maxlength="40" /></label>

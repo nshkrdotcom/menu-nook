@@ -313,6 +313,94 @@ static BOOL random_id(char id[33])
     id[32] = 0;
     return TRUE;
 }
+/* Stopped-pair owner operation. The caller holds the tray singleton and
+   exclusive profile lock. Inspect actual recorded UTC values, not estimated
+   page bounds: small wall-clock corrections can occur inside a page. A page
+   containing any observation in [from,to) is replaced atomically by a gap.
+   No journal, alternate writer, backup, or schema migration is involved. */
+static uint64_t read_le64(const BYTE *p)
+{
+    uint64_t result=0;
+    for (unsigned i=0;i<8;++i) result|=(uint64_t)p[i]<<(8*i);
+    return result;
+}
+typedef struct { uint64_t first,last,count; BOOL selected; } ForgetSpan;
+static void forget_observation(ForgetSpan *span,uint64_t utc,BOOL measured,uint64_t from,uint64_t to)
+{
+    if (utc<span->first) span->first=utc;
+    if (utc>span->last) span->last=utc;
+    if (measured) ++span->count;
+    if (utc>=from && utc<to) span->selected=TRUE;
+}
+static BOOL forget_page(sqlite3_stmt *page,sqlite3_stmt *windows,ForgetSpan *span,uint64_t from,uint64_t to)
+{
+    sqlite3_int64 id=sqlite3_column_int64(page,0);
+    uint64_t first=(uint64_t)sqlite3_column_int64(page,1),last=(uint64_t)sqlite3_column_int64(page,2);
+    int mice=sqlite3_column_int(page,4),count=sqlite3_column_int(page,5),bytes=sqlite3_column_int(page,6);
+    const BYTE *payload=sqlite3_column_blob(page,7);
+    if (sqlite3_column_int(page,3)!=1 || mice<0 || count<0 || mice>(int)BATCH || count>(int)BATCH ||
+        mice+count>(int)BATCH || !first || last<first || last-first+1!=(uint64_t)(mice+count) ||
+        bytes!=mice*(int)PACKED || sqlite3_column_bytes(page,7)!=bytes || (bytes && !payload)) return FALSE;
+    *span=(ForgetSpan){UINT64_MAX,0,0,FALSE};
+    for (int i=0;i<mice;++i) forget_observation(span,read_le64(payload+(size_t)i*PACKED+16),TRUE,from,to);
+    if (count) {
+        if (sqlite3_reset(windows)!=SQLITE_OK || sqlite3_bind_int64(windows,1,id)!=SQLITE_OK) return FALSE;
+        int step,seen=0;
+        while ((step=sqlite3_step(windows))==SQLITE_ROW) {
+            uint64_t utc=(uint64_t)sqlite3_column_int64(windows,0);
+            int kind=sqlite3_column_int(windows,1);
+            forget_observation(span,utc,kind<(int)BASE_BEGIN || kind==(int)DISPLAY_CHANGE,from,to);
+            ++seen;
+        }
+        if (step!=SQLITE_DONE || seen!=count) return FALSE;
+    }
+    return span->first!=UINT64_MAX;
+}
+BOOL replay_forget_range(const WCHAR *path,const char *identity,uint64_t from,uint64_t to)
+{
+    sqlite3 *db=NULL; sqlite3_stmt *check=NULL,*pages=NULL,*windows=NULL,*mark=NULL;
+    char name[MAX_PATH*4]; BOOL ok=FALSE;
+    if (!from || from>=to || to>(uint64_t)INT64_MAX ||
+        !WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,path,-1,name,sizeof(name),NULL,NULL) ||
+        sqlite3_open_v2(name,&db,SQLITE_OPEN_READWRITE,NULL)!=SQLITE_OK) goto finish;
+    check=prepare(db,"SELECT profile,format FROM identity");
+    if (!check || sqlite3_step(check)!=SQLITE_ROW) goto finish;
+    const unsigned char *stored=sqlite3_column_text(check,0);
+    if (!stored || strcmp((const char *)stored,identity) || sqlite3_column_int(check,1)!=1 || sqlite3_step(check)!=SQLITE_DONE) goto finish;
+    sqlite3_finalize(check); check=NULL;
+    if (!sql(db,"PRAGMA foreign_keys=ON;PRAGMA busy_timeout=1000;PRAGMA secure_delete=ON;BEGIN IMMEDIATE;CREATE TEMP TABLE forgotten(page INTEGER PRIMARY KEY,first_us INTEGER,last_us INTEGER,known_count INTEGER)")) goto finish;
+    pages=prepare(db,"SELECT p.id,p.first_seq,p.last_seq,p.format,p.mouse_count,p.window_count,p.bytes,p.mouse FROM page p WHERE NOT EXISTS(SELECT 1 FROM gap g WHERE g.page=p.id) ORDER BY p.id");
+    windows=prepare(db,"SELECT utc_us,kind FROM window_event WHERE page=? ORDER BY seq");
+    mark=prepare(db,"INSERT INTO forgotten VALUES(?,?,?,?)");
+    if (!pages || !windows || !mark) goto finish;
+    int step;
+    while ((step=sqlite3_step(pages))==SQLITE_ROW) {
+        ForgetSpan span;
+        if (!forget_page(pages,windows,&span,from,to)) goto finish;
+        if (span.selected) {
+            if (sqlite3_reset(mark)!=SQLITE_OK || sqlite3_bind_int64(mark,1,sqlite3_column_int64(pages,0))!=SQLITE_OK ||
+                sqlite3_bind_int64(mark,2,(sqlite3_int64)span.first)!=SQLITE_OK || sqlite3_bind_int64(mark,3,(sqlite3_int64)span.last)!=SQLITE_OK ||
+                sqlite3_bind_int64(mark,4,(sqlite3_int64)span.count)!=SQLITE_OK || sqlite3_step(mark)!=SQLITE_DONE) goto finish;
+        }
+    }
+    if (step!=SQLITE_DONE) goto finish;
+    sqlite3_finalize(pages); pages=NULL;
+    sqlite3_finalize(windows); windows=NULL;
+    sqlite3_finalize(mark); mark=NULL;
+    ok=sql(db,
+        "INSERT INTO gap(page,first_seq,last_seq,first_us,last_us,known_count,reason) "
+        "SELECT p.id,p.first_seq,p.last_seq,f.first_us,f.last_us,f.known_count,'owner_forgotten' FROM page p JOIN forgotten f ON f.page=p.id;"
+        "DELETE FROM window_event WHERE page IN (SELECT page FROM forgotten);"
+        "UPDATE page SET mouse_count=0,window_count=0,bytes=0,mouse=X'' WHERE id IN (SELECT page FROM forgotten);"
+        "COMMIT");
+    if (ok) (void)sqlite3_wal_checkpoint_v2(db,NULL,SQLITE_CHECKPOINT_TRUNCATE,NULL,NULL);
+finish:
+    sqlite3_finalize(check); sqlite3_finalize(pages); sqlite3_finalize(windows); sqlite3_finalize(mark);
+    if (db && !ok) (void)sql(db,"ROLLBACK");
+    sqlite3_close(db);
+    return ok;
+}
+
 static BOOL open_db(sqlite3 **db)
 {
     char path[MAX_PATH * 4];
@@ -320,8 +408,15 @@ static BOOL open_db(sqlite3 **db)
     BOOL fresh=!GetFileAttributesExW(database,GetFileExInfoStandard,&info) || (!info.nFileSizeHigh && !info.nFileSizeLow);
     if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, database, -1, path, sizeof(path), NULL, NULL) ||
         sqlite3_open_v2(path, db, SQLITE_OPEN_READWRITE | (fresh?SQLITE_OPEN_CREATE:0), NULL) != SQLITE_OK) return FALSE;
+    /* A rollback during first initialization can leave a valid, nonempty
+       SQLite file with no schema. Finish initialization only if it is empty;
+       a foreign or partially populated database is never replaced. */
+    sqlite3_stmt *objects=prepare(*db,"SELECT count(*) FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'");
+    if (!objects) return FALSE;
+    BOOL empty=sqlite3_step(objects)==SQLITE_ROW && sqlite3_column_int64(objects,0)==0;
+    sqlite3_finalize(objects);
     /* Check existing identity before any DDL or recovery metadata write. */
-    if (fresh) {
+    if (empty) {
         if (!sql(*db,"PRAGMA auto_vacuum=INCREMENTAL") || !sql(*db,settings) || !sql(*db,"BEGIN IMMEDIATE") || !sql(*db,schema)) return FALSE;
         sqlite3_stmt *insert=prepare(*db,"INSERT INTO identity VALUES(?,1)");
         if (!insert) return FALSE;
@@ -464,7 +559,7 @@ static BOOL window_row(sqlite3 *db, Writer *w, uint64_t page, const Report *r)
                 int cap = n > 65536 ? 65537 : n + 2;
                 WCHAR *wide = calloc((size_t)cap,sizeof(WCHAR));
                 title = calloc(65537,1);
-                if (!wide || !title) status = "metadata_unavailable";
+                if (!wide || !title) { status="metadata_unavailable"; free(title); title=NULL; }
                 else {
                     SetLastError(0);
                     int got = GetWindowTextW(r->window,wide,cap);
@@ -478,10 +573,23 @@ static BOOL window_row(sqlite3 *db, Writer *w, uint64_t page, const Report *r)
                     if (!strcmp(status,"title_timeout") || !strcmp(status,"title_inaccessible")) { free(title); title=NULL; }
                     else {
                         int chars = got;
+                        if (got == cap-1 && chars && wide[chars-1]>=0xd800 && wide[chars-1]<=0xdbff) --chars;
                         int bytes = WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide,chars,NULL,0,NULL,NULL);
                         if (bytes > 65536 || n > 65536 || got == cap-1) status = "title_truncated";
-                        while (bytes > 65536 && chars > 0) { chars /= 2; bytes = WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide,chars,NULL,0,NULL,NULL); }
-                        if (chars && !WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide,chars,title,65536,NULL,NULL)) status = "title_inaccessible";
+                        if (bytes > 65536) {
+                            int used=0,limit=0;
+                            while (limit<chars) {
+                                unsigned c=wide[limit];
+                                int units=1,need=c<0x80?1:c<0x800?2:3;
+                                if (c>=0xd800 && c<=0xdbff) { units=2; need=4; }
+                                if (used+need>65536 || limit+units>chars) break;
+                                used+=need; limit+=units;
+                            }
+                            chars=limit;
+                        }
+                        if (chars && (!bytes || (!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide,chars,title,65536,NULL,NULL)))) {
+                            status="title_inaccessible"; free(title); title=NULL;
+                        }
                     }
                 }
                 if (wide) SecureZeroMemory(wide,(size_t)cap*sizeof(WCHAR));
@@ -594,16 +702,24 @@ static BOOL maintain(sqlite3 *db, Writer *w)
         w->last_maintenance = GetTickCount64();
         w->freelist_bytes=pragma_integer(db,"PRAGMA freelist_count")*pragma_integer(db,"PRAGMA page_size");
         uint64_t cutoff = utc_now() - DAYS_US;
-        /* Only prune to a complete, uninterrupted baseline or a later
-           recording. Never strand a dependent window delta at the prefix. */
+        /* Choose the retained baseline once per recording, not once per page.
+           At age expiry keep the last complete baseline at/before the cutoff.
+           Under pressure use the newest complete baseline. Whole old closed
+           recordings can be discarded. All deletion is bounded by page count. */
         sqlite3_stmt *s = prepare(db,
-            "DELETE FROM page WHERE id IN (SELECT p.id FROM page p WHERE "
-            "(p.utc_us<? OR ?) AND (EXISTS(SELECT 1 FROM recording r WHERE r.id=p.recording AND r.ended_us IS NOT NULL AND NOT EXISTS(SELECT 1 FROM page tail WHERE tail.recording=r.id AND tail.utc_us>=?)) OR "
-            "p.id < COALESCE((SELECT MAX(b.page) FROM window_event b JOIN page bp ON bp.id=b.page "
-            "WHERE bp.recording=p.recording AND b.kind=65536 AND EXISTS(SELECT 1 FROM window_event e JOIN page ep ON ep.id=e.page "
-            "WHERE ep.recording=bp.recording AND e.kind=65538 AND e.seq>b.seq AND NOT EXISTS(SELECT 1 FROM window_event x JOIN page xp ON xp.id=x.page WHERE xp.recording=bp.recording AND x.seq>b.seq AND x.seq<e.seq AND x.kind IN (65536,65542)) AND NOT EXISTS(SELECT 1 FROM gap g JOIN page gp ON gp.id=g.page "
-            "WHERE gp.recording=bp.recording AND g.first_seq BETWEEN b.seq AND e.seq AND g.reason<>'excluded_context'))),0)) ORDER BY p.id LIMIT 256)");
-        if (s) { integer(s,1,cutoff); integer(s,2,w->bytes>=BUDGET-16*1024*1024 || w->free_bytes<FLOOR+64*1024*1024); integer(s,3,cutoff); (void)done(s); }
+            "WITH limits AS (SELECT r.id,CASE WHEN r.ended_us IS NOT NULL AND (?1 OR NOT EXISTS(SELECT 1 FROM page tail WHERE tail.recording=r.id AND tail.utc_us>=?2)) THEN 9223372036854775807 ELSE "
+            "COALESCE((SELECT b.page FROM window_event b JOIN page bp ON bp.id=b.page "
+            "WHERE bp.recording=r.id AND b.kind=65536 AND (?1 OR b.utc_us<=?2) "
+            "AND EXISTS(SELECT 1 FROM window_event e JOIN page ep ON ep.id=e.page WHERE ep.recording=r.id AND e.kind=65538 AND e.page>=b.page AND e.seq>b.seq AND (?1 OR e.utc_us<=?2) "
+            "AND NOT EXISTS(SELECT 1 FROM window_event x JOIN page xp ON xp.id=x.page WHERE xp.recording=r.id AND x.page BETWEEN b.page AND e.page AND x.seq>b.seq AND x.seq<e.seq AND x.kind IN (65536,65539,65542)) "
+            "AND NOT EXISTS(SELECT 1 FROM gap g JOIN page gp ON gp.id=g.page WHERE gp.recording=r.id AND g.page BETWEEN b.page AND e.page AND g.last_seq>=b.seq AND g.first_seq<=e.seq AND g.reason<>'excluded_context')) "
+            "ORDER BY b.page DESC,b.seq DESC LIMIT 1),0) END AS boundary FROM recording r "
+            "WHERE ?1 OR EXISTS(SELECT 1 FROM page old WHERE old.recording=r.id AND old.utc_us<?2)) "
+            "DELETE FROM page WHERE id IN (SELECT p.id FROM page p JOIN limits l ON l.id=p.recording WHERE p.id<l.boundary ORDER BY p.id LIMIT 256)");
+        if (s) {
+            integer(s,1,w->bytes>=BUDGET-16*1024*1024 || w->free_bytes<FLOOR+64*1024*1024);
+            integer(s,2,cutoff); (void)done(s);
+        }
         (void)sql(db,"DELETE FROM recording WHERE ended_us IS NOT NULL AND NOT EXISTS(SELECT 1 FROM page WHERE recording=recording.id);PRAGMA incremental_vacuum(256)");
         (void)sqlite3_wal_checkpoint_v2(db,NULL,SQLITE_CHECKPOINT_PASSIVE,&w->wal,&w->checkpointed);
         if (w->wal >= 0 && w->wal == w->checkpointed && file_size(L"-wal") > 64ULL*1024*1024)

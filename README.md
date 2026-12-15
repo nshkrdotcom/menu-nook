@@ -142,7 +142,13 @@ inference outcomes. A hidden tab is not an inference failure.
 shows first blocked stage and current progress; use `-History -From <UTC> -To
 <UTC> -Attempt <id>` for bounded saved inspection. History is two 64 MiB files
 with a 6 KiB/30-second rollup budget. `scripts/forget-replay.ps1 -ConfirmForgetAll`
-forgets the independent store with both processes stopped. Do not copy the store,
+forgets the independent store with both processes stopped. To forget a selected
+UTC range, stop both processes and use `-ConfirmForgetRange -From <UTC> -To <UTC>`;
+every intersecting page is removed in full and replaced by a content-free gap.
+No journal data is changed. Live review displays incomplete baseline status while
+continuing to consume committed observations. Historical playback starts its 1x
+clock after reconstructing its baseline, and shows its terminal outcome separately
+from model settlement. Do not copy the store,
 WAL, private data or history into a source archive.
 
 For current-format local-model qualification run

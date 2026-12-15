@@ -991,7 +991,7 @@ static BOOL replay_location(const WCHAR *dir, WCHAR path[MAX_PATH], char identit
 
 /* Explicit stopped-pair forget. Hold the same singleton and profile file
    handles used by the installed pair; no second running SQLite writer. */
-static BOOL replay_reset(const WCHAR *dir)
+static BOOL replay_forget(const WCHAR *dir, BOOL all, uint64_t from, uint64_t to)
 {
     HANDLE tray=CreateMutexW(NULL,FALSE,L"Local\\MenuNook.36d5ac08-a0ce-4fe7-9fe3-8e489e38afa3");
     DWORD exists=GetLastError();
@@ -1011,7 +1011,8 @@ static BOOL replay_reset(const WCHAR *dir)
             !(info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY));
     }
     if (ok) ok=replay_location(dir,path,identity,FALSE);
-    if (ok) {
+    if (ok && !all) ok=replay_forget_range(path,identity,from,to);
+    else if (ok) {
         const WCHAR *suffixes[]={L"",L"-wal",L"-shm",L"-journal"};
         for (unsigned i=0;i<ARRAYSIZE(suffixes);++i) {
             WCHAR file[MAX_PATH];
@@ -1020,6 +1021,7 @@ static BOOL replay_reset(const WCHAR *dir)
         }
     }
     if (lock!=INVALID_HANDLE_VALUE) CloseHandle(lock);
+    SecureZeroMemory(identity,sizeof(identity));
     CloseHandle(tray); return ok;
 }
 
@@ -1674,6 +1676,20 @@ done:
     return ok ? 0 : 1;
 }
 
+static BOOL replay_utc(const WCHAR *value,uint64_t *out)
+{
+    uint64_t result=0;
+    if (!*value) return FALSE;
+    for (;*value;++value) {
+        if (*value<L'0' || *value>L'9') return FALSE;
+        unsigned digit=(unsigned)(*value-L'0');
+        if (result>(UINT64_MAX-digit)/10) return FALSE;
+        result=result*10+digit;
+    }
+    *out=result;
+    return result>0 && result<=INT64_MAX;
+}
+
 int jarvis_native_helper(int argc, WCHAR **argv)
 {
     WCHAR checked[MAX_PATH];
@@ -1684,7 +1700,11 @@ int jarvis_native_helper(int argc, WCHAR **argv)
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-profile-lock")) return hold_profile(argv[2]);
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-exchange")) return exchange(FALSE, argv[2]);
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-observe")) return exchange(TRUE, argv[2]);
-    if (argc == 3 && !wcscmp(argv[1], L"--jarvis-replay-reset")) return ok_result(replay_reset(argv[2]));
+    if (argc == 3 && !wcscmp(argv[1], L"--jarvis-replay-reset")) return ok_result(replay_forget(argv[2],TRUE,0,0));
+    if (argc == 5 && !wcscmp(argv[1], L"--jarvis-replay-forget-range")) {
+        uint64_t from,to;
+        return ok_result(replay_utc(argv[3],&from) && replay_utc(argv[4],&to) && from<to && replay_forget(argv[2],FALSE,from,to));
+    }
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-replay-check")) {
         WCHAR path[MAX_PATH]; char identity[65];
         if (!replay_location(argv[2],path,identity,FALSE)) return 1;

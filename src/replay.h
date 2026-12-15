@@ -5,6 +5,7 @@
 /* Only typed mouse and window observations can enter this module. */
 BOOL replay_start(const WCHAR *path, const char *profile_id, const char *boot);
 void replay_stop(void);
+BOOL replay_forget_range(const WCHAR *path, const char *profile_id, uint64_t from, uint64_t to);
 void replay_unavailable(void);
 BOOL replay_known_window(HWND hwnd);
 void replay_authority(uint64_t epoch);

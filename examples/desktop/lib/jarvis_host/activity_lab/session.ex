@@ -20,6 +20,8 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   def ingest(run, kind, rows, health),
     do: GenServer.call(__MODULE__, {:ingest, run, kind, rows, health}, 10_000)
 
+  def playback_ready(run), do: GenServer.call(__MODULE__, {:playback_ready, run})
+
   def playback_finished(run, reason),
     do: GenServer.cast(__MODULE__, {:playback_finished, self(), run, reason})
 
@@ -50,6 +52,9 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       gate: nil,
       run: nil,
       mode: :idle,
+      playback_end: nil,
+      playback_finished_us: nil,
+      measured_recording: nil,
       seed: nil,
       started_mono: nil,
       started_utc: nil,
@@ -129,9 +134,9 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
         from_us: from,
         to_us: to,
         seed: seed,
-        started_mono: mono(),
+        started_mono: if(mode == :live, do: mono()),
         started_utc: from || utc(),
-        status: :starting,
+        status: if(mode == :playback, do: :preparing_playback, else: :starting),
         revision: s.revision + 1
     }
   end
@@ -151,7 +156,8 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   @impl true
   def handle_call({:credit, kind}, {pid, _}, s) do
     reply =
-      if producer?(kind, pid) and not is_nil(s.binding) and s.mode in [:live, :playback] do
+      if producer?(kind, pid) and accepting?(s) and
+           (kind == :replay or is_integer(s.started_mono)) do
         {:ok,
          Map.take(s, [:run, :binding, :mode, :seed, :started_mono, :started_utc, :from_us, :to_us])}
       else
@@ -159,6 +165,23 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       end
 
     {:reply, reply, s}
+  end
+
+  # A selected range does not start its clock until the reader has rebuilt
+  # the committed starting context. The fictional source shares that clock.
+  def handle_call({:playback_ready, run}, {pid, _}, s) do
+    s = refresh(s)
+
+    if producer?(:replay, pid) and run == s.run and s.mode == :playback do
+      next =
+        if is_nil(s.started_mono),
+          do: %{s | started_mono: mono(), status: :playback, revision: s.revision + 1},
+          else: s
+
+      {:reply, {:ok, next.started_mono}, report(next)}
+    else
+      {:reply, {:error, :stale}, s}
+    end
   end
 
   def handle_call({:ingest, run, kind, rows, health}, {pid, _}, s) do
@@ -358,7 +381,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     if producer?(:replay, pid) do
       next =
         seal(s, :playback_end)
-        |> Map.merge(%{mode: :playback_done, status: reason})
+        |> complete_playback(reason)
         |> dispatch()
         |> report()
 
@@ -425,6 +448,17 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
 
   def handle_info(_, s), do: {:noreply, s}
 
+  defp complete_playback(s, reason) do
+    %{
+      s
+      | mode: :playback_done,
+        playback_end: reason,
+        playback_finished_us: if(reason == :playback_complete, do: s.to_us, else: display_now(s)),
+        reader: Map.put(s.reader, :status, reason),
+        revision: s.revision + 1
+    }
+  end
+
   defp collect(row, s) do
     if valid_row?(row) do
       s = prepare_context(s, row)
@@ -463,7 +497,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   end
 
   defp remember_context(s, %{origin: :measured, kind: kind, subject: id, recording: rec} = row)
-       when kind in [:window, :focus, :baseline_window] and is_integer(id) do
+       when kind in [:window, :focus, :baseline_window] and is_integer(id) and id > 0 do
     context = Map.put(s.context, {rec, id}, row)
 
     context =
@@ -582,7 +616,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
         | history: [entry | s.history],
           last_publication: publication,
           last_summary: summary,
-          status: if(s.mode == :playback_done, do: s.status, else: status),
+          status: status,
           revision: s.revision + 1
       },
       status
@@ -662,8 +696,11 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     Enum.reverse(kept)
   end
 
-  defp display_now(%{mode: mode, started_mono: m, started_utc: u})
-       when mode in [:playback, :playback_done] and is_integer(m), do: u + max(0, mono() - m)
+  defp display_now(%{mode: :playback_done, playback_finished_us: us}), do: us
+
+  defp display_now(%{mode: :playback, started_mono: m, from_us: from, to_us: to}) do
+    if is_integer(m), do: min(to, from + max(0, mono() - m)), else: from
+  end
 
   defp display_now(_), do: utc()
 
@@ -716,6 +753,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
 
     H.DesktopTrace.lab_sample(:session, %{
       status: s.status,
+      playback_end: s.playback_end,
       run: s.run,
       mode: s.mode,
       revision: s.revision,
@@ -743,22 +781,40 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   end
 
   defp view(s) do
+    health = H.DesktopTrace.snapshot()
+    reader = get_in(health, [:lab, :reader]) || %{}
+    scenario = get_in(health, [:lab, :scenario]) || %{}
+
     %{
+      playback_end: s.playback_end,
+      from_us: s.from_us,
+      to_us: s.to_us,
       run: s.run,
       mode: s.mode,
       revision: s.revision,
       seed: s.seed,
       status: s.status,
-      reader: s.reader,
-      scenario: s.scenario,
+      reader: producer_view(s.reader, reader, s.run, s.playback_end),
+      scenario: producer_view(s.scenario, scenario, s.run, nil),
       counts: s.counts,
       omissions: s.omissions,
       timeline: Enum.take(s.current ++ s.recent, 128) |> Core.order(),
       history: s.history,
       pending: Enum.map(s.pending, &Map.drop(&1, [:packet, :expectation])),
       running: if(s.running, do: Map.drop(s.running, [:packet, :expectation])),
-      health: H.DesktopTrace.snapshot()
+      health: health
     }
+  end
+
+  # Polling/idle reader transitions do not require a synthetic ingest just
+  # to make health current. Never display another run's producer state.
+  defp producer_view(saved, %{run: run} = latest, run, terminal) do
+    merged = Map.merge(saved, latest)
+    if terminal, do: Map.put(merged, :status, terminal), else: merged
+  end
+
+  defp producer_view(saved, _, _, terminal) do
+    if terminal, do: Map.put(saved, :status, terminal), else: saved
   end
 
   defp accepting?(s), do: not is_nil(s.binding) and s.mode in [:live, :playback]
@@ -787,9 +843,30 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   defp valid_range?(_, _, _), do: false
 
   defp prepare_context(s, row) do
+    s = recording_boundary(s, row)
     s = if Core.boundary?(row), do: advance_boundary(s, row), else: s
     remember_context(s, row)
   end
+
+  defp recording_boundary(s, %{origin: :measured, recording: recording}) do
+    if s.measured_recording && s.measured_recording != recording do
+      s = seal(s, :recording_boundary)
+
+      %{
+        s
+        | measured_recording: recording,
+          context: %{},
+          context_bytes: 0,
+          prior: nil,
+          boundary: s.boundary + 1,
+          coverage: s.coverage + 1
+      }
+    else
+      %{s | measured_recording: recording}
+    end
+  end
+
+  defp recording_boundary(s, _), do: s
 
   defp advance_boundary(s, row) do
     s = seal(s, Lab.Pending.boundary_reason(row))

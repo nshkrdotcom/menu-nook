@@ -64,6 +64,9 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
        baseline_seq: nil,
        seeded: false,
        native_progress: %{},
+       earliest_us: nil,
+       latest_us: nil,
+       progress_at: nil,
        reconstructed: 0
      }}
   end
@@ -128,7 +131,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
 
       {:error, reason} ->
         if credit.mode == :playback, do: Session.playback_finished(credit.run, reason)
-        {report(s, reason), @idle}
+        {report(refresh_progress(s, credit), reason), 250}
     end
   end
 
@@ -155,19 +158,19 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
   end
 
   defp step(s, credit) do
+    s = refresh_progress(s, credit)
+
     case next_page(s.db, s.cursor, credit, s.initial_high) do
-      {:ok, page, progress} ->
-        accept_page(s, credit, page, progress)
+      {:ok, page} ->
+        accept_page(s, credit, page)
 
-      {:empty, progress} ->
-        next = update_progress(s, progress)
-
+      :empty ->
         if credit.mode == :live do
-          {report(next, :caught_up), @idle}
+          {report(s, live_status(s, :caught_up)), @idle}
         else
           # Exhaustion of the frozen cursor is not evidence that the selected
           # range was covered. In particular, a crash tail may be unknown.
-          finish_playback(next, credit, :range_unavailable)
+          finish_playback(s, credit, :range_unavailable)
         end
 
       {:error, reason} ->
@@ -176,9 +179,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
     end
   end
 
-  defp accept_page(s, credit, page, progress) do
-    s = update_progress(s, progress)
-
+  defp accept_page(s, credit, page) do
     cond do
       missing_page?(s, page) ->
         missing_coverage(s, credit, page)
@@ -198,10 +199,10 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
     next = %{s | cursor: page.id}
 
     if page.id == s.initial_high do
-      context = baseline_rows(next, page.utc, page.first_mono)
+      context = if next.baseline == :complete, do: baseline_rows(next), else: []
 
-      case publish(next, credit, context, :baseline_ready, 0) do
-        {:ok, n} -> {%{n | seeded: true}, 0}
+      case publish(next, credit, context, live_status(next, :baseline_ready), 0) do
+        {:ok, n} -> {%{n | seeded: n.baseline == :complete}, 0}
         :stale -> {reset(s, nil), @idle}
       end
     else
@@ -210,7 +211,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
   end
 
   defp deliver_page(s, %{mode: :live} = credit, page, rows) do
-    case publish(s, credit, rows, :reading, 0) do
+    case publish(s, credit, rows, live_status(s, :reading), 0) do
       {:ok, next} -> {%{next | cursor: page.id}, 0}
       :stale -> {reset(s, nil), @idle}
     end
@@ -264,6 +265,17 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
     end
   end
 
+  # A quiet covered range still has a starting state. The end witness is
+  # not itself emitted into the requested range.
+  defp plan_playback(%{seeded: false, baseline: :complete} = s, credit, page, [], :playback_complete) do
+    with {:ok, s} <- start_playback(s, credit),
+         {:ok, next} <- publish(s, credit, baseline_rows(s), :baseline_ready, 0) do
+      finish_page(%{next | seeded: true}, credit, page.id, :playback_complete)
+    else
+      _ -> {reset(s, nil), @idle}
+    end
+  end
+
   defp plan_playback(s, credit, page, [], terminal),
     do: finish_page(s, credit, page.id, terminal)
 
@@ -272,14 +284,30 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
        do: finish_playback(s, credit, :range_unavailable)
 
   defp plan_playback(s, credit, page, selected, terminal) do
+    case start_playback(s, credit) do
+      {:ok, started} -> schedule_playback(started, credit, page, selected, terminal)
+      _ -> {reset(s, nil), @idle}
+    end
+  end
+
+  defp start_playback(%{playback_start: start} = s, _) when is_integer(start), do: {:ok, s}
+
+  defp start_playback(s, credit) do
+    case Session.playback_ready(credit.run) do
+      {:ok, start} -> {:ok, %{s | playback_start: start}}
+      error -> error
+    end
+  end
+
+  defp schedule_playback(s, credit, page, selected, terminal) do
     first = hd(selected)
 
     anchor =
       if s.seeded,
         do: s.source_start,
-        else: first.mono_us - max(0, first.utc_us - credit.from_us)
+        else: first.mono_us - (first.utc_us - credit.from_us)
 
-    context = if s.seeded, do: [], else: baseline_rows(s, credit.from_us, first.mono_us)
+    context = if s.seeded, do: [], else: baseline_rows(s)
 
     timed =
       Enum.map(context, &Map.put(&1, :playback_offset, 0)) ++
@@ -331,8 +359,9 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
 
   defp apply_window(%{kind: :baseline_end}, s), do: s
   defp apply_window(%{kind: :gap, reason: "excluded_context"}, s), do: s
-  defp apply_window(%{kind: :baseline_partial}, s), do: %{s | baseline: :partial}
-  defp apply_window(%{kind: :gap}, s), do: %{s | baseline: :partial, windows: %{}}
+  defp apply_window(%{kind: :baseline_partial}, s), do: %{s | baseline: :partial, windows: %{}}
+  defp apply_window(%{kind: kind}, s) when kind in [:gap, :clock],
+    do: %{s | baseline: :partial, windows: %{}}
 
   defp apply_window(%{kind: :window, event: 0x8001, subject: id}, s),
     do: %{s | windows: Map.delete(s.windows, id)}
@@ -353,14 +382,42 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
 
   defp apply_window(_, s), do: s
 
-  defp baseline_rows(s, _utc, _mono), do: s.windows |> Map.values() |> Enum.sort_by(& &1.seq)
+  defp baseline_rows(s), do: s.windows |> Map.values() |> Enum.sort_by(& &1.seq)
 
-  defp update_progress(s, progress),
-    do: %{s | high: progress.high, lower: progress.lower, native_progress: progress.native}
+  defp live_status(%{baseline: :complete}, status), do: status
+  defp live_status(_, _), do: :waiting_baseline
+
+  # Progress is informational, not the source of the next page decision. Do
+  # not rescan the whole recording for min/max and writer metrics per page.
+  defp refresh_progress(s, credit) do
+    now = System.monotonic_time(:millisecond)
+
+    if is_nil(s.progress_at) or now - s.progress_at >= 1_000 do
+      case snapshot(s.db, fn -> progress(s.db, credit, s.initial_high) end) do
+        {:ok, p} ->
+          %{
+            s
+            | high: p.high,
+              lower: p.lower,
+              native_progress: p.native,
+              earliest_us: p.earliest_us,
+              latest_us: p.latest_us,
+              progress_at: now
+          }
+
+        _ -> s
+      end
+    else
+      s
+    end
+  end
 
   defp health(s, status, drift) do
     %{
       status: status,
+      run: s.run,
+      earliest_us: s.earliest_us,
+      latest_us: s.latest_us,
       cursor: s.cursor,
       high: s.high,
       lower: s.lower,
@@ -444,6 +501,9 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
         baseline_seq: nil,
         seeded: false,
         native_progress: %{},
+        earliest_us: nil,
+        latest_us: nil,
+        progress_at: nil,
         reconstructed: 0
     }
   end
@@ -493,19 +553,21 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
 
   defp initial_cursor(db, %{mode: :live, binding: {boot, epoch}}) do
     snapshot(db, fn ->
-      with {:ok, [[high]]} when is_integer(high) <-
+      with {:ok, [[recording, high]]} when is_integer(high) <-
              query(
                db,
-               "SELECT max(p.id) FROM page p JOIN recording r ON r.id=p.recording WHERE r.boot=? AND r.epoch=?",
+               "SELECT r.id,(SELECT id FROM page WHERE recording=r.id ORDER BY first_seq DESC LIMIT 1) AS high FROM recording r WHERE r.boot=? AND r.epoch=? AND high IS NOT NULL ORDER BY high DESC LIMIT 1",
                [boot, epoch]
-             ),
-           {:ok, [[low]]} when is_integer(low) <-
-             query(
-               db,
-               "SELECT max(b.page) FROM window_event b JOIN page p ON p.id=b.page JOIN recording r ON r.id=p.recording WHERE r.boot=? AND r.epoch=? AND b.kind=65536 AND EXISTS(SELECT 1 FROM window_event e JOIN page ep ON ep.id=e.page WHERE ep.recording=p.recording AND e.kind=65538 AND e.seq>b.seq AND e.page<=? AND NOT EXISTS(SELECT 1 FROM window_event x JOIN page xp ON xp.id=x.page WHERE xp.recording=p.recording AND x.seq>b.seq AND x.seq<e.seq AND x.kind IN (65536,65542)) AND NOT EXISTS(SELECT 1 FROM gap g JOIN page gp ON gp.id=g.page WHERE gp.recording=p.recording AND g.first_seq BETWEEN b.seq AND e.seq AND g.reason<>'excluded_context'))",
-               [boot, epoch, high]
              ) do
-        {:ok, low, high, nil, nil}
+        case complete_baseline(db, recording, high, nil) do
+          {:ok, low, seq} -> {:ok, low, high, nil, seq}
+          {:error, :no_baseline} ->
+            # New/partial recording: continue reading the committed tail
+            # without inventing a starting window map. A later complete
+            # enumeration repairs it; a missing baseline cannot blind live UI.
+            {:ok, high + 1, high, nil, nil}
+          error -> error
+        end
       else
         _ -> {:error, :waiting_baseline}
       end
@@ -513,6 +575,38 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
   end
 
   defp initial_cursor(db, %{mode: :playback} = credit), do: playback_cursor(db, credit)
+
+  # Restrict the indexed baseline/end/interrupt searches to this recording's
+  # page range. A gap overlapping either boundary also invalidates the seed.
+  defp complete_baseline(db, recording, high, before) do
+    sql = """
+    SELECT b.page,b.seq
+    FROM window_event b JOIN page p ON p.id=b.page
+    WHERE b.kind=65536 AND p.recording=?1 AND b.page<=?2
+      AND b.page>=(SELECT id FROM page WHERE recording=?1 ORDER BY first_seq LIMIT 1)
+      AND (?3 IS NULL OR b.utc_us<=?3)
+      AND EXISTS(
+        SELECT 1 FROM window_event e JOIN page ep ON ep.id=e.page
+        WHERE e.kind=65538 AND ep.recording=p.recording
+          AND e.page BETWEEN b.page AND ?2 AND e.seq>b.seq
+          AND (?3 IS NULL OR e.utc_us<=?3)
+          AND NOT EXISTS(
+            SELECT 1 FROM window_event x JOIN page xp ON xp.id=x.page
+            WHERE xp.recording=p.recording AND x.kind IN (65536,65539,65542)
+              AND x.page BETWEEN b.page AND e.page AND x.seq>b.seq AND x.seq<e.seq)
+          AND NOT EXISTS(
+            SELECT 1 FROM gap g JOIN page gp ON gp.id=g.page
+            WHERE gp.recording=p.recording AND g.page BETWEEN b.page AND e.page
+              AND g.last_seq>=b.seq AND g.first_seq<=e.seq AND g.reason<>'excluded_context'))
+    ORDER BY b.page DESC,b.seq DESC LIMIT 1
+    """
+
+    case query(db, sql, [recording, high, before]) do
+      {:ok, [[page, seq]]} -> {:ok, page, seq}
+      {:ok, []} -> {:error, :no_baseline}
+      _ -> {:error, :sqlite_read_failed}
+    end
+  end
 
   @doc false
   def playback_cursor(db, %{from_us: from}) do
@@ -523,15 +617,9 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
                "SELECT recording FROM page WHERE utc_us<=? ORDER BY utc_us DESC,id DESC LIMIT 1",
                [from]
              ),
-           {:ok, [[low, seq]]} when is_integer(low) and is_integer(seq) <-
-             query(
-               db,
-               "SELECT b.page,b.seq FROM window_event b JOIN page p ON p.id=b.page WHERE p.recording=? AND b.kind=65536 AND b.utc_us<=? AND EXISTS(SELECT 1 FROM window_event e JOIN page ep ON ep.id=e.page WHERE ep.recording=p.recording AND e.kind=65538 AND e.seq>b.seq AND e.utc_us<=? AND NOT EXISTS(SELECT 1 FROM window_event x JOIN page xp ON xp.id=x.page WHERE xp.recording=p.recording AND x.seq>b.seq AND x.seq<e.seq AND x.kind IN (65536,65542)) AND NOT EXISTS(SELECT 1 FROM gap g JOIN page gp ON gp.id=g.page WHERE gp.recording=p.recording AND g.first_seq BETWEEN b.seq AND e.seq AND g.reason<>'excluded_context')) ORDER BY b.page DESC,b.seq DESC LIMIT 1",
-               [recording, from, from]
-             ),
            {:ok, [[high]]} when is_integer(high) <-
              query(db, "SELECT max(id) FROM page", []),
-           true <- high >= low do
+           {:ok, low, seq} <- complete_baseline(db, recording, high, from) do
         {:ok, low, high, from, seq}
       else
         _ -> {:error, :range_unavailable}
@@ -827,7 +915,13 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
   defp accept_contiguous_page(s, credit, page) do
     rows = page.rows
     s = if s.recording != page.recording, do: %{s | windows: %{}, baseline: :waiting}, else: s
-    next = if credit.mode == :playback, do: s, else: Enum.reduce(rows, s, &apply_window/2)
+
+    reconstruction =
+      if page.id == s.baseline_page and is_integer(s.baseline_seq),
+        do: Enum.drop_while(rows, &(&1.seq < s.baseline_seq)),
+        else: rows
+
+    next = if credit.mode == :playback, do: s, else: Enum.reduce(reconstruction, s, &apply_window/2)
 
     next = %{
       next
@@ -848,7 +942,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
   end
 
   defp acquired_row?(row),
-    do: row.kind == :mouse or (row.kind in [:focus, :window] and row[:event] < 65_536)
+    do: row.kind in [:mouse, :display] or (row.kind in [:focus, :window] and row[:event] < 65_536)
 
   defp page_filter(%{mode: :live, binding: {boot, epoch}}, _),
     do: {"r.boot=? AND r.epoch=?", [boot, epoch]}
@@ -858,25 +952,41 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
   defp read_page(db, cursor, credit, upper) do
     {condition, args} = page_filter(credit, upper)
 
-    with {:ok, [[lower, high]]} <-
-           query(
-             db,
-             "SELECT min(p.id),max(p.id) FROM page p JOIN recording r ON r.id=p.recording WHERE " <>
-               condition,
-             args
-           ),
-         {:ok, rows} <-
-           query(
-             db,
-             @select <> " WHERE " <> condition <> " AND p.id>? ORDER BY p.id LIMIT 1",
-             args ++ [cursor]
-           ) do
-      progress = %{lower: lower, high: high, native: native_progress(db)}
-      decode_next(db, rows, progress)
-    else
+    case query(
+           db,
+           @select <> " WHERE " <> condition <> " AND p.id>? ORDER BY p.id LIMIT 1",
+           args ++ [cursor]
+         ) do
+      {:ok, []} -> :empty
+      {:ok, [row]} -> decode_page(db, row)
       _ -> {:error, :sqlite_read_failed}
     end
   end
+
+  defp progress(db, credit, upper) do
+    with {:ok, [[lower, high]]} <- cursor_bounds(db, credit, upper),
+         {:ok, [[earliest, latest]]} <- query(db, "SELECT (SELECT utc_us FROM page ORDER BY utc_us LIMIT 1),(SELECT utc_us FROM page ORDER BY utc_us DESC LIMIT 1)", []) do
+      {:ok,
+       %{
+         lower: lower,
+         high: high,
+         native: native_progress(db),
+         earliest_us: earliest,
+         latest_us: latest
+       }}
+    end
+  end
+
+  defp cursor_bounds(db, %{mode: :live, binding: {boot, epoch}}, _) do
+    query(
+      db,
+      "SELECT min((SELECT id FROM page WHERE recording=r.id ORDER BY first_seq LIMIT 1)),max((SELECT id FROM page WHERE recording=r.id ORDER BY first_seq DESC LIMIT 1)) FROM recording r WHERE r.boot=? AND r.epoch=?",
+      [boot, epoch]
+    )
+  end
+
+  defp cursor_bounds(db, %{mode: :playback}, upper),
+    do: query(db, "SELECT (SELECT id FROM page ORDER BY id LIMIT 1),(SELECT id FROM page WHERE id<=? ORDER BY id DESC LIMIT 1)", [upper])
 
   defp native_progress(db) do
     case query(
@@ -917,9 +1027,4 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
     end
   end
 
-  defp decode_next(_db, [], progress), do: {:empty, progress}
-
-  defp decode_next(db, [row], progress) do
-    with {:ok, page} <- decode_page(db, row), do: {:ok, page, progress}
-  end
 end
