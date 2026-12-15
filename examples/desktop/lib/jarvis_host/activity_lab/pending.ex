@@ -38,13 +38,35 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Pending do
   # Keep the two strongest pending packets. Within a class retain freshness;
   # dispatch still follows the existing FIFO order of the survivors.
   def evict(pending) do
-    dropped = Enum.min_by(pending, &{rank(&1.evidence_class), &1.sealed_at})
+    dropped = Enum.min_by(pending, &{rank(&1.evidence_class), terminal_weight(&1.packet), &1.sealed_at})
     kept = Enum.reject(pending, &(&1.id == dropped.id))
 
     # The dropped packet may be between two survivors, or newer than both.
     # Never let later coalescing bridge the now-omitted evidence range.
     {dropped, Enum.map(kept, &%{&1 | mergeable: false})}
   end
+
+  # A terminal observation is rarer and more useful for resolving an outcome
+  # than another edit fragment. Do not infer success from the priority itself.
+  defp terminal_weight(packet) do
+    rows = packet_rows(packet)
+
+    cond do
+      Enum.any?(rows, &completed_pair?(&1, rows)) -> 2
+      Enum.any?(rows, &(&1.kind in [:submit, :response, :cancel])) -> 1
+      true -> 0
+    end
+  end
+
+  defp completed_pair?(%{kind: :response} = response, rows) do
+    Enum.any?(rows, fn row ->
+      row.kind == :submit and row.origin == response.origin and
+        row.recording == response.recording and row[:subject] == response[:subject] and
+        row.seq < response.seq
+    end)
+  end
+
+  defp completed_pair?(_, _), do: false
 
   def boundary_reason(%{kind: :gap, reason: "excluded_context"}), do: :excluded_context
   def boundary_reason(%{kind: :gap}), do: :coverage_gap

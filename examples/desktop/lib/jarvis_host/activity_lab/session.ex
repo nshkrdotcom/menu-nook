@@ -621,6 +621,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       status
     )
     |> count_settlement(status, interval.evidence_class)
+    |> count_publication(answer)
     |> prune()
   end
 
@@ -638,22 +639,47 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   defp count_settlement(s, :published, :transition), do: bump(s, :published_transition)
   defp count_settlement(s, _, _), do: s
 
+  defp count_publication(s, nil), do: s
+
+  defp count_publication(s, answer) do
+    bump(s, if(supported_claims?(answer), do: :published_with_claims, else: :published_abstention))
+  end
+
+  defp supported_claims?(answer) do
+    Enum.any?(answer.interpretations, fn value ->
+      Enum.any?(~w(activity stage outcome objective change next_question), fn field ->
+        value[field] not in ["unknown", ""] and value["support"][field] != []
+      end)
+    end)
+  end
+
+  defp categorical_claims?(answer) do
+    Enum.any?(answer.interpretations, fn value ->
+      Enum.any?(~w(activity stage outcome), &(value[&1] != "unknown"))
+    end)
+  end
+
   defp settle_prior(s, _interval, nil), do: s
 
   defp settle_prior(s, interval, answer) do
-    if Lab.Pending.same_coverage?(interval, s.coverage) do
-      prior = %{
-        at: ms(),
-        summary: %{
-          interval: interval.id,
-          claims:
-            Enum.map(answer.interpretations, &Map.take(&1, ~w(subject activity stage outcome)))
-        }
-      }
+    cond do
+      not Lab.Pending.same_coverage?(interval, s.coverage) ->
+        bump(s, :prior_boundary_rejected)
 
-      %{s | prior: prior}
-    else
-      bump(s, :prior_boundary_rejected)
+      not categorical_claims?(answer) ->
+        s
+
+      true ->
+        prior = %{
+          at: ms(),
+          summary: %{
+            interval: interval.id,
+            claims:
+              Enum.map(answer.interpretations, &Map.take(&1, ~w(subject activity stage outcome)))
+          }
+        }
+
+        %{s | prior: prior}
     end
   end
 
@@ -1033,6 +1059,15 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   end
 
   defp queue_pending(s, interval) do
+    # A producer credit can contain several complete intervals. Do not evict
+    # one merely because dispatch normally occurs after the entire batch.
+    # Try the free running slot before shedding; a known busy slot is retried
+    # through the existing tick/result path, not once per new observation.
+    s =
+      if is_nil(s.running) and is_nil(s.last_busy) and length(s.pending) == 2,
+        do: dispatch(s),
+        else: s
+
     trace(s, interval, :selected, :queued)
     limit_pending(bump(s, :sealed), s.pending ++ [interval])
   end

@@ -237,9 +237,10 @@ if Mix.target() == :host do
           <section id="lab-interpretation">
             <h2>Interpretation</h2>
             <p>Only validated results are visible. Rejected output is never rendered. Review marks expire with the result.</p>
-            <p>When inference is overloaded, pending observed transitions take precedence over motion fragments. Evicted intervals remain explicitly omitted.</p>
+            <p>When inference is overloaded, pending observed transitions take precedence over motion fragments; terminal operation evidence takes precedence over routine edits. Evicted intervals remain explicitly omitted.</p>
             <dl class="metrics" id="lab-inference-coverage">
               <div><dt>Published transitions / interactions / motion</dt><dd>{@view.counts[:published_transition] || 0} / {@view.counts[:published_interaction] || 0} / {@view.counts[:published_motion] || 0}</dd></div>
+              <div><dt>Published with supported claims / abstentions</dt><dd>{@view.counts[:published_with_claims] || 0} / {@view.counts[:published_abstention] || 0}</dd></div>
               <div><dt>Missed transitions / interactions / motion</dt><dd>{@view.counts[:evicted_transition] || 0} / {@view.counts[:evicted_interaction] || 0} / {@view.counts[:evicted_motion] || 0}</dd></div>
             </dl>
             <p :if={@view.running}>Reserved interval {@view.running.id}: {@view.running.selected} observations, {@view.running.bytes} evidence bytes.</p>
