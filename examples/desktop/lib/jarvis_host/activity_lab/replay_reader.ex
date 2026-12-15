@@ -59,6 +59,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
        playback_start: nil,
        source_start: nil,
        initial_high: nil,
+       baseline_page: nil,
        seeded: false,
        native_progress: %{},
        reconstructed: 0
@@ -114,6 +115,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
             | cursor: low - 1,
               lower: low,
               initial_high: high,
+              baseline_page: low,
               high: high,
               playback_start: credit.started_mono,
               source_start: start
@@ -310,6 +312,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
       pages: s.pages,
       gaps: s.gap_count,
       baseline: s.baseline,
+      baseline_page: s.baseline_page,
       sqlite_version: s.version,
       drift_us: drift,
       reconstructed: s.reconstructed,
@@ -378,6 +381,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
         playback_start: nil,
         source_start: nil,
         initial_high: nil,
+        baseline_page: nil,
         seeded: false,
         native_progress: %{},
         reconstructed: 0
@@ -710,10 +714,14 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
   defp advance_pending(s, _credit, pending, later),
     do: {%{s | pending: %{pending | rows: later}}, 0}
 
-  defp missing_page?(s, page) do
-    (is_integer(s.last_seq) and s.recording == page.recording and page.first_seq != s.last_seq + 1) or
-      (is_nil(s.last_seq) and page.id > s.lower)
-  end
+  # The initial cursor is anchored to the chosen complete baseline, which
+  # can be much newer than the oldest retained page. Retention's lower
+  # frontier is informational and must not be used as the expected page.
+  @doc false
+  def missing_page?(%{last_seq: nil, cursor: cursor}, page), do: page.id != cursor + 1
+
+  def missing_page?(s, page),
+    do: s.recording == page.recording and page.first_seq != s.last_seq + 1
 
   defp playback_boundary?(s, credit, page),
     do: credit.mode == :playback and not is_nil(s.recording) and s.recording != page.recording

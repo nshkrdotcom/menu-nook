@@ -35,6 +35,19 @@ if Mix.target() == :host do
       refute log =~ "fixture-private-reader-message"
     end
 
+    test "live recovery starts from the selected baseline, not the retention floor" do
+      state = %{last_seq: nil, cursor: 200, lower: 12, recording: nil}
+      page = %{id: 201, first_seq: 700, recording: "r"}
+
+      refute ReplayReader.missing_page?(state, page)
+      assert ReplayReader.missing_page?(state, %{page | id: 202})
+
+      active = %{state | last_seq: 700, cursor: 201, recording: "r"}
+      refute ReplayReader.missing_page?(active, %{page | id: 205, first_seq: 701})
+      assert ReplayReader.missing_page?(active, %{page | id: 205, first_seq: 702})
+      refute ReplayReader.missing_page?(active, %{page | id: 206, recording: "new", first_seq: 1})
+    end
+
     test "format one preserves combined raw mouse fields, signed values and exact sequence" do
       mouse =
         <<42::little-64, 100::little-64, 200::little-64, 3::little-64, 4::little-64, 5::little-64,
