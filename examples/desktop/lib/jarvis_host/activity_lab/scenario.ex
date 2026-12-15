@@ -33,8 +33,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Scenario do
       start_utc: nil,
       emitted: 0,
       missed: 0,
-      last_status: nil,
-      expectation: nil
+      last_status: nil
     }
   end
 
@@ -74,9 +73,9 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Scenario do
   end
 
   defp advance(%{rows: []} = s, credit) do
-    {rows, finish, expectation} = recipe(s.seed, s.story)
+    {rows, finish, _expectation} = recipe(s.seed, s.story)
     rows = Enum.map(rows, &Map.update!(&1, :due_us, fn us -> us + s.offset end))
-    advance(%{s | rows: rows, offset: s.offset + finish, expectation: expectation}, credit)
+    advance(%{s | rows: rows, offset: s.offset + finish}, credit)
   end
 
   defp advance(%{rows: [first | _]} = s, credit) do
@@ -155,6 +154,12 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Scenario do
       end)
 
     {Enum.reverse(final.rows), final.time + 4_000_000, expectation}
+  end
+
+  @doc "Planned fictional story truth; for private review only, never model evidence."
+  def expectation(story_index) when is_integer(story_index) and story_index >= 0 do
+    {_, expectation} = story(Integer.mod(story_index, 6), story_index)
+    expectation
   end
 
   defp story(0, n) do
@@ -485,7 +490,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Scenario do
            s.run,
            :scenario,
            rows,
-           Map.put(health(next, :emitted, drift), :expectation, s.expectation)
+           health(next, :emitted, drift)
          ) do
       :ok -> {report(next, :emitted, drift), 0}
       _ -> {empty(), @idle}

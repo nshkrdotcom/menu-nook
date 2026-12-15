@@ -96,6 +96,8 @@ if Mix.target() == :host do
     test "fictional recipes reproduce timing, distinct subjects, operation consequences and truth separately" do
       {rows, finish, truth} = Scenario.recipe(123, 4)
       assert {rows, finish, truth} == Scenario.recipe(123, 4)
+      assert Scenario.expectation(4) == truth
+      refute Scenario.expectation(5) == truth
       assert {rows, finish, truth} != Scenario.recipe(124, 4)
       assert Enum.map(rows, & &1.due_us) == Enum.sort(Enum.map(rows, & &1.due_us))
       assert rows |> Enum.map(& &1.subject) |> Enum.uniq() |> length() == 2

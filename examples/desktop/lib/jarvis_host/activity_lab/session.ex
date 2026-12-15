@@ -69,6 +69,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       current_bytes: 0,
       boundary: 0,
       coverage: 0,
+      exclusion_open: false,
       prior: nil,
       context: %{},
       context_bytes: 0,
@@ -79,7 +80,6 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       history: [],
       reader: %{},
       scenario: %{},
-      expectation: nil,
       status: :waiting_authority,
       counts: %{},
       last_summary: nil,
@@ -511,21 +511,25 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
 
   defp remember_context(s, _), do: s
 
-  defp seal(%{current: []} = s, _), do: s
+  defp seal(%{current: []} = s, _), do: %{s | exclusion_open: false}
 
   defp seal(s, reason) do
     rows = Enum.reverse(s.current)
+    selected = if s.exclusion_open, do: Lab.Pending.exclusion_rows(rows), else: rows
     next = %{
       s
       | current: [],
         opened: nil,
         last_input: nil,
         current_bytes: 0,
+        exclusion_open: false,
         revision: s.revision + 1
     }
 
-    if Enum.any?(rows, &Core.material?/1) do
-      select_intervals(next, rows, reason)
+    next = bump(next, :measured_context_only_rows, length(rows) - length(selected))
+
+    if Enum.any?(selected, &Core.material?/1) do
+      select_intervals(next, selected, reason)
     else
       bump(next, :idle_or_focus_only)
     end
@@ -562,7 +566,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       )
 
   defp omit_interval(s, interval, reason),
-    do: add_omissions(s, Enum.map(interval.ranges, &Map.put(&1, :reason, reason)))
+    do: add_omissions(s, Lab.Pending.material_ranges(interval.packet, reason))
 
   defp dispatch(%{running: nil, pending: [interval | rest], binding: binding} = s)
        when not is_nil(binding) do
@@ -621,6 +625,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       status
     )
     |> count_settlement(status, interval.evidence_class)
+    |> count_material_settlement(status, interval)
     |> count_publication(answer)
     |> prune()
   end
@@ -642,8 +647,32 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   defp count_publication(s, nil), do: s
 
   defp count_publication(s, answer) do
-    bump(s, if(supported_claims?(answer), do: :published_with_claims, else: :published_abstention))
+    scopes = Map.values(answer.evidence_scope)
+    cited =
+      answer.interpretations
+      |> Enum.flat_map(fn value -> value["support"] |> Map.values() |> List.flatten() end)
+      |> Enum.uniq()
+      |> length()
+
+    s
+    |> bump(:published_completed_claims, Enum.count(answer.interpretations, &(&1["stage"] == "completed")))
+    |> bump(:published_observed_outcomes, Enum.count(answer.interpretations, &(&1["outcome"] in ["observed_success", "observed_failure"])))
+    |> bump(:published_scope_offered, Enum.sum(Enum.map(scopes, &length(&1.included))))
+    |> bump(:published_scope_withheld, Enum.sum(Enum.map(scopes, &length(&1.excluded))))
+    |> bump(:published_cited_refs, cited)
+    |> bump(if(supported_claims?(answer), do: :published_with_claims, else: :published_abstention))
   end
+
+  defp count_material_settlement(s, :published, interval) do
+    s
+    |> bump(:published_material_rows, Lab.Pending.material_count(interval.packet))
+    |> bump(:published_completion_pairs, if(Core.complete_operation?(interval.packet), do: 1, else: 0))
+  end
+
+  defp count_material_settlement(s, :queue_evicted, interval),
+    do: bump(s, :evicted_material_rows, Lab.Pending.material_count(interval.packet))
+
+  defp count_material_settlement(s, _, _), do: s
 
   defp supported_claims?(answer) do
     Enum.any?(answer.interpretations, fn value ->
@@ -885,12 +914,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
 
   defp update_producer(s, :replay, health), do: %{s | reader: health}
 
-  defp update_producer(s, :scenario, health),
-    do: %{
-      s
-      | scenario: Map.delete(health, :expectation),
-        expectation: Map.get(health, :expectation, s.expectation)
-    }
+  defp update_producer(s, :scenario, health), do: %{s | scenario: health}
 
   defp mark_entry(%{id: id} = row, id, mark), do: Map.put(row, :mark, mark)
   defp mark_entry(row, _, _), do: row
@@ -905,6 +929,12 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
 
   defp prepare_context(s, row) do
     s = recording_boundary(s, row)
+
+    s =
+      if s.exclusion_open and Lab.Pending.measured_material?(row),
+        do: seal(s, :excluded_context),
+        else: s
+
     s = if Core.boundary?(row), do: advance_boundary(s, row), else: s
     remember_context(s, row)
   end
@@ -930,8 +960,16 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   defp recording_boundary(s, _), do: s
 
   defp advance_boundary(s, row) do
-    s = seal(s, Lab.Pending.boundary_reason(row))
-    s = %{s | boundary: s.boundary + 1}
+    # Exclusions still invalidate measured context and prior on every fence.
+    # Do not close a fictional-only candidate merely because another excluded
+    # real callback arrived. A real material observation, unknown gap, clock,
+    # focus or baseline boundary still closes it before admitting that row.
+    s =
+      if Lab.Pending.carry_exclusion?(s.current, row),
+        do: bump(s, :exclusion_deferrals),
+        else: seal(s, Lab.Pending.boundary_reason(row))
+
+    s = %{s | boundary: s.boundary + 1, exclusion_open: Lab.Pending.known_exclusion?(row)}
 
     if row.kind in [:gap, :clock, :baseline_begin, :baseline_partial],
       do: %{s | context: %{}, context_bytes: 0, prior: nil, coverage: s.coverage + 1},
@@ -1029,17 +1067,40 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
         issued_at: nil,
         provider_issued_at: nil,
         provider_returned_at: nil,
-        expectation: s.expectation,
+        expectation: packet_expectations(packet),
         ranges: ranges(packet),
         bytes: byte_size(packet.json),
         selected: length(packet.order)
       }
+
+      s =
+        s
+        |> count_candidate(interval.evidence_class)
+        |> bump(:candidate_material_rows, Lab.Pending.material_count(packet))
+        |> bump(:candidate_completion_pairs, if(Core.complete_operation?(packet), do: 1, else: 0))
 
       admit_pending(s, interval)
     else
       bump(s, :context_only)
     end
   end
+
+  # Truth must follow the frozen scenario story, not the most recently
+  # emitted batch (which may already be from the next story). No truth is
+  # added to packet rows, model projection or operational trace.
+  defp packet_expectations(packet) do
+    packet.rows
+    |> Map.values()
+    |> Enum.filter(&(&1.origin == :simulated and is_integer(&1[:story])))
+    |> Enum.map(& &1.story)
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.map(&{&1, Lab.Scenario.expectation(&1)})
+  end
+
+  defp count_candidate(s, :transition), do: bump(s, :candidate_transition)
+  defp count_candidate(s, :interaction), do: bump(s, :candidate_interaction)
+  defp count_candidate(s, :motion), do: bump(s, :candidate_motion)
 
   defp admit_pending(s, interval) do
     case Enum.split(s.pending, -1) do
@@ -1077,6 +1138,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       last
       | packet: packet,
         evidence_class: Lab.Pending.evidence_class(packet),
+        expectation: packet_expectations(packet),
         ranges: ranges(packet),
         bytes: byte_size(packet.json),
         selected: length(packet.order)
@@ -1088,7 +1150,8 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
 
   defp limit_pending(s, pending) when length(pending) > 2 do
     {dropped, kept} = Lab.Pending.evict(pending)
-    s = omit_interval(%{s | pending: kept}, dropped, :queue_evicted)
+    busy = if s.last_busy == dropped.id, do: nil, else: s.last_busy
+    s = omit_interval(%{s | pending: kept, last_busy: busy}, dropped, :queue_evicted)
     finish(s, dropped, {:error, :queue_evicted})
   end
 
@@ -1107,7 +1170,14 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   defp settle_issue(s, interval, rest, :ok) do
     issued = %{interval | issued_at: ms()}
     trace(s, issued, :reserved, :ok)
-    bump(%{s | running: issued, pending: rest, status: :model_running, last_busy: nil}, :reserved)
+    scope = Core.scope_counts(interval.packet)
+
+    %{s | running: issued, pending: rest, status: :model_running, last_busy: nil}
+    |> bump(:reserved)
+    |> bump(:reserved_material_rows, Lab.Pending.material_count(interval.packet))
+    |> bump(:reserved_completion_pairs, if(Core.complete_operation?(interval.packet), do: 1, else: 0))
+    |> bump(:reserved_scope_offered, scope.included)
+    |> bump(:reserved_scope_withheld, scope.withheld)
   end
 
   defp settle_issue(s, interval, _rest, {:error, :model_busy}) do
@@ -1116,12 +1186,13 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   end
 
   defp settle_issue(s, interval, rest, {:error, reason}) do
-    finish(%{s | pending: rest, status: reason, last_busy: nil}, interval, {:error, reason})
-    |> dispatch()
+    s = omit_interval(%{s | pending: rest, status: reason, last_busy: nil}, interval, reason)
+    finish(s, interval, {:error, reason}) |> dispatch()
   end
 
   defp settle_issue(s, interval, rest, _) do
-    finish(%{s | pending: rest}, interval, {:error, :issue_unknown}) |> dispatch()
+    s = omit_interval(%{s | pending: rest, last_busy: nil}, interval, :issue_unknown)
+    finish(s, interval, {:error, :issue_unknown}) |> dispatch()
   end
 
   defp oldest_wait([first | _]), do: ms() - first.sealed_at

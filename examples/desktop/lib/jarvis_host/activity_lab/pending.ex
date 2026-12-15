@@ -52,21 +52,55 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Pending do
     rows = packet_rows(packet)
 
     cond do
-      Enum.any?(rows, &completed_pair?(&1, rows)) -> 2
+      Core.complete_operation?(packet) -> 2
       Enum.any?(rows, &(&1.kind in [:submit, :response, :cancel])) -> 1
       true -> 0
     end
   end
 
-  defp completed_pair?(%{kind: :response} = response, rows) do
-    Enum.any?(rows, fn row ->
-      row.kind == :submit and row.origin == response.origin and
-        row.recording == response.recording and row[:subject] == response[:subject] and
-        row.seq < response.seq
+  # Known intentional exclusion is not unknown loss. It is still a measured
+  # coverage fence. Only fictional work can stay open across such markers;
+  # measured material always seals before the fence and never follows it in
+  # the same candidate. The complete private timeline is independent.
+  def known_exclusion?(%{origin: :measured, kind: :gap, reason: "excluded_context"}), do: true
+  def known_exclusion?(_), do: false
+
+  def carry_exclusion?(rows, row) do
+    known_exclusion?(row) and
+      Enum.any?(rows, &(&1.origin == :simulated and Core.material?(&1))) and
+      not Enum.any?(rows, &measured_material?/1) and
+      not Enum.any?(rows, &(Core.boundary?(&1) and not known_exclusion?(&1)))
+  end
+
+  def measured_material?(row), do: row.origin == :measured and Core.material?(row)
+
+  def exclusion_rows(rows) do
+    Enum.filter(rows, &(&1.origin == :simulated or Core.boundary?(&1)))
+  end
+
+  def material_count(packet), do: Enum.count(packet_rows(packet), &Core.material?/1)
+
+  # Exact material ranges, not a min/max envelope containing earlier window
+  # context or nonselected source rows. One omission per consecutive run.
+  def material_ranges(packet, reason) do
+    packet_rows(packet)
+    |> Enum.filter(&Core.material?/1)
+    |> Enum.group_by(&{&1.origin, &1.recording})
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.flat_map(fn {_, rows} ->
+      rows
+      |> Enum.sort_by(& &1.seq)
+      |> Enum.reduce([], &append_range(Core.range(&1, reason), &2))
+      |> Enum.reverse()
     end)
   end
 
-  defp completed_pair?(_, _), do: false
+  defp append_range(row, [last | rest]) when last.last_seq + 1 == row.first_seq do
+    [%{last | last_seq: row.last_seq, first_us: min(last.first_us, row.first_us),
+              last_us: max(last.last_us, row.last_us)} | rest]
+  end
+
+  defp append_range(row, ranges), do: [row | ranges]
 
   def boundary_reason(%{kind: :gap, reason: "excluded_context"}), do: :excluded_context
   def boundary_reason(%{kind: :gap}), do: :coverage_gap

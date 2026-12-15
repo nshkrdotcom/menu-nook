@@ -77,6 +77,29 @@ if Mix.target() == :host do
       assert :separate = Pending.merge(interval([row(1, %{last_seq: 2})]), interval([row(2)]))
     end
 
+    test "only fictional material stays open across a known measured exclusion" do
+      gap = row(2, %{origin: :measured, recording: "real", kind: :gap, reason: "excluded_context"})
+      context = row(1, %{origin: :measured, recording: "real", kind: :window})
+      edit = row(1)
+      assert Pending.carry_exclusion?([edit, context], gap)
+      assert Pending.exclusion_rows([edit, context, gap]) == [edit, gap]
+      refute Pending.carry_exclusion?([edit, %{context | kind: :mouse}], gap)
+      refute Pending.carry_exclusion?([edit], %{gap | reason: "queue_loss"})
+      refute Pending.carry_exclusion?([edit], %{gap | origin: :simulated})
+      refute Pending.carry_exclusion?([context], gap)
+      unknown = %{gap | reason: "queue_loss"}
+      refute Pending.carry_exclusion?([edit, unknown], gap)
+      assert Pending.exclusion_rows([unknown, edit, gap]) == [unknown, edit, gap]
+    end
+
+    test "omitted material ranges never span unrelated earlier context or holes" do
+      context = row(1, %{origin: :measured, recording: "real", kind: :window})
+      interval = interval([context, row(3), row(4), row(8)])
+      ranges = Pending.material_ranges(interval.packet, :queue_evicted)
+      assert Enum.map(ranges, &{&1.origin, &1.first_seq, &1.last_seq}) ==
+               [{:simulated, 3, 4}, {:simulated, 8, 8}]
+    end
+
     test "packet budget and coverage barriers cannot be bypassed" do
       left = interval([row(1, %{text: String.duplicate("a", 13_000)})])
       right = interval([row(2, %{text: String.duplicate("b", 13_000)})])

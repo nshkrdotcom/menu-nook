@@ -239,10 +239,18 @@ if Mix.target() == :host do
             <p>Only validated results are visible. Rejected output is never rendered. Review marks expire with the result.</p>
             <p>When inference is overloaded, pending observed transitions take precedence over motion fragments; terminal operation evidence takes precedence over routine edits. Evicted intervals remain explicitly omitted.</p>
             <dl class="metrics" id="lab-inference-coverage">
+              <div><dt>Candidates: transitions / interactions / motion (before coalescing)</dt><dd>{@view.counts[:candidate_transition] || 0} / {@view.counts[:candidate_interaction] || 0} / {@view.counts[:candidate_motion] || 0}</dd></div>
+              <div><dt>Material rows: candidate / reserved / published / evicted</dt><dd>{@view.counts[:candidate_material_rows] || 0} / {@view.counts[:reserved_material_rows] || 0} / {@view.counts[:published_material_rows] || 0} / {@view.counts[:evicted_material_rows] || 0}</dd></div>
+              <div><dt>Reserved eligible refs: offered / withheld</dt><dd>{@view.counts[:reserved_scope_offered] || 0} / {@view.counts[:reserved_scope_withheld] || 0}</dd></div>
+              <div><dt>Published refs: offered / withheld / cited</dt><dd>{@view.counts[:published_scope_offered] || 0} / {@view.counts[:published_scope_withheld] || 0} / {@view.counts[:published_cited_refs] || 0}</dd></div>
+              <div><dt>Packets containing terminal pairs: candidate / reserved / published</dt><dd>{@view.counts[:candidate_completion_pairs] || 0} / {@view.counts[:reserved_completion_pairs] || 0} / {@view.counts[:published_completion_pairs] || 0}</dd></div>
+              <div><dt>Published completed-stage / observed-outcome claims</dt><dd>{@view.counts[:published_completed_claims] || 0} / {@view.counts[:published_observed_outcomes] || 0}</dd></div>
+              <div><dt>Fictional-only closures avoided at measured exclusions</dt><dd>{@view.counts[:exclusion_deferrals] || 0}</dd></div>
               <div><dt>Published transitions / interactions / motion</dt><dd>{@view.counts[:published_transition] || 0} / {@view.counts[:published_interaction] || 0} / {@view.counts[:published_motion] || 0}</dd></div>
               <div><dt>Published with supported claims / abstentions</dt><dd>{@view.counts[:published_with_claims] || 0} / {@view.counts[:published_abstention] || 0}</dd></div>
               <div><dt>Missed transitions / interactions / motion</dt><dd>{@view.counts[:evicted_transition] || 0} / {@view.counts[:evicted_interaction] || 0} / {@view.counts[:evicted_motion] || 0}</dd></div>
             </dl>
+            <p>Row counts are reduced observations, not raw event totals. A published packet does not mean all its rows were cited or understood. Known excluded measured context remains visible in the timeline; fictional-only work can remain open across those markers without measured citations.</p>
             <p :if={@view.running}>Reserved interval {@view.running.id}: {@view.running.selected} observations, {@view.running.bytes} evidence bytes.</p>
             <p :for={interval <- @view.pending}>Pending {interval.id}: {interval.selected} observations, {label(interval.evidence_class)}, {label(interval.reason)}.</p>
             <article :for={entry <- @view.history} id={"lab-result-" <> entry.id} class="lab-result" data-publication={if entry.answer, do: entry.id}>
@@ -259,7 +267,7 @@ if Mix.target() == :host do
                   <span :if={scope.excluded != []}>Outside scope: {Enum.join(scope.excluded, ", ")}.</span>
                 </p>
               </div>
-              <p :if={entry.expectation}>Fictional expectation (evaluation only): {entry.expectation}</p>
+              <p :for={{story, expectation} <- entry.expectation || []}>Fictional story {story} (planned full story, evaluation only; some events may be outside this packet): {expectation}</p>
               <details :if={entry.evidence != []}><summary>Selected supporting observations ({length(entry.evidence)})</summary>
                 <p :for={{ref, row} <- entry.evidence}><b>{ref}</b> {label(row.origin)} {time(row.utc_us)} {evidence_id(row)} — {evidence_label(row)}</p>
               </details>
