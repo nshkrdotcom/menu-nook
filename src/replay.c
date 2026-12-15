@@ -17,6 +17,11 @@
 #define PACKED 88u
 #define BUDGET (128ULL * 1024 * 1024 * 1024)
 #define FLOOR (16ULL * 1024 * 1024 * 1024)
+#define WRITE_HEADROOM (16ULL * 1024 * 1024)
+#define MAINTENANCE_HEADROOM (64ULL * 1024 * 1024)
+#define LOSS_EPOCH 4u
+#define LOSS_STORAGE 8u
+#define LOSS_QUEUE 16u
 #define DAYS_US (7ULL * 24 * 60 * 60 * 1000000)
 #define BASE_BEGIN 0x10000u
 #define BASE_WINDOW 0x10001u
@@ -58,6 +63,8 @@ typedef struct {
 static Report *queue;
 static size_t head, used;
 static Report lost, draining_loss;
+/* Protected by queue_lock. A paused writer must not accumulate private input. */
+static BOOL storage_paused;
 static uint64_t clock_epoch, clock_mono, clock_utc;
 static uint64_t next_seq;
 static SRWLOCK queue_lock = SRWLOCK_INIT;
@@ -129,15 +136,6 @@ static void stamp(Report *r)
     r->utc = utc_now();
 }
 uint64_t replay_epoch(void) { return (uint64_t)InterlockedCompareExchange64(&authority, 0, 0); }
-void replay_authority(uint64_t epoch)
-{
-    if ((uint64_t)InterlockedExchange64(&authority, (LONG64)epoch) != epoch) {
-        InterlockedExchange(&force_baseline, 1);
-        AcquireSRWLockShared(&queue_lock);
-        if (wake) SetEvent(wake);
-        ReleaseSRWLockShared(&queue_lock);
-    }
-}
 void replay_hooks(BOOL healthy) { InterlockedExchange(&hooks_ok, healthy ? 1 : -1); }
 
 static BOOL real_report(const Report *r) { return r->kind < BASE_BEGIN || r->kind == DISPLAY_CHANGE; }
@@ -145,8 +143,40 @@ static void scrub(Report *r)
 {
     r->window=r->fg=r->pointer=NULL; r->device=NULL;
     r->pid=r->fg_pid=r->pointer_pid=0; r->generation=r->fg_generation=r->pointer_generation=0;
-    r->dx=r->dy=r->x=r->y=0; r->raw_buttons=r->extra=0; r->flags=r->buttons=r->wheel=0;
+    r->dx=r->dy=r->x=r->y=0; r->raw_buttons=r->extra=r->event_time=0; r->flags=r->buttons=r->wheel=0;
     ZeroMemory(&r->display,sizeof(r->display));
+}
+/* Retain only receipt identity, kind and clocks at revocation. The writer
+   may already own an in-flight copy; its existing authority check rolls back
+   such a transaction, and the copy is scrubbed on either disposition. */
+void replay_authority(uint64_t epoch)
+{
+    AcquireSRWLockExclusive(&queue_lock);
+    if ((uint64_t)InterlockedExchange64(&authority, (LONG64)epoch) != epoch) {
+        for (size_t i=0;i<used;++i) {
+            Report *r=&queue[(head+i)%QUEUE_CAP];
+            if (r->epoch!=epoch) { scrub(r); r->valid|=2u; }
+        }
+        InterlockedExchange(&force_baseline,1);
+        if (wake) SetEvent(wake);
+    }
+    ReleaseSRWLockExclusive(&queue_lock);
+}
+/* Only the writer changes storage pause, between transactions. Pending rows
+   keep their exact sequence positions but no longer retain observation data.
+   Later arrivals extend the bounded reserved gap, not the private ring. */
+static void set_storage_paused(BOOL paused)
+{
+    AcquireSRWLockExclusive(&queue_lock);
+    if (storage_paused!=paused) {
+        storage_paused=paused;
+        if (paused) for (size_t i=0;i<used;++i) {
+            Report *r=&queue[(head+i)%QUEUE_CAP];
+            scrub(r); r->valid|=LOSS_STORAGE;
+        }
+        InterlockedExchange(&force_baseline,1);
+    }
+    ReleaseSRWLockExclusive(&queue_lock);
 }
 /* queue_lock held. The reserved gap is ordered ahead of every later queued
    report. Once handed to the writer, a separate immutable in-flight gap
@@ -155,14 +185,17 @@ static BOOL append_locked(Report *r)
 {
     r->seq=++next_seq; r->last=r->seq; r->last_utc=r->utc; r->last_mono=r->mono;
     r->gap_count=real_report(r)?1:0;
-    if (used==QUEUE_CAP || lost.seq) {
-        if (!lost.seq) { lost=*r; scrub(&lost); lost.kind=GAP; lost.valid=0; lost.gap_count=0; }
-        if (lost.epoch!=r->epoch) lost.valid=4;
+    if (storage_paused || used==QUEUE_CAP || lost.seq) {
+        if (!lost.seq) {
+            lost=*r; scrub(&lost); lost.kind=GAP; lost.valid=0; lost.gap_count=0;
+            InterlockedExchange(&force_baseline,1);
+        }
+        if (lost.epoch!=r->epoch) lost.valid|=LOSS_EPOCH;
+        lost.valid|=storage_paused?LOSS_STORAGE:LOSS_QUEUE;
         lost.last=r->seq; lost.last_utc=r->utc; lost.last_mono=r->mono;
         lost.gap_count+=r->gap_count;
         if (real_report(r)) InterlockedIncrement64(&lost_total);
-        InterlockedExchange(&writer_state,STATE_QUEUE);
-        InterlockedExchange(&force_baseline,1);
+        if (!storage_paused) InterlockedExchange(&writer_state,STATE_QUEUE);
         return FALSE;
     }
     if (r->valid & 2u) scrub(r);
@@ -270,25 +303,25 @@ static BOOL CALLBACK read_monitor(HMONITOR handle,HDC dc,LPRECT rect,LPARAM cont
 static void display_sample(BOOL force)
 {
     uint64_t epoch=replay_epoch(),tick=GetTickCount64();
-    if (!epoch || !frequency) { display_epoch=0; previous_display_count=0; return; }
+    if (!epoch || !frequency) { display_epoch=0; previous_display_count=0; SecureZeroMemory(previous_displays,sizeof(previous_displays)); return; }
     if (!force && epoch==display_poll_epoch && tick-display_tick<2000) return;
     display_tick=tick; display_poll_epoch=epoch;
     DisplaySample sample={0};
     sample.start=(Report){.epoch=epoch,.kind=DISPLAY_BEGIN}; stamp(&sample.start);
     sample_foreground(&sample.start);
-    if (sample.start.valid&2u) { display_epoch=0; previous_display_count=0; return; }
+    if (sample.start.valid&2u) { display_epoch=0; previous_display_count=0; SecureZeroMemory(&sample,sizeof(sample)); return; }
     BOOL complete=EnumDisplayMonitors(NULL,NULL,read_monitor,(LPARAM)&sample) && sample.count && sample.primary==1;
     Report end={.epoch=epoch,.kind=DISPLAY_END}; stamp(&end); sample_foreground(&end);
     if (replay_epoch()!=epoch || (end.valid&2u) || end.fg!=sample.start.fg ||
         end.fg_pid!=sample.start.fg_pid || end.fg_generation!=sample.start.fg_generation) {
-        display_epoch=0; previous_display_count=0; return;
+        display_epoch=0; previous_display_count=0; SecureZeroMemory(&sample,sizeof(sample)); return;
     }
     BOOL same=complete && epoch==display_epoch && sample.count==previous_display_count;
     for (unsigned i=0;same && i<sample.count;++i) {
         const DisplayMonitor *a=&sample.rows[i].display,*b=&previous_displays[i];
         same=EqualRect(&a->screen,&b->screen) && EqualRect(&a->work,&b->work) && a->dpi==b->dpi && a->primary==b->primary;
     }
-    if (!force && same) return;
+    if (!force && same) { SecureZeroMemory(&sample,sizeof(sample)); return; }
     /* No callback can interleave on this capture thread. A clock, loss,
        protected context or authority change invalidates the reader group. */
     BOOL accepted=enqueue(&sample.start);
@@ -319,6 +352,10 @@ void replay_baseline(void)
 {
     uint64_t epoch=replay_epoch(), tick=GetTickCount64();
     if (!epoch) { baseline_epoch=0; display_epoch=0; display_poll_epoch=0; previous_display_count=0; SecureZeroMemory(previous_displays,sizeof(previous_displays)); return; }
+    AcquireSRWLockShared(&queue_lock);
+    BOOL blocked=storage_paused || lost.seq || draining_loss.seq;
+    ReleaseSRWLockShared(&queue_lock);
+    if (blocked) return; /* wait for the ordered loss marker, not repeated seeds */
     LONG force=InterlockedExchange(&force_baseline,0);
     if (epoch!=baseline_epoch || tick-baseline_tick>=60000 || force) {
         baseline_epoch=epoch; baseline_tick=tick;
@@ -468,11 +505,62 @@ BOOL replay_forget_range(const WCHAR *path,const char *identity,uint64_t from,ui
         "DELETE FROM window_event WHERE page IN (SELECT page FROM forgotten);"
         "UPDATE page SET mouse_count=0,window_count=0,bytes=0,mouse=X'' WHERE id IN (SELECT page FROM forgotten);"
         "COMMIT");
-    if (ok) (void)sqlite3_wal_checkpoint_v2(db,NULL,SQLITE_CHECKPOINT_TRUNCATE,NULL,NULL);
+    /* Logical deletion has committed. Require the stopped-store checkpoint
+       too, so a blocked/truncated WAL is not silently reported as success.
+       Repeating this operation after a blocked checkpoint is idempotent. */
+    if (ok) ok=sqlite3_wal_checkpoint_v2(db,NULL,SQLITE_CHECKPOINT_TRUNCATE,NULL,NULL)==SQLITE_OK;
 finish:
     sqlite3_finalize(check); sqlite3_finalize(pages); sqlite3_finalize(windows); sqlite3_finalize(mark);
     if (db && !ok) (void)sql(db,"ROLLBACK");
     sqlite3_close(db);
+    return ok;
+}
+
+/* Close an interrupted recording at its last committed receipt, not the
+   first receipt of a multi-report page or today's wall clock. The remainder
+   is explicitly unknown. Never repair a malformed tail with invented time. */
+static BOOL recover_unclosed(sqlite3 *db)
+{
+    if (!sql(db,"BEGIN IMMEDIATE")) return FALSE;
+    BOOL ok=TRUE;
+    while (ok) {
+        sqlite3_stmt *s=prepare(db,"SELECT id,utc_anchor FROM recording WHERE ended_us IS NULL ORDER BY rowid LIMIT 1");
+        if (!s) { ok=FALSE; break; }
+        int step=sqlite3_step(s);
+        if (step==SQLITE_DONE) { sqlite3_finalize(s); break; }
+        char id[33]; uint64_t end=0;
+        const unsigned char *value=step==SQLITE_ROW?sqlite3_column_text(s,0):NULL;
+        ok=value && sqlite3_column_bytes(s,0)==32 && strlen((const char *)value)==32 && SUCCEEDED(StringCchCopyA(id,ARRAYSIZE(id),(const char *)value));
+        if (ok) end=(uint64_t)sqlite3_column_int64(s,1);
+        sqlite3_finalize(s);
+        if (!ok) break;
+        s=prepare(db,"SELECT p.last_seq,p.mouse_count,p.mouse,g.page,g.last_us,w.utc_us FROM page p LEFT JOIN gap g ON g.page=p.id LEFT JOIN window_event w ON w.page=p.id AND w.seq=p.last_seq WHERE p.recording=? ORDER BY p.first_seq DESC LIMIT 1");
+        if (!s) { ok=FALSE; break; }
+        text(s,1,id); step=sqlite3_step(s);
+        if (step==SQLITE_ROW) {
+            if (sqlite3_column_type(s,3)!=SQLITE_NULL) {
+                ok=sqlite3_column_type(s,4)==SQLITE_INTEGER;
+                if (ok) end=(uint64_t)sqlite3_column_int64(s,4);
+            } else if (sqlite3_column_type(s,5)==SQLITE_INTEGER) end=(uint64_t)sqlite3_column_int64(s,5);
+            else {
+                int count=sqlite3_column_int(s,1);
+                const BYTE *blob=sqlite3_column_blob(s,2);
+                ok=count>0 && count<=(int)BATCH && blob && sqlite3_column_bytes(s,2)==count*(int)PACKED;
+                if (ok) {
+                    const BYTE *tail=blob+(size_t)(count-1)*PACKED;
+                    ok=read_le64(tail)==(uint64_t)sqlite3_column_int64(s,0);
+                    if (ok) end=read_le64(tail+16);
+                }
+            }
+        } else ok=step==SQLITE_DONE;
+        sqlite3_finalize(s);
+        if (!ok || !end || end>(uint64_t)INT64_MAX) { ok=FALSE; break; }
+        s=prepare(db,"UPDATE recording SET end_reason='unknown_crash_tail',ended_us=? WHERE id=? AND ended_us IS NULL");
+        if (!s) { ok=FALSE; break; }
+        integer(s,1,end); text(s,2,id); ok=done(s) && sqlite3_changes(db)==1;
+    }
+    if (ok) ok=sql(db,"COMMIT");
+    if (!ok) (void)sql(db,"ROLLBACK");
     return ok;
 }
 
@@ -507,7 +595,7 @@ static BOOL open_db(sqlite3 **db)
     }
     sqlite3_finalize(s);
     if (!ok || !sql(*db,settings)) return FALSE;
-    return sql(*db,"UPDATE recording SET end_reason='unknown_crash_tail',ended_us=COALESCE((SELECT MAX(utc_us) FROM page WHERE recording=recording.id),utc_anchor) WHERE ended_us IS NULL");
+    return recover_unclosed(*db);
 }
 
 #define WINDOW_CAP 4096u
@@ -691,7 +779,11 @@ static BOOL window_row(sqlite3 *db, Writer *w, uint64_t page, const Report *r)
         }
     }
     sqlite3_stmt *s = prepare(db,"INSERT INTO window_event VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
-    if (!s) { free(title); return FALSE; }
+    if (!s) {
+        if (title) SecureZeroMemory(title,65537);
+        SecureZeroMemory(app,sizeof(app)); SecureZeroMemory(exe,sizeof(exe));
+        free(title); return FALSE;
+    }
     integer(s,1,page); integer(s,2,r->seq); integer(s,3,r->kind); integer(s,4,r->mono); integer(s,5,r->utc); integer(s,6,r->event_time);
     if (id) integer(s,7,id);
     uint64_t fg = ref(w,r->fg,r->fg_pid,r->fg_generation); if (fg && strcmp(status,"stale_lookup")) integer(s,8,fg);
@@ -746,12 +838,12 @@ static BOOL insert_page(sqlite3 *db, Writer *w, const Report *rows, size_t n, co
         size_t at = 0;
         for (size_t i=0;i<n;++i) {
             if (rows[i].kind == MOUSE) { pack(w,&rows[i],payload+at*PACKED); ++at; }
-            else if (!window_row(db,w,page,&rows[i])) return FALSE;
+            else if (!window_row(db,w,page,&rows[i])) { SecureZeroMemory(payload,sizeof(payload)); return FALSE; }
             if (rows[i].kind < BASE_BEGIN || rows[i].kind == DISPLAY_CHANGE) ++*added;
         }
         if (mice) {
             s = prepare(db,"UPDATE page SET mouse=? WHERE id=?");
-            if (!s) return FALSE;
+            if (!s) { SecureZeroMemory(payload,sizeof(payload)); return FALSE; }
             sqlite3_bind_blob(s,1,payload,(int)(mice*PACKED),SQLITE_TRANSIENT); SecureZeroMemory(payload,sizeof(payload)); integer(s,2,page);
             if (!done(s)) return FALSE;
         }
@@ -788,17 +880,52 @@ static uint64_t file_size(const WCHAR *suffix)
         !GetFileAttributesExW(path,GetFileExInfoStandard,&a)) return 0;
     return ((uint64_t)a.nFileSizeHigh << 32) | a.nFileSizeLow;
 }
-static BOOL maintain(sqlite3 *db, Writer *w)
+static BOOL measure_storage(Writer *w)
 {
     ULARGE_INTEGER free_bytes;
     WCHAR root[] = {database[0],L':',L'\\',0};
     if (!GetDiskFreeSpaceExW(root,&free_bytes,NULL,NULL)) return FALSE;
-    w->free_bytes = free_bytes.QuadPart;
-    w->bytes = file_size(L"") + file_size(L"-wal") + file_size(L"-shm");
-    if (GetTickCount64() - w->last_maintenance >= 1000) {
-        w->last_maintenance = GetTickCount64();
-        w->freelist_bytes=pragma_integer(db,"PRAGMA freelist_count")*pragma_integer(db,"PRAGMA page_size");
-        uint64_t cutoff = utc_now() - DAYS_US;
+    w->free_bytes=free_bytes.QuadPart;
+    w->bytes=file_size(L"")+file_size(L"-wal")+file_size(L"-shm");
+    return TRUE;
+}
+static BOOL storage_write_room(Writer *w,uint64_t floor)
+{
+    /* A checkpoint can extend the DB before truncating WAL. At the floor,
+       wait for external space recovery rather than assuming net reclamation. */
+    return floor<=UINT64_MAX-MAINTENANCE_HEADROOM && measure_storage(w) &&
+        w->free_bytes>=floor+WRITE_HEADROOM && file_size(L"-wal")<=w->free_bytes-floor-WRITE_HEADROOM;
+}
+static BOOL checkpoint(sqlite3 *db,Writer *w,BOOL pressure)
+{
+    w->wal=w->checkpointed=-1;
+    int rc=sqlite3_wal_checkpoint_v2(db,NULL,SQLITE_CHECKPOINT_PASSIVE,&w->wal,&w->checkpointed);
+    if (rc!=SQLITE_OK || w->wal<0 || w->wal!=w->checkpointed) return FALSE;
+    if (pressure || file_size(L"-wal")>MAINTENANCE_HEADROOM) {
+        int wal=-1,done_frames=-1;
+        /* A reader can acquire a snapshot after PASSIVE. Do not wait on it
+           for truncation under pressure, and never mistake BUSY for success. */
+        if (!sql(db,"PRAGMA busy_timeout=0")) return FALSE;
+        rc=sqlite3_wal_checkpoint_v2(db,NULL,SQLITE_CHECKPOINT_TRUNCATE,&wal,&done_frames);
+        BOOL restored=sql(db,"PRAGMA busy_timeout=250");
+        if (!restored || rc!=SQLITE_OK) return FALSE;
+        w->wal=wal; w->checkpointed=done_frames;
+    }
+    return TRUE;
+}
+static BOOL maintain(sqlite3 *db, Writer *w, uint64_t budget, uint64_t floor)
+{
+    if (budget<=MAINTENANCE_HEADROOM || !storage_write_room(w,floor)) return FALSE;
+    if (GetTickCount64()-w->last_maintenance>=1000) {
+        w->last_maintenance=GetTickCount64();
+        BOOL pressure=w->bytes>=budget-MAINTENANCE_HEADROOM || w->free_bytes<floor+MAINTENANCE_HEADROOM;
+        /* Reclaim checkpointable WAL first. At the floor, or with a pinned
+           WAL during pressure, do not generate more WAL by deleting rows. */
+        BOOL checkpointed=checkpoint(db,w,pressure);
+        if (!measure_storage(w)) return FALSE;
+        pressure=w->bytes>=budget-MAINTENANCE_HEADROOM || w->free_bytes<floor+MAINTENANCE_HEADROOM;
+        if (w->free_bytes<floor+WRITE_HEADROOM || (pressure && !checkpointed)) return FALSE;
+        uint64_t cutoff=utc_now()-DAYS_US;
         /* Choose the retained baseline once per recording, not once per page.
            At age expiry keep the last complete baseline at/before the cutoff.
            Under pressure use the newest complete baseline. Whole old closed
@@ -812,17 +939,32 @@ static BOOL maintain(sqlite3 *db, Writer *w)
             "AND NOT EXISTS(SELECT 1 FROM gap g JOIN page gp ON gp.id=g.page WHERE gp.recording=r.id AND g.page BETWEEN b.page AND e.page AND g.last_seq>=b.seq AND g.first_seq<=e.seq AND g.reason<>'excluded_context')) "
             "ORDER BY b.page DESC,b.seq DESC LIMIT 1),0) END AS boundary FROM recording r "
             "WHERE ?1 OR EXISTS(SELECT 1 FROM page old WHERE old.recording=r.id AND old.utc_us<?2)) "
-            "DELETE FROM page WHERE id IN (SELECT p.id FROM page p JOIN limits l ON l.id=p.recording WHERE p.id<l.boundary ORDER BY p.id LIMIT 256)");
+            "DELETE FROM page WHERE id IN (SELECT p.id FROM page p JOIN limits l ON l.id=p.recording WHERE p.id<l.boundary ORDER BY p.id LIMIT ?3)");
+        BOOL changed=FALSE;
         if (s) {
-            integer(s,1,w->bytes>=BUDGET-16*1024*1024 || w->free_bytes<FLOOR+64*1024*1024);
-            integer(s,2,cutoff); (void)done(s);
+            integer(s,1,pressure);
+            integer(s,2,cutoff); integer(s,3,pressure?16:256);
+            if (done(s)) changed=sqlite3_changes(db)>0;
+            else w->sqlite_code=sqlite3_extended_errcode(db);
+        } else w->sqlite_code=sqlite3_extended_errcode(db);
+        if (changed) {
+            if (!sql(db,"DELETE FROM recording WHERE ended_us IS NOT NULL AND NOT EXISTS(SELECT 1 FROM page WHERE recording=recording.id)"))
+                w->sqlite_code=sqlite3_extended_errcode(db);
         }
-        (void)sql(db,"DELETE FROM recording WHERE ended_us IS NOT NULL AND NOT EXISTS(SELECT 1 FROM page WHERE recording=recording.id);PRAGMA incremental_vacuum(256)");
-        (void)sqlite3_wal_checkpoint_v2(db,NULL,SQLITE_CHECKPOINT_PASSIVE,&w->wal,&w->checkpointed);
-        if (w->wal >= 0 && w->wal == w->checkpointed && file_size(L"-wal") > 64ULL*1024*1024)
-            (void)sqlite3_wal_checkpoint_v2(db,NULL,SQLITE_CHECKPOINT_TRUNCATE,NULL,NULL);
+        uint64_t freelist=pragma_integer(db,"PRAGMA freelist_count");
+        if (freelist) {
+            if (!sql(db,pressure?"PRAGMA incremental_vacuum(16)":"PRAGMA incremental_vacuum(256)"))
+                w->sqlite_code=sqlite3_extended_errcode(db);
+            changed=TRUE;
+        }
+        if (changed) (void)checkpoint(db,w,pressure);
+        if (!measure_storage(w)) return FALSE;
+        w->freelist_bytes=pragma_integer(db,"PRAGMA freelist_count")*pragma_integer(db,"PRAGMA page_size");
     }
-    return w->free_bytes >= FLOOR+16*1024*1024 && w->bytes < BUDGET-16*1024*1024;
+    /* Use the post-maintenance physical sizes, including sidecars. Keep
+       reserve for one bounded page transaction rather than relying on stale
+       pre-cleanup measurements. A stalled reader can defer space recovery. */
+    return w->free_bytes>=floor+WRITE_HEADROOM && w->bytes<budget-WRITE_HEADROOM;
 }
 static BOOL content_allowed(const Report *r)
 {
@@ -848,17 +990,26 @@ static DWORD WINAPI writer_main(LPVOID unused)
         }
         InterlockedExchange64(&heartbeat,(LONG64)GetTickCount64());
         if (!db) {
+            /* Opening a WAL database can recover committed pages and write
+               interrupted-recording metadata. Respect the reserve first. */
+            if (!storage_write_room(w,FLOOR)) {
+                set_storage_paused(TRUE); InterlockedExchange(&writer_state,STATE_SPACE);
+                if (WaitForSingleObject(stop,1000)==WAIT_OBJECT_0) break;
+                continue;
+            }
             if (!open_db(&db)) {
-                sqlite3_close(db); db=NULL; InterlockedExchange(&writer_state,STATE_SCHEMA);
+                sqlite3_close(db); db=NULL; set_storage_paused(TRUE); InterlockedExchange(&writer_state,STATE_SCHEMA);
                 if (WaitForSingleObject(stop,1000)==WAIT_OBJECT_0) break;
                 continue;
             }
         }
-        if (!maintain(db,w)) {
+        if (!maintain(db,w,BUDGET,FLOOR)) {
+            set_storage_paused(TRUE);
             InterlockedExchange(&writer_state,STATE_SPACE);
             if (WaitForSingleObject(stop,1000)==WAIT_OBJECT_0) break;
             continue;
         }
+        if (storage_paused) set_storage_paused(FALSE);
         uint64_t active = replay_epoch();
         size_t n = 0; BOOL loss_marker = FALSE;
         AcquireSRWLockExclusive(&queue_lock);
@@ -890,6 +1041,7 @@ static DWORD WINAPI writer_main(LPVOID unused)
            while waiting for the next report. */
         if (!loss_marker && n < BATCH && active == rows[0].epoch &&
             utc_now() < rows[0].utc + 100000 && rows[n-1].kind == MOUSE) {
+            SecureZeroMemory(rows,sizeof(rows));
             WaitForSingleObject(stop,10); continue;
         }
         *backup=*w;
@@ -904,8 +1056,12 @@ static DWORD WINAPI writer_main(LPVOID unused)
         const char *reasons[BATCH]={0};
         for (size_t i=0;ok && i<n;++i) {
             Report *r=&rows[i], *prev=i?&rows[i-1]:NULL;
-            if (loss_marker) reasons[i]=r->valid==4?"queue_pressure_epoch_boundary":"queue_pressure";
-            else if (r->epoch!=active) reasons[i]="authority_boundary";
+            if (loss_marker) {
+                if (r->valid&LOSS_STORAGE)
+                    reasons[i]=(r->valid&LOSS_EPOCH)?"storage_pressure_epoch_boundary":(r->valid&LOSS_QUEUE)?"storage_or_queue_pressure":"storage_pressure";
+                else reasons[i]=(r->valid&LOSS_EPOCH)?"queue_pressure_epoch_boundary":"queue_pressure";
+            } else if (r->epoch!=active) reasons[i]="authority_boundary";
+            else if (r->valid&LOSS_STORAGE) reasons[i]="storage_pressure";
             else if (prev && r->kind==MOUSE && prev->kind==MOUSE && r->valid==prev->valid && r->fg==prev->fg && r->pointer==prev->pointer &&
                 r->fg_pid==prev->fg_pid && r->pointer_pid==prev->pointer_pid && r->fg_generation==prev->fg_generation && r->pointer_generation==prev->pointer_generation)
                 reasons[i]=reasons[i-1];
@@ -920,7 +1076,7 @@ static DWORD WINAPI writer_main(LPVOID unused)
                 Report gap=rows[i]; gap.last=rows[end-1].last; gap.last_utc=rows[end-1].last_utc; gap.last_mono=rows[end-1].last_mono;
                 if (!loss_marker) gap.gap_count=0;
                 if (!loss_marker) for (size_t j=i;j<end;++j) if (real_report(&rows[j])) {
-                    ++gap.gap_count; if (rows[j].epoch != active) ++dropped; else ++denied;
+                    ++gap.gap_count; if (rows[j].epoch!=active || (rows[j].valid&LOSS_STORAGE)) ++dropped; else ++denied;
                 }
                 ok=insert_page(db,w,&gap,1,reason,&added); i=end;
             } else {
@@ -938,6 +1094,7 @@ static DWORD WINAPI writer_main(LPVOID unused)
             int code=sqlite3_extended_errcode(db);
             (void)sql(db,"ROLLBACK"); *w=*backup; w->sqlite_code=code;
             InterlockedExchange(&writer_state,STATE_STORAGE);
+            SecureZeroMemory(rows,sizeof(rows));
             WaitForSingleObject(stop,250); continue;
         }
         w->commit_us=(GetTickCount64()-begin)*1000;
@@ -945,18 +1102,28 @@ static DWORD WINAPI writer_main(LPVOID unused)
         w->sqlite_code=SQLITE_OK;
         InterlockedAdd64(&committed,(LONG64)added); InterlockedAdd64(&excluded,(LONG64)denied); InterlockedAdd64(&lost_total,(LONG64)dropped);
         AcquireSRWLockExclusive(&queue_lock);
-        if (loss_marker) SecureZeroMemory(&draining_loss,sizeof(draining_loss));
+        if (loss_marker) { SecureZeroMemory(&draining_loss,sizeof(draining_loss)); InterlockedExchange(&force_baseline,1); }
         else {
             for (size_t i=0;i<n;++i) SecureZeroMemory(&queue[(head+i)%QUEUE_CAP],sizeof(Report));
             head=(head+n)%QUEUE_CAP; used-=n;
         }
         BOOL pressure=lost.seq!=0 || draining_loss.seq!=0;
         ReleaseSRWLockExclusive(&queue_lock);
+        SecureZeroMemory(rows,sizeof(rows));
         InterlockedExchange(&writer_state,pressure?STATE_QUEUE:InterlockedCompareExchange(&hooks_ok,0,0)<0?STATE_HOOK:STATE_RECORDING);
     }
 exit:
-    if (db && w) { AcquireSRWLockShared(&queue_lock); BOOL pending=used || lost.seq || draining_loss.seq; ReleaseSRWLockShared(&queue_lock); (void)close_recording(db,w,pending?"stopped_uncertain_tail":"clean_stop"); (void)sqlite3_wal_checkpoint_v2(db,NULL,SQLITE_CHECKPOINT_PASSIVE,NULL,NULL); }
-    sqlite3_close(db); free(w); free(backup); SecureZeroMemory(rows,sizeof(rows));
+    if (db && w && storage_write_room(w,FLOOR)) {
+        AcquireSRWLockShared(&queue_lock);
+        BOOL pending=used || lost.seq || draining_loss.seq;
+        ReleaseSRWLockShared(&queue_lock);
+        (void)close_recording(db,w,pending?"stopped_uncertain_tail":"clean_stop");
+        (void)sqlite3_wal_checkpoint_v2(db,NULL,SQLITE_CHECKPOINT_PASSIVE,NULL,NULL);
+    } /* If space was unavailable, the next open marks the unclosed tail unknown. */
+    sqlite3_close(db);
+    if (w) SecureZeroMemory(w,sizeof(*w));
+    if (backup) SecureZeroMemory(backup,sizeof(*backup));
+    free(w); free(backup); SecureZeroMemory(rows,sizeof(rows));
     InterlockedExchange(&writer_state,STATE_STOPPED);
     return 0;
 }
@@ -986,7 +1153,7 @@ void replay_stop(void)
     if (thread) { WaitForSingleObject(thread,INFINITE); CloseHandle(thread); thread=NULL; }
     AcquireSRWLockExclusive(&queue_lock);
     if (queue) { SecureZeroMemory(queue,STAGING/sizeof(Report)*sizeof(Report)); free(queue); queue=NULL; }
-    head=used=0; ZeroMemory(&lost,sizeof(lost)); ZeroMemory(&draining_loss,sizeof(draining_loss));
+    head=used=0; storage_paused=FALSE; ZeroMemory(&lost,sizeof(lost)); ZeroMemory(&draining_loss,sizeof(draining_loss));
     if (wake) { CloseHandle(wake); wake=NULL; }
     ReleaseSRWLockExclusive(&queue_lock);
     if (stop) { CloseHandle(stop); stop=NULL; }

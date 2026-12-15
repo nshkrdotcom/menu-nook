@@ -166,6 +166,27 @@ int wmain(int argc, WCHAR **argv)
     check(count_rows(reader,"SELECT COUNT(*) FROM page WHERE length(mouse)<>mouse_count*88 OR bytes<>length(mouse)")==0,"packed page length");
     check(count_rows(reader,"SELECT COUNT(*) FROM (SELECT first_seq,LAG(last_seq) OVER(PARTITION BY recording ORDER BY id) AS prev FROM page) WHERE prev IS NOT NULL AND first_seq<>prev+1")==0,"contiguous page ranges");
     printf("Pressure accounted: committed %llu, known loss %llu\n",(unsigned long long)committed_count,(unsigned long long)gaps);
+    /* An actual blocked writer must not keep the old epoch's private queue
+       after revocation, and must settle it as loss rather than input. */
+    blocker=NULL;
+    check(sqlite3_open_v2(utf8,&blocker,SQLITE_OPEN_READWRITE,NULL)==SQLITE_OK,"revocation blocker open");
+    check(sql(blocker,"PRAGMA busy_timeout=5000;BEGIN IMMEDIATE"),"revocation writer lock");
+    mouse_reports(mouse,32,FALSE,TRUE);
+    replay_authority(0);
+    AcquireSRWLockShared(&queue_lock);
+    BOOL cleared=used==32;
+    for (size_t i=0;i<used;++i) {
+        const Report *r=&queue[(head+i)%QUEUE_CAP];
+        if (r->fg || r->pointer || r->device || r->x || r->y || r->buttons || !(r->valid&2u)) cleared=FALSE;
+    }
+    ReleaseSRWLockShared(&queue_lock);
+    check(cleared,"revoked queue contains only receipt identities");
+    check(sql(blocker,"ROLLBACK"),"revocation blocker release");
+    sqlite3_close(blocker); drain();
+    check(count_rows(reader,"SELECT COALESCE(SUM(mouse_count),0) FROM page")==committed_count,"revoked reports never stored");
+    check(count_rows(reader,"SELECT COALESCE(SUM(known_count),0) FROM gap WHERE reason='authority_boundary'")==32,"revoked range accounted");
+    check(read_total(&lost_total)==gaps+32,"revocation loss total");
+    puts("Revocation: private queue scrubbed, 32 reports represented by authority gaps.");
     replay_stop();
     check(count_rows(reader,"SELECT COUNT(*) FROM recording WHERE ended_us IS NULL")==0,"clean recording close");
     sqlite3_close(reader);
@@ -178,6 +199,54 @@ int wmain(int argc, WCHAR **argv)
     check(sqlite3_open_v2(utf8,&reader,SQLITE_OPEN_READONLY,NULL)==SQLITE_OK,"reopened read-only store");
     check(count_rows(reader,"SELECT COALESCE(SUM(mouse_count),0) FROM page")==committed_count,"reopen preserves committed pages");
     sqlite3_close(reader);
+    /* Only this stopped disposable store is opened for owner-style forgetting
+       and capacity qualification. No real profile or physical disk fill. */
+    sqlite3 *maintenance=NULL;
+    check(sqlite3_open_v2(utf8,&maintenance,SQLITE_OPEN_READWRITE,NULL)==SQLITE_OK,"disposable maintenance open");
+    check(sql(maintenance,settings),"maintenance settings");
+    /* Reproduce an unclosed metadata tail only on this stopped fixture.
+       Use the actual recovered receipt, not the first UTC of its page. */
+    uint64_t tail=count_rows(maintenance,"SELECT g.last_us FROM gap g JOIN page p ON p.id=g.page WHERE g.reason='authority_boundary' ORDER BY p.id DESC LIMIT 1");
+    check(tail>0,"interrupted tail receipt");
+    check(sql(maintenance,"UPDATE recording SET ended_us=NULL,end_reason=NULL WHERE id=(SELECT p.recording FROM gap g JOIN page p ON p.id=g.page WHERE g.reason='authority_boundary' ORDER BY p.id DESC LIMIT 1)"),"disposable unclosed metadata");
+    sqlite3_close(maintenance); maintenance=NULL;
+    check(open_db(&maintenance),"recover unclosed recording");
+    check(count_rows(maintenance,"SELECT ended_us FROM recording WHERE end_reason='unknown_crash_tail' ORDER BY rowid DESC LIMIT 1")==tail,"recovery uses last committed receipt");
+    Writer *probe=calloc(1,sizeof(*probe));
+    check(probe && measure_storage(probe),"disposable capacity measurement");
+    uint64_t page_count=count_rows(maintenance,"SELECT count(*) FROM page");
+    uint64_t forced_floor=probe->free_bytes+MAINTENANCE_HEADROOM;
+    check(!maintain(maintenance,probe,BUDGET,forced_floor),"capacity floor stops mutation");
+    check(count_rows(maintenance,"SELECT count(*) FROM page")==page_count,"floor preserves retained pages");
+    probe->last_maintenance=0;
+    check(maintain(maintenance,probe,BUDGET,FLOOR),"capacity recovery resumes");
+    free(probe);
+    sqlite3_stmt *target=prepare(maintenance,"SELECT id,mouse_count,mouse FROM page WHERE mouse_count>=8 ORDER BY id LIMIT 1 OFFSET 2");
+    check(target && sqlite3_step(target)==SQLITE_ROW,"retained disposable forget target");
+    uint64_t target_id=(uint64_t)sqlite3_column_int64(target,0);
+    int target_count=sqlite3_column_int(target,1);
+    const BYTE *target_blob=sqlite3_column_blob(target,2);
+    check(target_blob && sqlite3_column_bytes(target,2)==target_count*(int)PACKED,"forget target payload");
+    uint64_t selected=read_le64(target_blob+(size_t)(target_count/2)*PACKED+16);
+    sqlite3_finalize(target);
+    sqlite3_close(maintenance);
+    const char *identity="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    check(!replay_forget_range(path,"wrong-profile",selected,selected+1),"foreign identity refuses forget");
+    check(replay_forget_range(path,identity,selected,selected+1),"stopped disposable range forget");
+    check(replay_forget_range(path,identity,selected,selected+1),"idempotent range forget");
+    check(sqlite3_open_v2(utf8,&reader,SQLITE_OPEN_READONLY,NULL)==SQLITE_OK,"forgotten store reopen");
+    sqlite3_stmt *forgotten=prepare(reader,"SELECT p.mouse_count,p.window_count,p.bytes,length(p.mouse),g.reason,g.first_seq=p.first_seq,g.last_seq=p.last_seq FROM page p JOIN gap g ON g.page=p.id WHERE p.id=?");
+    check(forgotten!=NULL,"forgotten page check"); integer(forgotten,1,target_id);
+    check(sqlite3_step(forgotten)==SQLITE_ROW && !sqlite3_column_int(forgotten,0) && !sqlite3_column_int(forgotten,1) &&
+        !sqlite3_column_int(forgotten,2) && !sqlite3_column_int(forgotten,3) && sqlite3_column_text(forgotten,4) &&
+        !strcmp((const char *)sqlite3_column_text(forgotten,4),"owner_forgotten") && sqlite3_column_int(forgotten,5) && sqlite3_column_int(forgotten,6),"forget preserves sequence and removes payload");
+    sqlite3_finalize(forgotten);
+    check(count_rows(reader,"SELECT count(*) FROM page")==page_count,"forget keeps page positions");
+    check(count_rows(reader,"SELECT count(*) FROM window_event w JOIN gap g ON g.page=w.page WHERE g.reason='owner_forgotten'")==0,"no forgotten window rows");
+    check(count_rows(reader,"SELECT COALESCE(SUM(mouse_count),0) FROM page")>0,"unrelated payload retained");
+    check(count_rows(reader,"SELECT count(*) FROM pragma_foreign_key_check")==0,"foreign keys after forget");
+    sqlite3_close(reader);
+    puts("Storage: real capacity check refused disposable writes, recovered; stopped range forget removed payload, retained sequence and unrelated pages.");
     CloseHandle(job);
     check(SetThreadDesktop(original),"restore original desktop");
     CloseDesktop(desk);

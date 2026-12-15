@@ -92,17 +92,8 @@ try {
     & ./out/jarvis-observe-wire-check.exe
     if ($LASTEXITCODE) { throw 'Jarvis observation wire fixture failed.' }
 
-    $replayCompile = 'cl /nologo /TC /std:c17 /W4 /WX /DUNICODE /D_UNICODE /Foout\\verify-objects\\ /Feout\replay-check.exe tests\replay_check.c /link user32.lib gdi32.lib bcrypt.lib winsqlite3.lib'
-    & cmd.exe /d /c ('call "{0}" && {1}' -f $vcvars, $replayCompile)
-    if ($LASTEXITCODE) { throw 'Native replay writer fixture did not compile.' }
-    if ($env:MENU_NOOK_SIGN_THUMBPRINT -or (Test-Path -LiteralPath $signConfig)) {
-        & ./scripts/sign.ps1 -Path out/replay-check.exe
-    }
-    if ($ReplayStress) { & ./out/replay-check.exe --stress }
-    else { & ./out/replay-check.exe }
-    $replayResult = $LASTEXITCODE
+    & ./scripts/verify-replay.ps1 -Stress:$ReplayStress
     if ($captureResult) { throw 'Native capture fixture failed.' }
-    if ($replayResult) { throw 'Native replay writer fixture failed.' }
 
     . ./scripts/nook-lifecycle.ps1
     $nook = New-NookContext $root
