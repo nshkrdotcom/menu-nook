@@ -225,7 +225,7 @@ if Mix.target() == :host do
             <p :if={@notice} role="status">{label(@notice)}</p>
           </section>
           <section id="lab-timeline">
-            <h2>Timeline</h2><p>UTC display order, not causal order. Measured and simulated sources are independent.</p>
+            <h2>Timeline</h2><p>Latest 128 retained observations or movement spans, independent of model batching. UTC display order, not causal order. Measured and simulated sources are independent.</p>
             <div class="lab-table"><table><thead><tr><th>UTC</th><th>Origin</th><th>Kind</th><th>Observation</th><th>Source range</th></tr></thead>
               <tbody><tr :for={row <- @view.timeline}><td>{time(row.utc_us)}</td><td data-origin={row.origin}>{label(row.origin)}</td><td>{label(row.kind)}</td><td>{evidence_label(row)}</td><td>{evidence_id(row)}</td></tr></tbody>
             </table></div>

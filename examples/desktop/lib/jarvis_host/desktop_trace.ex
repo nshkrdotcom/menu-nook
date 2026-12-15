@@ -265,7 +265,7 @@ defmodule NookDesktop.JarvisHost.DesktopTrace do
     rows = Map.new(:ets.tab2list(__MODULE__))
     counts = Map.new(@counters, &{&1, Map.get(rows, &1, 0)})
     now = System.system_time(:millisecond)
-    stages = Map.new(Map.keys(@lab_keys), fn key -> {key, rows[{:lab, key}] || %{}} end)
+    stages = current_lab_stages(rows)
     sources = Map.new([:live, :retained], fn key -> {key, rows[{:stream, key}] || %{}} end)
 
     base =
@@ -294,6 +294,27 @@ defmodule NookDesktop.JarvisHost.DesktopTrace do
     })
   rescue
     ArgumentError -> %{state: :unavailable, first_blocked: :trace_unavailable}
+  end
+
+  # Producers and the coordinator publish independently. Never attribute a
+  # previous run's completion, loss or failure counters to a new selection.
+  defp current_lab_stages(rows) do
+    session = rows[{:lab, :session}] || %{}
+    run = session[:run]
+
+    Map.new([:reader, :scenario], fn stage ->
+      sample = rows[{:lab, stage}] || %{}
+
+      current =
+        cond do
+          sample[:run] == run -> sample
+          run -> %{status: :starting, run: run}
+          true -> %{status: :waiting_authority}
+        end
+
+      {stage, current}
+    end)
+    |> Map.put(:session, session)
   end
 
   defp first_blocked(base, stages, now) do

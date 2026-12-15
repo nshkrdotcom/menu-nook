@@ -54,7 +54,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Scenario do
   rescue
     _ ->
       Process.send_after(self(), :due, 500)
-      H.DesktopTrace.lab_sample(:scenario, %{status: :scenario_failure})
+      H.DesktopTrace.lab_sample(:scenario, %{status: :scenario_failure, run: s.run})
       {:noreply, empty()}
   catch
     :exit, _ ->

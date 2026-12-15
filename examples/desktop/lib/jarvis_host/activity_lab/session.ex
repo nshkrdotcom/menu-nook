@@ -71,7 +71,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       prior: nil,
       context: %{},
       context_bytes: 0,
-      recent: [],
+      timeline: %{measured: [], simulated: []},
       omissions: [],
       pending: [],
       running: nil,
@@ -514,15 +514,12 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
 
   defp seal(s, reason) do
     rows = Enum.reverse(s.current)
-    recent = Enum.take(Enum.reverse(rows) ++ s.recent, 256) |> bounded(393_216)
-
     next = %{
       s
       | current: [],
         opened: nil,
         last_input: nil,
         current_bytes: 0,
-        recent: recent,
         revision: s.revision + 1
     }
 
@@ -656,11 +653,11 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       end)
 
     cutoff = display_now(s) - Core.context_us()
-    recent = Enum.filter(s.recent, &(&1.utc_us >= cutoff)) |> bounded(393_216)
+    timeline = prune_timeline(s.timeline, cutoff)
     context = s.context |> Enum.filter(fn {_, r} -> r.utc_us >= cutoff end) |> Map.new()
 
     reserved =
-      :erlang.external_size({s.current, context, recent, s.pending, s.running, s.omissions})
+      :erlang.external_size({s.current, context, timeline, s.pending, s.running, s.omissions})
 
     {kept, _} =
       Enum.reduce_while(history, {[], reserved}, fn entry, {acc, used} ->
@@ -676,11 +673,25 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     %{
       s
       | history: Enum.reverse(kept),
-        recent: recent,
+        timeline: timeline,
         context: context,
         prior: prior,
         context_bytes: :erlang.external_size(context)
     }
+  end
+
+  # The display is not a model packet. Keep each source's chronological
+  # evidence independently of model dispatch, quiet timers and other producers.
+  # At most 128 rows and 192 KiB per source, within the former recent budget.
+  defp prune_timeline(timeline, cutoff) do
+    Map.new(timeline, fn {origin, rows} ->
+      kept = rows |> Enum.filter(&(&1.utc_us >= cutoff)) |> Enum.take(128) |> bounded(196_608)
+      {origin, kept}
+    end)
+  end
+
+  defp timeline_rows(timeline) do
+    timeline |> Map.values() |> List.flatten() |> Core.order() |> Enum.take(-128)
   end
 
   defp bounded(rows, bytes) do
@@ -798,7 +809,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       scenario: producer_view(s.scenario, scenario, s.run, nil),
       counts: s.counts,
       omissions: s.omissions,
-      timeline: Enum.take(s.current ++ s.recent, 128) |> Core.order(),
+      timeline: timeline_rows(s.timeline),
       history: s.history,
       pending: Enum.map(s.pending, &Map.drop(&1, [:packet, :expectation])),
       running: if(s.running, do: Map.drop(s.running, [:packet, :expectation])),
@@ -880,6 +891,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   defp append_row(s, row) do
     old = List.first(s.current)
     current = Core.append(s.current, row)
+    timeline = Map.update!(s.timeline, row.origin, &Core.append(&1, row))
     head = hd(current)
     merged = merged_movement?(old, head)
     delta = :erlang.external_size(head) - if(merged, do: :erlang.external_size(old), else: 0)
@@ -887,6 +899,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     s = %{
       s
       | current: current,
+        timeline: timeline,
         current_bytes: max(0, s.current_bytes + delta),
         opened: s.opened || mono(),
         last_input: if(Core.material?(row), do: mono(), else: s.last_input),
