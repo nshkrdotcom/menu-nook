@@ -1,7 +1,12 @@
 # Paired releases use committed sources. Feature tests stage the working tree.
 # Source-only staging; retain Mix's own incremental dependency/build manifests.
 # Cache is local generated build state, never release identity or profile state.
-function Get-NookStageSources([string]$Root) {
+function Get-NookStageSources([string]$Root, [switch]$Cache) {
+    # Exclude only known generated project roots, never an arbitrary tmp/lib path.
+    # A fresh committed-source stage must not contain any of these directories.
+    $generated = @('examples/desktop/_build','examples/desktop/deps','examples/desktop/tmp',
+        'sdk/provider/_build','sdk/provider/deps',
+        'examples/desktop/vendor/jarvis/_build','examples/desktop/vendor/jarvis/deps')
     $rootItem = Get-Item -LiteralPath $Root -ErrorAction Stop
     if ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected stage root link.' }
     $base = $rootItem.FullName
@@ -12,12 +17,14 @@ function Get-NookStageSources([string]$Root) {
         $directory = $pending.Pop()
         foreach ($entry in Get-ChildItem -LiteralPath $directory -Force -ErrorAction Stop) {
             if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected stage link.' }
-            if ($entry.PSIsContainer) {
-                if ($entry.Name -notin @('_build','deps')) { $pending.Push($entry.FullName) }
-            } else {
-                $relative = $entry.FullName.Substring($base.Length + 1)
-                $files.Add($relative, $entry.FullName)
+            $relative = $entry.FullName.Substring($base.Length + 1)
+            if ($relative.Replace('\','/') -in $generated) {
+                if (!$Cache) { throw "Unexpected generated path in fresh stage: $relative" }
+                if (!$entry.PSIsContainer) { throw "Expected generated directory, found file: $relative" }
+                continue
             }
+            if ($entry.PSIsContainer) { $pending.Push($entry.FullName) }
+            else { $files.Add($relative, $entry.FullName) }
         }
     }
     return ,$files
@@ -33,7 +40,7 @@ function Sync-NookBuildStage([string]$Root, [string]$FreshDesktop, [string]$Cach
     [void](New-Item -ItemType Directory -Path $cache -Force)
     if ((Get-Item -LiteralPath $cache).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected cache link.' }
     $sources = Get-NookStageSources $fresh
-    $existing = Get-NookStageSources $cache
+    $existing = Get-NookStageSources $cache -Cache
     foreach ($name in $existing.Keys) {
         if (!$sources.ContainsKey($name)) { throw "Unexpected non-build cache file: $name. Use a new generated cache directory." }
     }
@@ -53,7 +60,7 @@ function Sync-NookBuildStage([string]$Root, [string]$FreshDesktop, [string]$Cach
 
 function Assert-NookBuildStage([string]$Fresh, [string]$Cache) {
     $a = Get-NookStageSources $Fresh
-    $b = Get-NookStageSources $Cache
+    $b = Get-NookStageSources $Cache -Cache
     if ($a.Count -ne $b.Count) { throw 'Cached stage source inventory mismatch.' }
     foreach ($name in $a.Keys) {
         if (!$b.ContainsKey($name) -or (Get-FileHash -LiteralPath $a[$name]).Hash -cne (Get-FileHash -LiteralPath $b[$name]).Hash) {
@@ -214,7 +221,7 @@ function Publish-NookRelease($Stage, [string]$ReuseNativeFrom) {
     $pointer = Join-Path (Split-Path $output) 'paired-release.txt'
     $pending = "$pointer.$($Stage.Id)"
     [IO.File]::WriteAllText($pending, $Stage.Id)
-    if (Test-Path -LiteralPath $pointer) { [IO.File]::Replace($pending, $pointer, $null) }
+    if (Test-Path -LiteralPath $pointer) { [IO.File]::Replace($pending, $pointer, [NullString]::Value) }
     else { [IO.File]::Move($pending, $pointer) }
     Write-Host "Verified signed release $output for Nook $($Stage.Fields.Nook) and Jarvis $($Stage.Fields.Jarvis)"
 }
