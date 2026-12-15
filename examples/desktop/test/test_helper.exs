@@ -1,4 +1,4 @@
-ExUnit.start(exclude: [:live, :slow, :hindsight])
+ExUnit.start(exclude: [:live, :slow, :hindsight, :activity_lab_qualification])
 {:ok, _} = Application.ensure_all_started(:phoenix)
 
 if Mix.target() == :host do

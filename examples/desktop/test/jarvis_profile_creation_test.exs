@@ -323,7 +323,6 @@ defmodule NookDesktop.JarvisProfileCreationTest do
   if match?({:win32, _}, :os.type()) do
     @measured {"desktop", "native", "measured"}
 
-    @tag :slow
     @tag :activity_lab_qualification
     @tag timeout: 240_000
     test "local Activity Lab publishes volatile fictional interpretation and revokes on lock" do
@@ -364,6 +363,8 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     end
 
     defp lab_model do
+      assert {:ok, _} = Application.ensure_all_started(:ollixir)
+
       case {System.get_env("NOOK_QA_ACTIVITY_MODEL"), System.get_env("NOOK_QA_ACTIVITY_DIGEST")} do
         {model, digest} when is_binary(model) and is_binary(digest) ->
           assert {:ok, [^model]} = NookDesktop.JarvisConfig.models(model)
@@ -411,7 +412,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     end
 
     defp lab_attempt_stage?(row) do
-      row["stage"] in ~w(context_metadata context_budget provider_start provider_result provider_exception issued returned uncertain validated settled)
+      row["stage"] in ~w(context_metadata context_budget provider_start provider_result provider_exception response_check capacity_yield issued returned uncertain validated settled)
     end
 
     defp lab_waiting?(view, deadline) do
@@ -1162,6 +1163,8 @@ defmodule NookDesktop.JarvisProfileCreationTest do
         max(0, deadline - System.monotonic_time(:millisecond)) ->
           assert {:ok, view} = H.Session.working(session.token, "desktop")
 
+          report_ordinary_attempts()
+
           flunk(
             "Missing editor claim, coverage #{inspect(Map.take(view, [:units, :collecting, :measured_through, :interpreted_through]))}"
           )
@@ -1403,14 +1406,33 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     end
 
     defp await_host(condition, attempts \\ 100) do
-      assert Enum.any?(1..attempts, fn _ ->
-               if condition.() do
-                 true
-               else
-                 Process.sleep(50)
-                 false
-               end
-             end)
+      ready =
+        Enum.any?(1..attempts, fn _ ->
+          if condition.() do
+            true
+          else
+            Process.sleep(50)
+            false
+          end
+        end)
+
+      unless ready, do: report_ordinary_attempts()
+      assert ready
+    end
+
+    defp report_ordinary_attempts do
+      snapshot = Jarvis.Diagnostics.snapshot(1024)
+
+      events =
+        snapshot
+        |> Map.get("events", [])
+        |> Enum.filter(
+          &(&1["event"] in ~w(work_attempt discovery_progress inference_finished interpretation_started activity_lab))
+        )
+        |> Enum.take(-100)
+
+      summary = Map.take(snapshot, ~w(available last_seq overwritten snapshot_gaps))
+      IO.puts("Ordinary work trace: " <> JSON.encode!(Map.put(summary, "events", events)))
     end
 
     defp check_actions(config, receipts) do
