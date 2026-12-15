@@ -2,6 +2,10 @@
 #include <winsqlite/winsqlite3.h>
 #include <bcrypt.h>
 #include <strsafe.h>
+#include <dwmapi.h>
+#include <shellscalingapi.h>
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "shcore.lib")
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,6 +27,10 @@
 #define GAP 0x10005u
 #define BASE_PARTIAL 0x10006u
 #define BASE_FOCUS 0x10007u
+#define DISPLAY_BEGIN 0x10008u
+#define DISPLAY_MONITOR 0x10009u
+#define DISPLAY_END 0x1000au
+#define DISPLAY_CAP 32u
 #define STATE_WAITING 0u
 #define STATE_RECORDING 1u
 #define STATE_LOCKED 2u
@@ -33,6 +41,8 @@
 #define STATE_SCHEMA 7u
 #define STATE_STOPPED 8u
 
+typedef struct { RECT screen, work; UINT dpi; BOOL primary; } DisplayMonitor;
+
 typedef struct {
     uint64_t seq, epoch, qpc, mono, utc, last, last_utc, last_mono, gap_count;
     uint64_t generation, fg_generation, pointer_generation;
@@ -42,6 +52,7 @@ typedef struct {
     LONG dx, dy, x, y;
     DWORD raw_buttons, extra;
     USHORT flags, buttons, wheel, valid;
+    DisplayMonitor display;
 } Report;
 #define QUEUE_CAP (STAGING / sizeof(Report))
 static Report *queue;
@@ -135,6 +146,7 @@ static void scrub(Report *r)
     r->window=r->fg=r->pointer=NULL; r->device=NULL;
     r->pid=r->fg_pid=r->pointer_pid=0; r->generation=r->fg_generation=r->pointer_generation=0;
     r->dx=r->dy=r->x=r->y=0; r->raw_buttons=r->extra=0; r->flags=r->buttons=r->wheel=0;
+    ZeroMemory(&r->display,sizeof(r->display));
 }
 /* queue_lock held. The reserved gap is ordered ahead of every later queued
    report. Once handed to the writer, a separate immutable in-flight gap
@@ -233,6 +245,68 @@ void replay_window(DWORD event, HWND window, DWORD event_time)
     if (event == EVENT_SYSTEM_FOREGROUND || event == DISPLAY_CHANGE)
         InterlockedExchange(&force_baseline, 1);
 }
+/* Capture-thread display observations. The group uses ordinary ordered
+   source rows; it is complete only at the end witness. Monitor handles
+   are never persisted. Window DPI and monitor-reported DPI are distinct. */
+typedef struct { Report rows[DISPLAY_CAP]; unsigned count, primary; Report start; } DisplaySample;
+static DisplayMonitor previous_displays[DISPLAY_CAP];
+static unsigned previous_display_count;
+static uint64_t display_epoch, display_tick, display_poll_epoch;
+static BOOL CALLBACK read_monitor(HMONITOR handle,HDC dc,LPRECT rect,LPARAM context)
+{
+    (void)dc; (void)rect;
+    DisplaySample *sample=(DisplaySample *)context;
+    if (sample->count>=DISPLAY_CAP || replay_epoch()!=sample->start.epoch) return FALSE;
+    MONITORINFO info={.cbSize=sizeof(info)};
+    if (!GetMonitorInfoW(handle,&info)) return FALSE;
+    UINT dx=0,dy=0;
+    if (FAILED(GetDpiForMonitor(handle,MDT_EFFECTIVE_DPI,&dx,&dy)) || dx!=dy) dx=0;
+    Report *r=&sample->rows[sample->count++];
+    *r=sample->start; r->kind=DISPLAY_MONITOR; stamp(r);
+    r->display=(DisplayMonitor){info.rcMonitor,info.rcWork,dx,(info.dwFlags&MONITORINFOF_PRIMARY)!=0};
+    if (r->display.primary) ++sample->primary;
+    return TRUE;
+}
+static void display_sample(BOOL force)
+{
+    uint64_t epoch=replay_epoch(),tick=GetTickCount64();
+    if (!epoch || !frequency) { display_epoch=0; previous_display_count=0; return; }
+    if (!force && epoch==display_poll_epoch && tick-display_tick<2000) return;
+    display_tick=tick; display_poll_epoch=epoch;
+    DisplaySample sample={0};
+    sample.start=(Report){.epoch=epoch,.kind=DISPLAY_BEGIN}; stamp(&sample.start);
+    sample_foreground(&sample.start);
+    if (sample.start.valid&2u) { display_epoch=0; previous_display_count=0; return; }
+    BOOL complete=EnumDisplayMonitors(NULL,NULL,read_monitor,(LPARAM)&sample) && sample.count && sample.primary==1;
+    Report end={.epoch=epoch,.kind=DISPLAY_END}; stamp(&end); sample_foreground(&end);
+    if (replay_epoch()!=epoch || (end.valid&2u) || end.fg!=sample.start.fg ||
+        end.fg_pid!=sample.start.fg_pid || end.fg_generation!=sample.start.fg_generation) {
+        display_epoch=0; previous_display_count=0; return;
+    }
+    BOOL same=complete && epoch==display_epoch && sample.count==previous_display_count;
+    for (unsigned i=0;same && i<sample.count;++i) {
+        const DisplayMonitor *a=&sample.rows[i].display,*b=&previous_displays[i];
+        same=EqualRect(&a->screen,&b->screen) && EqualRect(&a->work,&b->work) && a->dpi==b->dpi && a->primary==b->primary;
+    }
+    if (!force && same) return;
+    /* No callback can interleave on this capture thread. A clock, loss,
+       protected context or authority change invalidates the reader group. */
+    BOOL accepted=enqueue(&sample.start);
+    for (unsigned i=0;i<sample.count;++i) if (!enqueue(&sample.rows[i])) accepted=FALSE;
+    end.extra=sample.count; end.flags=(USHORT)(complete?1:0);
+    if (!enqueue(&end)) accepted=FALSE;
+    if (complete && accepted) {
+        display_epoch=epoch; previous_display_count=sample.count;
+        for (unsigned i=0;i<sample.count;++i) previous_displays[i]=sample.rows[i].display;
+    } else { display_epoch=0; previous_display_count=0; }
+    SecureZeroMemory(&sample,sizeof(sample));
+}
+void replay_display_changed(DWORD event_time)
+{
+    replay_window(DISPLAY_CHANGE,NULL,event_time);
+    display_sample(TRUE);
+}
+
 typedef struct { unsigned count; uint64_t epoch; } Seed;
 static BOOL CALLBACK seed_window(HWND hwnd, LPARAM context)
 {
@@ -244,7 +318,7 @@ static BOOL CALLBACK seed_window(HWND hwnd, LPARAM context)
 void replay_baseline(void)
 {
     uint64_t epoch=replay_epoch(), tick=GetTickCount64();
-    if (!epoch) { baseline_epoch=0; return; }
+    if (!epoch) { baseline_epoch=0; display_epoch=0; display_poll_epoch=0; previous_display_count=0; SecureZeroMemory(previous_displays,sizeof(previous_displays)); return; }
     LONG force=InterlockedExchange(&force_baseline,0);
     if (epoch!=baseline_epoch || tick-baseline_tick>=60000 || force) {
         baseline_epoch=epoch; baseline_tick=tick;
@@ -253,9 +327,10 @@ void replay_baseline(void)
         BOOL complete=EnumWindows(seed_window,(LPARAM)&seed);
         if (replay_epoch()==epoch) {
             replay_window(BASE_FOCUS,GetForegroundWindow(),0);
+            display_sample(TRUE);
             replay_window(complete?BASE_END:BASE_PARTIAL,NULL,0);
         }
-    }
+    } else display_sample(FALSE);
 }
 void replay_clock(void) { replay_window(CLOCK_CHANGE, NULL, 0); InterlockedExchange(&force_baseline, 1); }
 
@@ -538,7 +613,10 @@ static BOOL window_row(sqlite3 *db, Writer *w, uint64_t page, const Report *r)
     WCHAR exe[MAX_PATH] = {0}; DWORD len = ARRAYSIZE(exe);
     RECT rect = {0}; MONITORINFO monitor = {.cbSize=sizeof(monitor)};
     UINT dpi = 0; uint64_t id = 0;
-    BOOL geometry_ok=FALSE, monitor_ok=FALSE;
+    BOOL geometry_ok=FALSE, monitor_ok=FALSE, visible=FALSE;
+    const char *placement="unknown";
+    DWORD cloak=0; BOOL cloak_ok=FALSE;
+    char state_status[128];
     const char *status = "observed";
     if (r->kind == EVENT_OBJECT_DESTROY) {
         Window *v = find_window(w,r->window);
@@ -599,6 +677,13 @@ static BOOL window_row(sqlite3 *db, Writer *w, uint64_t page, const Report *r)
                 monitor_ok=GetMonitorInfoW(MonitorFromWindow(r->window,MONITOR_DEFAULTTONEAREST),&monitor);
                 if ((!geometry_ok || !monitor_ok) && !strcmp(status,"observed")) status="geometry_unavailable";
                 dpi = GetDpiForWindow(r->window);
+                /* Style visibility is not occlusion. These are observations at
+                   metadata lookup time, never inferred from the WinEvent code. */
+                visible=IsWindowVisible(r->window);
+                WINDOWPLACEMENT wp={.length=sizeof(wp)};
+                if (GetWindowPlacement(r->window,&wp))
+                    placement=IsIconic(r->window)?"minimized":IsZoomed(r->window)?"maximized":"normal";
+                cloak_ok=SUCCEEDED(DwmGetWindowAttribute(r->window,DWMWA_CLOAKED,&cloak,sizeof(cloak)));
                 if (!still_eligible(r->window,r->pid,r->generation) || process_birth(r->pid,NULL,NULL) != born || (title && strstr(title,"Activity Lab"))) {
                     id = 0; status = "stale_lookup"; ZeroMemory(v,sizeof(*v));
                 }
@@ -617,8 +702,20 @@ static BOOL window_row(sqlite3 *db, Writer *w, uint64_t page, const Report *r)
         if (monitor_ok) { integer(s,15,(uint64_t)(int64_t)monitor.rcMonitor.left); integer(s,16,(uint64_t)(int64_t)monitor.rcMonitor.top);
             integer(s,17,(uint64_t)(int64_t)(monitor.rcMonitor.right-monitor.rcMonitor.left)); integer(s,18,(uint64_t)(int64_t)(monitor.rcMonitor.bottom-monitor.rcMonitor.top)); }
         if (dpi) integer(s,19,dpi);
+        if (SUCCEEDED(StringCchPrintfA(state_status,ARRAYSIZE(state_status),"%s;visible=%u;placement=%s;cloak=%ld",
+            status,visible?1u:0u,placement,(cloak_ok && cloak<=7u)?(LONG)cloak:-1L))) status=state_status;
+    } else if (r->kind==DISPLAY_MONITOR) {
+        const RECT *a=&r->display.screen,*b=&r->display.work;
+        integer(s,11,(uint64_t)(int64_t)a->left); integer(s,12,(uint64_t)(int64_t)a->top);
+        integer(s,13,(uint64_t)(int64_t)(a->right-a->left)); integer(s,14,(uint64_t)(int64_t)(a->bottom-a->top));
+        integer(s,15,(uint64_t)(int64_t)b->left); integer(s,16,(uint64_t)(int64_t)b->top);
+        integer(s,17,(uint64_t)(int64_t)(b->right-b->left)); integer(s,18,(uint64_t)(int64_t)(b->bottom-b->top));
+        if (r->display.dpi) integer(s,19,r->display.dpi);
+        status=r->display.primary?"primary":"secondary";
+    } else if (r->kind==DISPLAY_END) {
+        integer(s,11,r->extra); status=r->flags?"complete":"partial";
     }
-    text(s,20,status); integer(s,21,utc_now());
+    text(s,20,status); integer(s,21,(r->kind>=DISPLAY_BEGIN && r->kind<=DISPLAY_END)?r->utc:utc_now());
     if (title) SecureZeroMemory(title,65537);
     SecureZeroMemory(app,sizeof(app)); SecureZeroMemory(exe,sizeof(exe));
     free(title); return done(s);

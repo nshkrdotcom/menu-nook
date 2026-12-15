@@ -14,7 +14,7 @@ defmodule NookDesktop.JarvisHost.DesktopTrace do
   @recorder_keys ~w(mouse_received window_received excluded committed known_lost queued_bytes oldest_ms heartbeat_ms state)a
   @lab_keys %{
     reader:
-      ~w(status run cursor high lower recording last_seq read pages gaps reconstructed baseline baseline_page sqlite_version native_version drift_us sampled_at_ms earliest_us latest_us writer_page writer_seq writer_sample_us commit_us db_bytes free_bytes freelist_bytes commit_lt10 commit_lt50 commit_lt100 commit_ge100 sqlite_code wal_frames checkpointed writer_committed writer_excluded writer_lost refused_page recording_epoch boot frequency end_reason credit_wait_ms)a,
+      ~w(status run cursor high lower recording last_seq read pages gaps reconstructed baseline display_status display_monitor_count display_complete_count display_partial_count window_state_count baseline_page sqlite_version native_version drift_us sampled_at_ms earliest_us latest_us writer_page writer_seq writer_sample_us commit_us db_bytes free_bytes freelist_bytes commit_lt10 commit_lt50 commit_lt100 commit_ge100 sqlite_code wal_frames checkpointed writer_committed writer_excluded writer_lost refused_page recording_epoch boot frequency end_reason credit_wait_ms)a,
     scenario:
       ~w(status run recording scenario_version seed story synthetic_last emitted missed drift_us next_due_us sampled_at_ms)a,
     session:

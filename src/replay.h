@@ -13,6 +13,7 @@ uint64_t replay_epoch(void);
 void replay_mouse(const RAWMOUSE *mouse, HANDLE device, DWORD message_time);
 void replay_window(DWORD event, HWND window, DWORD event_time);
 void replay_baseline(void);
+void replay_display_changed(DWORD event_time);
 void replay_clock(void);
 void replay_hooks(BOOL healthy);
 void replay_health(char hex[113]);

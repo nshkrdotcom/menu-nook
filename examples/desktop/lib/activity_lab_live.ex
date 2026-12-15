@@ -155,8 +155,14 @@ if Mix.target() == :host do
     end
 
     defp evidence_label(%{kind: kind} = row) when kind in [:focus, :window, :baseline_window] do
-      "#{row[:app] || "unknown application"} / #{row[:title] || "unknown title"}; #{label(row[:status])}"
+      "#{row[:app] || "unknown application"} / #{row[:title] || "unknown title"}; #{label(row[:status])}; " <>
+        "#{window_event(row[:event])}; style #{label(row[:visibility])}; placement #{label(row[:placement])}; " <>
+        "DWM cloak flags #{label(row[:cloak])}; bounds #{label(row[:geometry])}; monitor #{label(row[:monitor])}; " <>
+        "window DPI #{label(row[:dpi])}; metadata observed #{time(row[:observed_us])}"
     end
+
+    defp evidence_label(%{kind: :display_monitor} = row), do: monitor_label(row)
+    defp evidence_label(%{kind: :display_end} = row), do: "Enumeration #{label(row.status)}; #{label(hd(row.geometry))} monitor observations"
 
     defp evidence_label(%{kind: :gap} = row),
       do: "Coverage: #{label(row[:reason])}; #{label(row[:count])} known missing/excluded"
@@ -177,6 +183,28 @@ if Mix.target() == :host do
     end
 
     defp evidence_label(row), do: label(row.kind)
+
+    defp monitor_label(row), do: "#{label(row.status)}; screen #{label(row.geometry)}; work area #{label(row.monitor)}; reported monitor DPI #{label(row.dpi)}; observed #{time(row.observed_us)}"
+
+    defp window_event(event) do
+      case event do
+        3 -> "foreground"
+        0x0016 -> "minimize notification"
+        0x0017 -> "restore notification"
+        0x8000 -> "create notification"
+        0x8001 -> "destroy notification"
+        0x8002 -> "show notification"
+        0x8003 -> "hide notification"
+        0x800B -> "location notification"
+        0x800C -> "name notification"
+        0x8017 -> "cloak notification"
+        0x8018 -> "uncloak notification"
+        0x10001 -> "baseline window"
+        0x10007 -> "baseline foreground"
+        _ -> "window observation"
+      end
+    end
+
     defp evidence_id(row), do: "#{row.recording}:#{row.seq}–#{Map.get(row, :last_seq, row.seq)}"
 
     defp duration(entry, start, finish) do
@@ -213,6 +241,13 @@ if Mix.target() == :host do
               <div><dt>Measured / simulated read</dt><dd>{@view.counts[:measured_read] || 0} / {@view.counts[:simulated_read] || 0}</dd></div>
             </dl>
             <p>Latest measured focus observation (not a current-window guarantee): {case Enum.find(Enum.reverse(@view.timeline), &(&1.kind == :focus)) do nil -> "unknown"; row -> evidence_label(row) end}</p>
+            <section id="lab-display-layout" data-status={@view.reader[:display_status]} data-count={length(@view.reader[:display_layout] || [])}>
+              <h3>Last observed display layout</h3>
+              <p>{label(@view.reader[:display_status])}. Screen/work area use screen coordinates; this is a retained observation, not a current topology guarantee. Style visibility does not prove a window was unobscured.</p>
+              <ul :if={@view.reader[:display_status] in [:complete, :last_observed]}>
+                <li :for={monitor <- @view.reader[:display_layout] || []}>{monitor_label(monitor)}</li>
+              </ul>
+            </section>
             <p id="lab-retained-span">Retained page timestamps: {time(@view.reader[:earliest_us])} – {time(@view.reader[:latest_us])} UTC. This span may contain gaps.</p>
             <p :if={@view.from_us}>Selected range: {time(@view.from_us)} – {time(@view.to_us)} UTC (1x).</p>
             <form phx-submit="playback" id="lab-playback-form">
@@ -221,7 +256,7 @@ if Mix.target() == :host do
               <label>Fictional seed <input name="seed" type="number" value={@view.seed} min="0" max="2147483647" required /></label>
               <button type="submit">Play retained range at 1x</button><button type="button" phx-click="live">Return to live / clear review</button>
             </form>
-            <p class="hint">Playback is limited to one hour of retained coverage. Stops at gaps or recording boundaries. The native writer continues independently.</p>
+            <p class="hint">Playback is limited to one hour of retained coverage. Stops at unknown loss or recording/clock boundaries; known exclusions remain explicit. The native writer continues independently.</p>
             <p :if={@notice} role="status">{label(@notice)}</p>
           </section>
           <section id="lab-timeline">

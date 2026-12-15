@@ -147,7 +147,7 @@ int wmain(int argc, WCHAR **argv)
     check(WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,path,-1,utf8,sizeof(utf8),NULL,NULL)>0,"database path encoding");
     check(sqlite3_open_v2(utf8,&reader,SQLITE_OPEN_READONLY,NULL)==SQLITE_OK,"read-only database open");
     check(sql(reader,"PRAGMA query_only=ON;PRAGMA busy_timeout=5000"),"reader settings");
-    check(count_rows(reader,"SELECT COUNT(*) FROM window_event WHERE kind=65537 AND incarnation IS NOT NULL AND status='observed'")==1,"baseline metadata");
+    check(count_rows(reader,"SELECT COUNT(*) FROM window_event WHERE kind=65537 AND incarnation IS NOT NULL AND status LIKE 'observed;visible=%;placement=%;cloak=%'")==1,"baseline metadata");
     Report mouse={.epoch=1,.kind=MOUSE,.fg=hwnd,.fg_pid=pid,.fg_generation=generation,.pointer=hwnd,.pointer_pid=pid,.pointer_generation=generation,.valid=1};
     stalled_reader(reader,mouse,stress?480000:8000);
     if (stress) stalled_reader(reader,mouse,1048593);

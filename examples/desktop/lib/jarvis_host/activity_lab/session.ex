@@ -475,6 +475,24 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     }
   end
 
+  # Monitor enumerations are measured context, not user activity. Keep them
+  # in the private timeline; a new coordinate basis fences measured work.
+  defp collect(%{origin: :measured, kind: kind} = row, s)
+       when kind in [:display_begin, :display_monitor, :display_end] do
+    if valid_row?(row) do
+      s = recording_boundary(s, row)
+      s = if kind == :display_begin do
+        s |> seal(:measured, :display) |> fence(:measured, true)
+      else
+        s
+      end
+      timeline = Map.update!(s.timeline, :measured, &Core.append(&1, row))
+      %{s | timeline: timeline, revision: s.revision + 1}
+    else
+      bump(s, :invalid_observation)
+    end
+  end
+
   defp collect(row, s) do
     if valid_row?(row) do
       s = prepare_context(s, row)

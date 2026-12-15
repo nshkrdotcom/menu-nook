@@ -141,6 +141,40 @@ if Mix.target() == :host do
       refute_received {:ingested, _, _}
     end
 
+    test "display layout and window state reconstruct without revealing a future sample", %{db: db} do
+      :ok = SQL.execute(db, "DELETE FROM window_event; DELETE FROM page")
+      page(db, 1, [{1, 10, 65_536}, {2, 11, 65_537}, {3, 12, 65_544},
+        {4, 13, 65_545}, {5, 14, 65_546}, {6, 15, 65_538}])
+      page(db, 2, [{7, 20_000_100, 65_544}, {8, 20_000_101, 65_545},
+        {9, 20_000_102, 65_546}])
+      page(db, 3, [{10, 40_000_100, 32_779}])
+
+      :ok = SQL.execute(db, """
+      UPDATE window_event SET status='observed;visible=1;placement=minimized;cloak=0' WHERE seq=2;
+      UPDATE window_event SET x=-1920,y=0,w=1920,h=1080,mx=-1920,my=0,mw=1920,mh=1040,dpi=120,status='primary' WHERE seq=4;
+      UPDATE window_event SET x=1,status='complete' WHERE seq=5;
+      UPDATE window_event SET x=0,y=0,w=2560,h=1440,mx=0,my=0,mw=2560,mh=1400,dpi=144,status='primary' WHERE seq=8;
+      UPDATE window_event SET x=1,status='complete' WHERE seq=9;
+      """)
+
+      state = tick(reader(db, 0))
+      assert state.display_status == :complete
+      assert state.display_complete_count == 1
+      assert state.window_state_count == 1
+      assert %{visibility: :visible_style, placement: "minimized", cloak: 0} = state.windows[1]
+      state = tick(state)
+      assert_receive {:ingested, "fixture-run", context}
+      assert Enum.map(context, & &1.seq) == [2, 3, 4, 5]
+      assert Enum.find(state.display_rows, &(&1.kind == :display_monitor)).geometry == [-1920, 0, 1920, 1080]
+      assert state.display_complete_count == 1
+      state = tick(%{state | playback_start: System.monotonic_time(:microsecond) - 21_000_000})
+      assert_receive {:ingested, "fixture-run", actual}
+      assert Enum.map(actual, & &1.seq) == [7, 8, 9]
+      assert state.display_status == :complete
+      assert state.display_complete_count == 2
+      assert Enum.find(state.display_rows, &(&1.kind == :display_monitor)).geometry == [0, 0, 2560, 1440]
+    end
+
     test "intentional exclusion remains visible; unknown loss still blocks replay" do
       gap = %{kind: :gap, utc_us: 90, last_us: 101, reason: "excluded_context"}
       later = %{kind: :window, utc_us: 130}

@@ -20,13 +20,18 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
     0x8003 => :window,
     0x800B => :window,
     0x800C => :window,
+    0x8017 => :window,
+    0x8018 => :window,
     0x10000 => :baseline_begin,
     0x10001 => :baseline_window,
     0x10002 => :baseline_end,
     0x10003 => :clock,
     0x10004 => :display,
     0x10006 => :baseline_partial,
-    0x10007 => :focus
+    0x10007 => :focus,
+    0x10008 => :display_begin,
+    0x10009 => :display_monitor,
+    0x1000A => :display_end
   }
   @select "SELECT p.id,p.recording,p.first_seq,p.last_seq,p.first_mono,p.last_mono,p.utc_us,p.format,p.mouse_count,p.window_count,p.bytes,p.mouse,r.boot,r.epoch,r.frequency,r.end_reason FROM page p JOIN recording r ON r.id=p.recording"
 
@@ -49,6 +54,12 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
        recording: nil,
        windows: %{},
        baseline: :waiting,
+       display_status: :unknown,
+       display_pending: [],
+       display_rows: [],
+       display_complete_count: 0,
+       display_partial_count: 0,
+       window_state_count: 0,
        high: nil,
        lower: nil,
        read: 0,
@@ -310,7 +321,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
     context = if s.seeded, do: [], else: baseline_rows(s)
 
     timed =
-      Enum.map(context, &Map.put(&1, :playback_offset, 0)) ++
+      Enum.map(context, &Map.merge(&1, %{playback_offset: 0, seed_context: true})) ++
         Enum.map(selected, fn row ->
           offset =
             if row.kind == :gap or is_nil(anchor),
@@ -320,11 +331,11 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
           Map.put(row, :playback_offset, max(0, offset))
         end)
 
-    next = Enum.reduce(selected, s, &apply_window/2)
-
+    # Scheduled rows are not yet observed in the playback view. Apply them
+    # only when their source offsets become due.
     step(
       %{
-        next
+        s
         | pending: %{id: page.id, rows: timed, terminal: terminal},
           seeded: true,
           source_start: anchor
@@ -359,16 +370,54 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
     end
   end
 
-  defp apply_window(%{kind: :baseline_begin}, s), do: %{s | windows: %{}, baseline: :building}
+  defp clear_display(s, status \\ :unknown),
+    do: %{s | display_status: status, display_pending: [], display_rows: []}
+
+  defp apply_window(%{kind: :baseline_begin}, s),
+    do: clear_display(%{s | windows: %{}, baseline: :building})
 
   defp apply_window(%{kind: :baseline_end}, %{baseline: :building} = s),
     do: %{s | baseline: :complete}
 
   defp apply_window(%{kind: :baseline_end}, s), do: s
-  defp apply_window(%{kind: :gap, reason: "excluded_context"}, s), do: s
-  defp apply_window(%{kind: :baseline_partial}, s), do: %{s | baseline: :partial, windows: %{}}
+  defp apply_window(%{kind: :gap, reason: "excluded_context"}, s) do
+    # Known exclusions still prevent calling a partially received display
+    # enumeration complete. A previous complete layout is last-observed only.
+    status = if s.display_rows == [], do: :unknown, else: :last_observed
+    %{s | display_status: status, display_pending: []}
+  end
+
+  defp apply_window(%{kind: :baseline_partial}, s),
+    do: clear_display(%{s | baseline: :partial, windows: %{}})
+
   defp apply_window(%{kind: kind}, s) when kind in [:gap, :clock],
-    do: %{s | baseline: :partial, windows: %{}}
+    do: clear_display(%{s | baseline: :partial, windows: %{}})
+
+  defp apply_window(%{kind: :display}, s), do: clear_display(s)
+
+  defp apply_window(%{kind: :display_begin} = row, s),
+    do: %{clear_display(s, :building) | display_pending: [row]}
+
+  defp apply_window(%{kind: :display_monitor} = row, %{display_status: :building} = s) do
+    if length(s.display_pending) <= 32 and display_monitor?(row) and
+         next_display_row?(s.display_pending, row),
+      do: %{s | display_pending: [row | s.display_pending]},
+      else: clear_display(s, :partial)
+  end
+
+  defp apply_window(%{kind: :display_end} = row, s) do
+    monitors = Enum.filter(s.display_pending, &(&1.kind == :display_monitor))
+
+    if s.display_status == :building and row.status == "complete" and
+         length(monitors) in 1..32 and row.geometry == [length(monitors), nil, nil, nil] and
+         next_display_row?(s.display_pending, row) and
+         Enum.count(monitors, &(&1.status == "primary")) == 1 do
+      %{s | display_status: :complete, display_rows: Enum.reverse([row | s.display_pending]),
+        display_pending: [], display_complete_count: s.display_complete_count + 1}
+    else
+      %{clear_display(s, :partial) | display_partial_count: s.display_partial_count + 1}
+    end
+  end
 
   defp apply_window(%{kind: :window, event: 0x8001, subject: id}, s),
     do: %{s | windows: Map.delete(s.windows, id)}
@@ -384,12 +433,35 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
         do: windows |> Enum.sort_by(fn {_, v} -> -v.seq end) |> Enum.take(64) |> Map.new(),
         else: windows
 
-    %{s | windows: windows}
+    count = s.window_state_count + if(Map.has_key?(row, :visibility), do: 1, else: 0)
+    %{s | windows: windows, window_state_count: count}
   end
 
   defp apply_window(_, s), do: s
 
-  defp baseline_rows(s), do: s.windows |> Map.values() |> Enum.sort_by(& &1.seq)
+  defp next_display_row?([prev | _], row),
+    do: prev.recording == row.recording and prev.seq + 1 == row.seq
+
+  defp next_display_row?(_, _), do: false
+
+  defp display_monitor?(%{geometry: [x, y, w, h], monitor: [mx, my, mw, mh], dpi: dpi, status: status}) do
+    Enum.all?([x, y, w, h, mx, my, mw, mh], &is_integer/1) and w > 0 and h > 0 and
+      mw >= 0 and mh >= 0 and (is_nil(dpi) or (is_integer(dpi) and dpi > 0)) and
+      status in ["primary", "secondary"]
+  end
+
+  defp display_monitor?(_), do: false
+
+  defp baseline_rows(s) do
+    # Seed only complete last-observed groups, never an unfinished enumeration.
+    (Map.values(s.windows) ++ s.display_rows) |> Enum.sort_by(& &1.seq)
+  end
+
+  defp display_layout(s) do
+    for row <- s.display_rows, row.kind == :display_monitor do
+      Map.take(row, [:geometry, :monitor, :dpi, :status, :observed_us])
+    end
+  end
 
   defp live_status(%{baseline: :complete}, status), do: status
   defp live_status(_, _), do: :waiting_baseline
@@ -434,6 +506,13 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
       pages: s.pages,
       gaps: s.gap_count,
       baseline: s.baseline,
+      display_status: s.display_status,
+      display_monitor_count: length(display_layout(s)),
+      display_complete_count: s.display_complete_count,
+      display_partial_count: s.display_partial_count,
+      window_state_count: s.window_state_count,
+      # Private Session view only. DesktopTrace allowlists scalar counts.
+      display_layout: display_layout(s),
       baseline_page: s.baseline_page,
       sqlite_version: s.version,
       drift_us: drift,
@@ -493,6 +572,12 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
         recording: nil,
         windows: %{},
         baseline: :waiting,
+        display_status: :unknown,
+        display_pending: [],
+        display_rows: [],
+        display_complete_count: 0,
+        display_partial_count: 0,
+        window_state_count: 0,
         high: nil,
         lower: nil,
         read: 0,
@@ -796,6 +881,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
           status: status,
           observed_us: observed
         }
+        |> decode_window_state()
       end)
 
     gap_rows =
@@ -819,6 +905,31 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
   rescue
     _ -> {:error, :decode_failed}
   end
+
+  # Format 1's status remains a controlled text observation. Earlier rows
+  # without observed state have unknown state, never inferred historical state.
+  defp decode_window_state(%{status: status} = row) when is_binary(status) do
+    case String.split(status, ";", parts: 4) do
+      [lookup, "visible=" <> visible, "placement=" <> placement, "cloak=" <> cloak]
+      when visible in ["0", "1"] and placement in ["normal", "minimized", "maximized", "unknown"] ->
+        case Integer.parse(cloak) do
+          {value, ""} when value in -1..7 ->
+            Map.merge(row, %{
+              status: lookup,
+              visibility: if(visible == "1", do: :visible_style, else: :hidden_style),
+              placement: placement,
+              cloak: if(value < 0, do: nil, else: value)
+            })
+
+          _ -> raise ArgumentError
+        end
+
+      [_] -> row
+      _ -> raise ArgumentError
+    end
+  end
+
+  defp decode_window_state(row), do: row
 
   defp checked_text(nil, _), do: nil
 
@@ -859,7 +970,13 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
   end
 
   defp deliver_due(s, credit, due, later, elapsed) do
-    case publish(s, credit, due, :playback, max(0, elapsed - List.last(due).playback_offset)) do
+    # Context was already reconstructed from the prefix. Do not count or
+    # replay it as new native state, and do not advance state ahead of time.
+    next_state = Enum.reduce(due, s, fn row, acc ->
+      if row[:seed_context], do: acc, else: apply_window(row, acc)
+    end)
+    due = Enum.map(due, &Map.delete(&1, :seed_context))
+    case publish(next_state, credit, due, :playback, max(0, elapsed - List.last(due).playback_offset)) do
       {:ok, next} -> advance_pending(next, credit, s.pending, later)
       :stale -> {reset(s, nil), @idle}
     end
@@ -908,7 +1025,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
 
   defp deliver_missing(s, credit, coverage) do
     case publish(
-           %{s | windows: %{}, baseline: :partial},
+           clear_display(%{s | windows: %{}, baseline: :partial}),
            credit,
            [coverage],
            :expired_or_missing,
@@ -921,7 +1038,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
 
   defp accept_contiguous_page(s, credit, page) do
     rows = page.rows
-    s = if s.recording != page.recording, do: %{s | windows: %{}, baseline: :waiting}, else: s
+    s = if s.recording != page.recording, do: clear_display(%{s | windows: %{}, baseline: :waiting}), else: s
 
     reconstruction =
       if page.id == s.baseline_page and is_integer(s.baseline_seq),

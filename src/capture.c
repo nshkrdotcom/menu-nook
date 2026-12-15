@@ -237,7 +237,8 @@ static void CALLBACK win_event_proc(HWINEVENTHOOK hook, DWORD event, HWND hwnd,
     if (hwnd && (event == EVENT_SYSTEM_FOREGROUND || event == EVENT_SYSTEM_MINIMIZESTART ||
         event == EVENT_SYSTEM_MINIMIZEEND || (id_object == OBJID_WINDOW && id_child == 0 &&
         (event == EVENT_OBJECT_CREATE || event == EVENT_OBJECT_DESTROY || event == EVENT_OBJECT_SHOW ||
-         event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_NAMECHANGE || event == EVENT_OBJECT_LOCATIONCHANGE) &&
+         event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_NAMECHANGE || event == EVENT_OBJECT_LOCATIONCHANGE ||
+         event == EVENT_OBJECT_CLOAKED || event == EVENT_OBJECT_UNCLOAKED) &&
         ((event == EVENT_OBJECT_DESTROY && replay_known_window(hwnd)) || GetAncestor(hwnd, GA_ROOT) == hwnd)))) {
         replay_window(event, hwnd, event_time);
     }
@@ -330,7 +331,7 @@ static LRESULT CALLBACK capture_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPA
         push_event(EV_POWER, (uint16_t)wparam, 0, 0, 0, 0);
         return TRUE;
     case WM_DISPLAYCHANGE:
-        replay_window(0x10004u, NULL, (DWORD)GetMessageTime());
+        replay_display_changed((DWORD)GetMessageTime());
         push_event(EV_DISPLAY, (uint16_t)wparam, LOWORD(lparam), HIWORD(lparam), 0, 0);
         return 0;
     case WM_DESTROY:
@@ -382,8 +383,10 @@ static DWORD WINAPI capture_thread_proc(LPVOID param)
         NULL, win_event_proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     HWINEVENTHOOK h_min = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND,
         NULL, win_event_proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    HWINEVENTHOOK h_cloak = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED,
+        NULL, win_event_proc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     UINT_PTR baseline_timer = SetTimer(hwnd, 10, 250, NULL);
-    replay_hooks(raw_ok && h_fg && h_obj && h_min && baseline_timer);
+    replay_hooks(raw_ok && h_fg && h_obj && h_min && h_cloak && baseline_timer);
 
     record_foreground(GetForegroundWindow(), EV_FOCUS);
 
@@ -396,6 +399,7 @@ static DWORD WINAPI capture_thread_proc(LPVOID param)
     if (h_fg) UnhookWinEvent(h_fg);
     if (h_obj) UnhookWinEvent(h_obj);
     if (h_min) UnhookWinEvent(h_min);
+    if (h_cloak) UnhookWinEvent(h_cloak);
     if (baseline_timer) KillTimer(hwnd, baseline_timer);
     replay_hooks(FALSE);
     WTSUnRegisterSessionNotification(hwnd);
