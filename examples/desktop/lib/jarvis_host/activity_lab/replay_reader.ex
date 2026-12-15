@@ -255,7 +255,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
 
   defp slice_selected(before, remaining, to) do
     {selected, tail} =
-      Enum.split_while(remaining, &(&1.utc_us < to and &1.kind not in [:gap, :clock]))
+      Enum.split_while(remaining, &(&1.utc_us < to and not reconstruction_boundary?(&1)))
 
     case tail do
       [] -> {before, selected, nil}
@@ -300,18 +300,25 @@ defmodule NookDesktop.JarvisHost.ActivityLab.ReplayReader do
   end
 
   defp schedule_playback(s, credit, page, selected, terminal) do
-    first = hd(selected)
-
+    # Exclusion markers contain UTC bounds but only a page-level monotonic
+    # value. Do not use that placeholder to establish the source clock.
+    first = Enum.find(selected, &(&1.kind != :gap))
     anchor =
-      if s.seeded,
-        do: s.source_start,
-        else: first.mono_us - (first.utc_us - credit.from_us)
+      (if s.seeded, do: s.source_start) ||
+        if(first, do: first.mono_us - (first.utc_us - credit.from_us))
 
     context = if s.seeded, do: [], else: baseline_rows(s)
 
     timed =
       Enum.map(context, &Map.put(&1, :playback_offset, 0)) ++
-        Enum.map(selected, &Map.put(&1, :playback_offset, max(0, &1.mono_us - anchor)))
+        Enum.map(selected, fn row ->
+          offset =
+            if row.kind == :gap or is_nil(anchor),
+              do: row.utc_us - credit.from_us,
+              else: row.mono_us - anchor
+
+          Map.put(row, :playback_offset, max(0, offset))
+        end)
 
     next = Enum.reduce(selected, s, &apply_window/2)
 

@@ -237,9 +237,13 @@ if Mix.target() == :host do
           <section id="lab-interpretation">
             <h2>Interpretation</h2>
             <p>Only validated results are visible. Rejected output is never rendered. Review marks expire with the result.</p>
-            <p>When inference is overloaded, pending observed transitions take precedence over motion fragments; terminal operation evidence takes precedence over routine edits. Evicted intervals remain explicitly omitted.</p>
+            <p>Cursor-only intervals remain measured context and are not sent to the model. They are counted separately from pressure evictions. Inference prioritizes actual interactions and fictional terminal evidence.</p>
             <dl class="metrics" id="lab-inference-coverage">
               <div><dt>Candidates: transitions / interactions / motion (before coalescing)</dt><dd>{@view.counts[:candidate_transition] || 0} / {@view.counts[:candidate_interaction] || 0} / {@view.counts[:candidate_motion] || 0}</dd></div>
+              <div><dt>Known excluded measured ranges / reports</dt><dd>{@view.counts[:known_exclusion_markers] || 0} / {@view.counts[:known_exclusion_reports] || 0}</dd></div>
+              <div><dt>Measured motion kept as context: intervals / reduced rows / reports</dt><dd>{@view.counts[:motion_context_intervals] || 0} / {@view.counts[:motion_context_rows] || 0} / {@view.counts[:motion_context_reports] || 0}</dd></div>
+              <div><dt>Measured material rows: candidate / reserved / published / evicted</dt><dd>{@view.counts[:candidate_measured_rows] || 0} / {@view.counts[:reserved_measured_rows] || 0} / {@view.counts[:published_measured_rows] || 0} / {@view.counts[:evicted_measured_rows] || 0}</dd></div>
+              <div><dt>Fictional material rows: candidate / reserved / published / evicted</dt><dd>{@view.counts[:candidate_simulated_rows] || 0} / {@view.counts[:reserved_simulated_rows] || 0} / {@view.counts[:published_simulated_rows] || 0} / {@view.counts[:evicted_simulated_rows] || 0}</dd></div>
               <div><dt>Material rows: candidate / reserved / published / evicted</dt><dd>{@view.counts[:candidate_material_rows] || 0} / {@view.counts[:reserved_material_rows] || 0} / {@view.counts[:published_material_rows] || 0} / {@view.counts[:evicted_material_rows] || 0}</dd></div>
               <div><dt>Unpublished material: reserved / not issued</dt><dd>{@view.counts[:unpublished_reserved_material_rows] || 0} / {@view.counts[:unissued_material_rows] || 0}</dd></div>
               <div><dt>Reserved eligible refs: offered / withheld</dt><dd>{@view.counts[:reserved_scope_offered] || 0} / {@view.counts[:reserved_scope_withheld] || 0}</dd></div>
@@ -272,6 +276,7 @@ if Mix.target() == :host do
                   <span :if={scope.excluded != []}>Outside scope: {Enum.join(scope.excluded, ", ")}.</span>
                 </p>
               </div>
+              <p :for={fact <- Jarvis.Core.ActivityLab.terminal_facts(entry.evidence)}>Observed fictional response (direct evidence, not model interpretation): {label(fact.observed)} · submit {fact.submit}, response {fact.response}.</p>
               <p :for={{story, expectation} <- entry.expectation || []}>Fictional story {story} (planned full story, evaluation only; some events may be outside this packet): {expectation}</p>
               <details :if={entry.evidence != []}><summary>Selected supporting observations ({length(entry.evidence)})</summary>
                 <p :for={{ref, row} <- entry.evidence}><b>{ref}</b> {label(row.origin)} {time(row.utc_us)} {evidence_id(row)} — {evidence_label(row)}</p>

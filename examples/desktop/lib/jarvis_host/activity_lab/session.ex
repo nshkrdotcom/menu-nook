@@ -20,6 +20,12 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     published: %{measured: :published_measured, simulated: :published_simulated},
     queue_evicted: %{measured: :evicted_measured, simulated: :evicted_simulated}
   }
+  @origin_material_counts %{
+    candidate: %{measured: :candidate_measured_rows, simulated: :candidate_simulated_rows},
+    reserved: %{measured: :reserved_measured_rows, simulated: :reserved_simulated_rows},
+    published: %{measured: :published_measured_rows, simulated: :published_simulated_rows},
+    queue_evicted: %{measured: :evicted_measured_rows, simulated: :evicted_simulated_rows}
+  }
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
   def credit(kind), do: GenServer.call(__MODULE__, {:credit, kind})
@@ -538,11 +544,16 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
         |> put_lane(origin, %{lane | current: [], opened: nil, last_input: nil, bytes: 0})
         |> Map.update!(:revision, &(&1 + 1))
 
-      if Enum.any?(rows, &Core.material?/1) do
-        select_intervals(next, origin, rows, reason)
-      else
-        next = if origin == :measured, do: bump(next, :measured_context_only_rows, length(rows)), else: next
-        bump(next, :idle_or_focus_only)
+      cond do
+        Lab.Pending.motion_context_only?(rows) ->
+          retain_motion_context(next, rows)
+
+        Enum.any?(rows, &Core.material?/1) ->
+          select_intervals(next, origin, rows, reason)
+
+        true ->
+          next = if origin == :measured, do: bump(next, :measured_context_only_rows, length(rows)), else: next
+          bump(next, :idle_or_focus_only)
       end
     end
   end
@@ -639,6 +650,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     |> count_settlement(status, interval.evidence_class)
     |> count_material_settlement(status, interval)
     |> count_origin(status, interval.origin)
+    |> count_origin_material(status, interval)
     |> count_publication(interval.packet, answer)
     |> prune()
   end
@@ -661,6 +673,13 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     case get_in(@origin_counts, [stage, origin]) do
       nil -> s
       key -> bump(s, key)
+    end
+  end
+
+  defp count_origin_material(s, stage, interval) do
+    case get_in(@origin_material_counts, [stage, interval.origin]) do
+      nil -> s
+      key -> bump(s, key, Lab.Pending.material_count(interval.packet))
     end
   end
 
@@ -1032,7 +1051,16 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     s = put_lane(s, row.origin, lane)
     s = %{s | timeline: timeline, revision: s.revision + 1}
 
-    s = bump(s, if(row.origin == :measured, do: :measured_read, else: :simulated_read), Map.get(row, :count, 1))
+    count = Map.get(row, :count, 1)
+    s = bump(s, if(row.origin == :measured, do: :measured_read, else: :simulated_read), count || 0)
+
+    s =
+      if row.origin == :measured and row.kind == :gap and row[:reason] == "excluded_context" do
+        s |> bump(:known_exclusion_markers) |> bump(:known_exclusion_reports, count || 0)
+      else
+        s
+      end
+
     if merged, do: bump(s, :movement_reduced), else: s
   end
 
@@ -1116,37 +1144,59 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     if omitted == [], do: next, else: fence(next, origin, true)
   end
 
+  defp retain_motion_context(s, rows) do
+    material = Enum.filter(rows, &Core.material?/1)
+
+    # A deliberate context-only disposition is not model coverage and not a
+    # pressure eviction. Count both reduced rows and original mouse reports.
+    # The same precise ranges are visible in the private omission list.
+    s
+    |> bump(:motion_context_intervals)
+    |> bump(:motion_context_rows, length(material))
+    |> bump(:motion_context_reports, Enum.sum(Enum.map(material, &Map.get(&1, :count, 1))))
+    |> add_omissions(Lab.Pending.material_row_ranges(material, :motion_context_only))
+    |> fence(:measured, true)
+  end
+
   defp enqueue_interval(s, origin, packet, reason, mergeable) do
-    if Enum.any?(Map.values(packet.rows), &Core.material?/1) do
-      interval = %{
-        id: H.id(),
-        packet: packet,
-        evidence_class: Lab.Pending.evidence_class(packet),
-        reason: reason,
-        origin: origin,
-        boundary: s.lanes[origin].boundary,
-        coverage: s.lanes[origin].coverage,
-        mergeable: mergeable,
-        sealed_at: ms(),
-        issued_at: nil,
-        provider_issued_at: nil,
-        provider_returned_at: nil,
-        expectation: packet_expectations(packet),
-        ranges: ranges(packet),
-        bytes: byte_size(packet.json),
-        selected: length(packet.order)
-      }
+    rows = Map.values(packet.rows)
 
-      s =
-        s
-        |> count_candidate(interval.evidence_class)
-        |> count_origin(:candidate, origin)
-        |> bump(:candidate_material_rows, Lab.Pending.material_count(packet))
-        |> bump(:candidate_completion_pairs, Core.completion_count(packet))
+    cond do
+      Lab.Pending.motion_context_only?(rows) ->
+        retain_motion_context(s, rows)
 
-      admit_pending(s, interval)
-    else
-      bump(s, :context_only)
+      Enum.any?(rows, &Core.material?/1) ->
+        interval = %{
+          id: H.id(),
+          packet: packet,
+          evidence_class: Lab.Pending.evidence_class(packet),
+          reason: reason,
+          origin: origin,
+          boundary: s.lanes[origin].boundary,
+          coverage: s.lanes[origin].coverage,
+          mergeable: mergeable,
+          sealed_at: ms(),
+          issued_at: nil,
+          provider_issued_at: nil,
+          provider_returned_at: nil,
+          expectation: packet_expectations(packet),
+          ranges: ranges(packet),
+          bytes: byte_size(packet.json),
+          selected: length(packet.order)
+        }
+
+        s =
+          s
+          |> count_candidate(interval.evidence_class)
+          |> count_origin(:candidate, origin)
+          |> count_origin_material(:candidate, interval)
+          |> bump(:candidate_material_rows, Lab.Pending.material_count(packet))
+          |> bump(:candidate_completion_pairs, Core.completion_count(packet))
+
+        admit_pending(s, interval)
+
+      true ->
+        bump(s, :context_only)
     end
   end
 
@@ -1250,6 +1300,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     %{s | running: issued, pending: rest, status: :model_running, last_busy: nil}
     |> bump(:reserved)
     |> count_origin(:reserved, interval.origin)
+    |> count_origin_material(:reserved, interval)
     |> bump(:reserved_material_rows, Lab.Pending.material_count(interval.packet))
     |> bump(:reserved_completion_pairs, Core.completion_count(interval.packet))
     |> bump(:reserved_scope_offered, scope.included)

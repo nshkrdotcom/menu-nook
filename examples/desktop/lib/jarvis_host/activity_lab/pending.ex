@@ -91,10 +91,23 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Pending do
 
   def material_count(packet), do: Enum.count(packet_rows(packet), &Core.material?/1)
 
+  # Cursor motion remains in the committed recorder and private timeline.
+  # Without an observed interaction there is no useful task inference to buy.
+  # Do not suppress absolute/invalid reports or any button/wheel transition.
+  def motion_context_only?(rows) do
+    material = Enum.filter(rows, &Core.material?/1)
+
+    material != [] and Enum.all?(material, fn row ->
+      row.origin == :measured and (row.kind == :movement or Core.movement?(row))
+    end)
+  end
+
   # Exact material ranges, not a min/max envelope containing earlier window
   # context or nonselected source rows. One omission per consecutive run.
-  def material_ranges(packet, reason) do
-    packet_rows(packet)
+  def material_ranges(packet, reason), do: material_row_ranges(packet_rows(packet), reason)
+
+  def material_row_ranges(rows, reason) do
+    rows
     |> Enum.filter(&Core.material?/1)
     |> Enum.group_by(&{&1.origin, &1.recording})
     |> Enum.sort_by(&elem(&1, 0))

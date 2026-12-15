@@ -77,6 +77,16 @@ if Mix.target() == :host do
       assert :separate = Pending.merge(interval([row(1, %{last_seq: 2})]), interval([row(2)]))
     end
 
+    test "only unambiguous cursor motion is context rather than an inference candidate" do
+      mouse = row(1, %{origin: :measured, kind: :mouse, buttons: 0, wheel: 0, valid: 1, flags: 0})
+      assert Pending.motion_context_only?([mouse])
+      assert Pending.motion_context_only?([%{mouse | kind: :movement}])
+      refute Pending.motion_context_only?([mouse, %{mouse | buttons: 1}])
+      refute Pending.motion_context_only?([%{mouse | wheel: 120}])
+      refute Pending.motion_context_only?([%{mouse | valid: 0}])
+      refute Pending.motion_context_only?([row(2)])
+    end
+
     test "source clocks stay independent at measured focus and intentional exclusion" do
       gap = row(2, %{origin: :measured, recording: "real", kind: :gap, reason: "excluded_context"})
       assert Pending.boundary_origins(gap) == [:measured]

@@ -141,10 +141,16 @@ if Mix.target() == :host do
       refute_received {:ingested, _, _}
     end
 
-    test "gap overlapping the start is a boundary, not discarded reconstruction" do
+    test "intentional exclusion remains visible; unknown loss still blocks replay" do
       gap = %{kind: :gap, utc_us: 90, last_us: 101, reason: "excluded_context"}
       later = %{kind: :window, utc_us: 130}
-      assert {[], [^gap], :coverage_gap} = ReplayReader.playback_slice([gap, later], 100, 200)
+      assert {[], [^gap, ^later], nil} = ReplayReader.playback_slice([gap, later], 100, 200)
+      witness = %{kind: :window, utc_us: 200}
+      assert {[], [^gap, ^later], :playback_complete} =
+               ReplayReader.playback_slice([gap, later, witness], 100, 200)
+      lost_overlap = %{gap | reason: "queue_pressure"}
+      assert {[], [^lost_overlap], :coverage_gap} =
+               ReplayReader.playback_slice([lost_overlap, later], 100, 200)
 
       old_gap = %{gap | last_us: 99}
       assert {[^old_gap], [^later], nil} = ReplayReader.playback_slice([old_gap, later], 100, 200)
