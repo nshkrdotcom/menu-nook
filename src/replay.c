@@ -577,13 +577,13 @@ static BOOL window_row(sqlite3 *db, Writer *w, uint64_t page, const Report *r)
                         int bytes = WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide,chars,NULL,0,NULL,NULL);
                         if (bytes > 65536 || n > 65536 || got == cap-1) status = "title_truncated";
                         if (bytes > 65536) {
-                            int used=0,limit=0;
+                            int utf8_bytes=0,limit=0;
                             while (limit<chars) {
                                 unsigned c=wide[limit];
                                 int units=1,need=c<0x80?1:c<0x800?2:3;
                                 if (c>=0xd800 && c<=0xdbff) { units=2; need=4; }
-                                if (used+need>65536 || limit+units>chars) break;
-                                used+=need; limit+=units;
+                                if (utf8_bytes+need>65536 || limit+units>chars) break;
+                                utf8_bytes+=need; limit+=units;
                             }
                             chars=limit;
                         }
