@@ -237,11 +237,16 @@ if Mix.target() == :host do
           <section id="lab-interpretation">
             <h2>Interpretation</h2>
             <p>Only validated results are visible. Rejected output is never rendered. Review marks expire with the result.</p>
+            <p>When inference is overloaded, pending observed transitions take precedence over motion fragments. Evicted intervals remain explicitly omitted.</p>
+            <dl class="metrics" id="lab-inference-coverage">
+              <div><dt>Published transitions / interactions / motion</dt><dd>{@view.counts[:published_transition] || 0} / {@view.counts[:published_interaction] || 0} / {@view.counts[:published_motion] || 0}</dd></div>
+              <div><dt>Missed transitions / interactions / motion</dt><dd>{@view.counts[:evicted_transition] || 0} / {@view.counts[:evicted_interaction] || 0} / {@view.counts[:evicted_motion] || 0}</dd></div>
+            </dl>
             <p :if={@view.running}>Reserved interval {@view.running.id}: {@view.running.selected} observations, {@view.running.bytes} evidence bytes.</p>
-            <p :for={interval <- @view.pending}>Pending {interval.id}: {interval.selected} observations, {label(interval.reason)}.</p>
+            <p :for={interval <- @view.pending}>Pending {interval.id}: {interval.selected} observations, {label(interval.evidence_class)}, {label(interval.reason)}.</p>
             <article :for={entry <- @view.history} id={"lab-result-" <> entry.id} class="lab-result" data-publication={if entry.answer, do: entry.id}>
               <h3>{label(entry.status)} · {entry.id}</h3>
-              <p>{entry.selected} selected observations · {entry.bytes} bytes · close {label(entry.reason)} · queue {duration(entry, :sealed_at, :issued_at)} · provider {duration(entry, :provider_issued_at, :provider_returned_at)} · model/settlement {duration(entry, :issued_at, :settled_at)}</p>
+              <p>{entry.selected} selected observations · {label(entry.evidence_class)} · {entry.bytes} bytes · close {label(entry.reason)} · queue {duration(entry, :sealed_at, :issued_at)} · provider {duration(entry, :provider_issued_at, :provider_returned_at)} · model/settlement {duration(entry, :issued_at, :settled_at)}</p>
               <p :for={range <- entry.ranges}>{label(range.origin)} #{range.first_seq}–{range.last_seq} ({time(range.first_us)} – {time(range.last_us)})</p>
               <div :for={result <- if(entry.answer, do: entry.answer.interpretations, else: [])}>
                 <h4>{label(result["subject"])} (experimental)</h4>

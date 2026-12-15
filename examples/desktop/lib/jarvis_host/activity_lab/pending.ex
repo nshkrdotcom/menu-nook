@@ -4,6 +4,48 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Pending do
 
   def same_coverage?(interval, coverage), do: interval.coverage == coverage
 
+  # Evidence value, not inferred user intent. Do not favor an origin: a
+  # measured button/scroll transition and a fictional edit both outrank
+  # a cursor-motion fragment. Classification never changes the packet.
+  def evidence_class(packet) do
+    rows = packet_rows(packet)
+
+    cond do
+      Enum.any?(rows, &transition?/1) -> :transition
+      Enum.any?(rows, &interaction?/1) -> :interaction
+      true -> :motion
+    end
+  end
+
+  defp transition?(%{kind: kind}) when kind in [:edit, :composition, :submit, :cancel, :response],
+    do: true
+
+  defp transition?(%{origin: :measured, kind: :mouse} = row),
+    do: row[:buttons] not in [nil, 0] or row[:wheel] not in [nil, 0]
+
+  defp transition?(_), do: false
+
+  defp interaction?(%{kind: kind}) when kind in [:key, :navigation, :interruption, :resume],
+    do: true
+
+  defp interaction?(%{kind: :mouse} = row), do: not Core.movement?(row)
+  defp interaction?(_), do: false
+
+  defp rank(:motion), do: 0
+  defp rank(:interaction), do: 1
+  defp rank(:transition), do: 2
+
+  # Keep the two strongest pending packets. Within a class retain freshness;
+  # dispatch still follows the existing FIFO order of the survivors.
+  def evict(pending) do
+    dropped = Enum.min_by(pending, &{rank(&1.evidence_class), &1.sealed_at})
+    kept = Enum.reject(pending, &(&1.id == dropped.id))
+
+    # The dropped packet may be between two survivors, or newer than both.
+    # Never let later coalescing bridge the now-omitted evidence range.
+    {dropped, Enum.map(kept, &%{&1 | mergeable: false})}
+  end
+
   def boundary_reason(%{kind: :gap, reason: "excluded_context"}), do: :excluded_context
   def boundary_reason(%{kind: :gap}), do: :coverage_gap
   def boundary_reason(row), do: row.kind

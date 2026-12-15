@@ -20,7 +20,7 @@ defmodule NookDesktop.JarvisHost.DesktopTrace do
     session:
       ~w(status playback_end run mode revision subscribers visible_subscribers awaiting_subscribers oldest_render_wait_ms published_id published_revision rendered_publication_id rendered_publication_revision rendered_publication_view_revision sent_revision rendered_revision pending running oldest_wait_ms context_bytes counts last_summary sampled_at_ms)a
   }
-  @count_keys ~w(measured_read simulated_read movement_reduced invalid_observation sealed coalesced prior_boundary_rejected omitted queue_evicted expired context_only idle_or_focus_only reserved published stale unsupported_or_schema disclosure invalid_schema model_unavailable model_quarantined model_changed context_unavailable context_exceeded decode_failed provider_unavailable timeout denied settlement_unavailable issue_unknown interrupted invalid_completion useful wrong unsupported unclear)a
+  @count_keys ~w(measured_read simulated_read movement_reduced invalid_observation sealed coalesced prior_boundary_rejected omitted queue_evicted evicted_motion evicted_interaction evicted_transition published_motion published_interaction published_transition expired context_only idle_or_focus_only reserved published stale unsupported_or_schema disclosure invalid_schema model_unavailable model_quarantined model_changed context_unavailable context_exceeded decode_failed provider_unavailable timeout denied settlement_unavailable issue_unknown interrupted invalid_completion useful wrong unsupported unclear)a
   @summary_keys ~w(id status selected bytes sealed_at issued_at settled_at)a
   @id_keys ~w(run recording running id boot published_id rendered_publication_id)a
 

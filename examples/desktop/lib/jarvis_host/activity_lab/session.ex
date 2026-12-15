@@ -11,6 +11,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   @continuous 10_000_000
   @display 2_097_152
   @review_ms 1_800_000
+  @terminal_history 32
   @pending_age 120_000
   @marks [:useful, :wrong, :unsupported, :disclosure, :unclear]
 
@@ -590,7 +591,8 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
         status: status,
         publication_revision: if(answer, do: s.revision + 1),
         answer: answer,
-        evidence: Enum.map(interval.packet.order, &{&1, interval.packet.rows[&1]}),
+        evidence: review_evidence(interval),
+        expectation: if(interval.issued_at, do: interval.expectation),
         settled_at: ms(),
         mark: nil
       })
@@ -613,13 +615,28 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
         | history: [entry | s.history],
           last_publication: publication,
           last_summary: summary,
-          status: status,
+          status: if(s.running, do: :model_running, else: status),
           revision: s.revision + 1
       },
       status
     )
+    |> count_settlement(status, interval.evidence_class)
     |> prune()
   end
+
+  # Unissued omissions need their precise ranges and disposition, not a second
+  # copy of private payloads that were never sent to the model.
+  defp review_evidence(%{issued_at: nil}), do: []
+  defp review_evidence(interval),
+    do: Enum.map(interval.packet.order, &{&1, interval.packet.rows[&1]})
+
+  defp count_settlement(s, :queue_evicted, :motion), do: bump(s, :evicted_motion)
+  defp count_settlement(s, :queue_evicted, :interaction), do: bump(s, :evicted_interaction)
+  defp count_settlement(s, :queue_evicted, :transition), do: bump(s, :evicted_transition)
+  defp count_settlement(s, :published, :motion), do: bump(s, :published_motion)
+  defp count_settlement(s, :published, :interaction), do: bump(s, :published_interaction)
+  defp count_settlement(s, :published, :transition), do: bump(s, :published_transition)
+  defp count_settlement(s, _, _), do: s
 
   defp settle_prior(s, _interval, nil), do: s
 
@@ -642,9 +659,16 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
 
   defp prune(s) do
     now = ms()
-    history = s.history |> Enum.filter(&(now - &1.settled_at < @review_ms)) |> Enum.take(100)
-    # Support must not outlive the bounded context. Retain terminal metadata
-    # and marks after dropping the sensitive detail and semantic fields.
+    # Terminal pressure must not crowd validated results out of the review
+    # budget. Keep newest results first, then recent terminal dispositions;
+    # both classes still obey the same age and total byte limits.
+    {published, terminal} =
+      s.history
+      |> Enum.filter(&(now - &1.settled_at < @review_ms))
+      |> Enum.split_with(&(&1.status == :published))
+
+    history = Enum.take(published, 100) ++ Enum.take(terminal, @terminal_history)
+
     history =
       Enum.map(history, fn entry ->
         if now - entry.settled_at >= div(Core.context_us(), 1000),
@@ -660,19 +684,19 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       :erlang.external_size({s.current, context, timeline, s.pending, s.running, s.omissions})
 
     {kept, _} =
-      Enum.reduce_while(history, {[], reserved}, fn entry, {acc, used} ->
+      Enum.reduce(history, {[], reserved}, fn entry, {acc, used} ->
         size = :erlang.external_size(entry)
 
         if used + size > @display,
-          do: {:halt, {acc, used}},
-          else: {:cont, {[entry | acc], used + size}}
+          do: {acc, used},
+          else: {[entry | acc], used + size}
       end)
 
     prior = if s.prior && now - s.prior.at < @pending_age, do: s.prior, else: nil
 
     %{
       s
-      | history: Enum.reverse(kept),
+      | history: kept |> Enum.reverse() |> Enum.sort_by(& &1.settled_at, :desc),
         timeline: timeline,
         context: context,
         prior: prior,
@@ -970,6 +994,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       interval = %{
         id: H.id(),
         packet: packet,
+        evidence_class: Lab.Pending.evidence_class(packet),
         reason: reason,
         boundary: s.boundary,
         coverage: s.coverage,
@@ -1016,6 +1041,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     merged = %{
       last
       | packet: packet,
+        evidence_class: Lab.Pending.evidence_class(packet),
         ranges: ranges(packet),
         bytes: byte_size(packet.json),
         selected: length(packet.order)
@@ -1025,9 +1051,10 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     bump(%{s | pending: prefix ++ [merged]}, :coalesced)
   end
 
-  defp limit_pending(s, [old | rest] = pending) when length(pending) > 2 do
-    s = omit_interval(%{s | pending: rest}, old, :queue_evicted)
-    finish(s, old, {:error, :queue_evicted})
+  defp limit_pending(s, pending) when length(pending) > 2 do
+    {dropped, kept} = Lab.Pending.evict(pending)
+    s = omit_interval(%{s | pending: kept}, dropped, :queue_evicted)
+    finish(s, dropped, {:error, :queue_evicted})
   end
 
   defp limit_pending(s, pending), do: %{s | pending: pending}
