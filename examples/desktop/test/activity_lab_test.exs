@@ -1,7 +1,18 @@
 if Mix.target() == :host do
   defmodule NookDesktop.ActivityLabTest do
     use ExUnit.Case, async: true
-    alias NookDesktop.JarvisHost.ActivityLab.{ReplayReader, Scenario}
+    alias NookDesktop.JarvisHost.ActivityLab.{ReplayReader, Scenario, Session}
+
+    test "render acknowledgement is bound to a visible outstanding frame and publication" do
+      sent = %{visible: true, frame: "frame", sent: 42, sent_publication: %{id: "result"}}
+      assert Session.valid_ack?(sent, "frame", 42, "result")
+      refute Session.valid_ack?(sent, "frame", 42, nil)
+      refute Session.valid_ack?(sent, "other", 42, "result")
+      refute Session.valid_ack?(sent, "frame", 43, "result")
+      refute Session.valid_ack?(%{sent | visible: false}, "frame", 42, "result")
+      refute Session.valid_ack?(%{sent | frame: nil}, "frame", 42, "result")
+      assert Session.valid_ack?(%{sent | sent_publication: nil}, "frame", 42, nil)
+    end
 
     test "normal native helper port exit preserves the replay cursor" do
       {name, args} =

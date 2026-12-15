@@ -23,9 +23,13 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   def playback_finished(run, reason),
     do: GenServer.cast(__MODULE__, {:playback_finished, self(), run, reason})
 
-  def subscribe(token), do: GenServer.call(__MODULE__, {:subscribe, token})
+  def subscribe(token, visible), do: GenServer.call(__MODULE__, {:subscribe, token, visible})
+  def visibility(token, visible), do: GenServer.call(__MODULE__, {:visibility, token, visible})
   def snapshot(token), do: GenServer.call(__MODULE__, {:snapshot, token})
-  def ack(token, revision), do: GenServer.call(__MODULE__, {:ack, token, revision})
+
+  def ack(token, run, frame, revision, publication),
+    do: GenServer.call(__MODULE__, {:ack, token, run, frame, revision, publication})
+
   def mark(token, interval, mark), do: GenServer.call(__MODULE__, {:mark, token, interval, mark})
 
   def playback(token, from, to, seed),
@@ -71,6 +75,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       status: :waiting_authority,
       counts: %{},
       last_summary: nil,
+      last_publication: nil,
       last_status: nil,
       last_busy: nil
     }
@@ -168,13 +173,27 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     end
   end
 
-  def handle_call({:subscribe, token}, {pid, _}, s) do
-    if view_authority(token, s) and
+  def handle_call({:subscribe, token, visible}, {pid, _}, s) do
+    if is_boolean(visible) and view_authority(token, s) and
          (Map.has_key?(s.subscribers, pid) or map_size(s.subscribers) < 8) do
-      v =
-        Map.get(s.subscribers, pid) || %{monitor: Process.monitor(pid), sent: 0, ack: 0, at: nil}
+      monitor =
+        case s.subscribers[pid] do
+          nil -> Process.monitor(pid)
+          v -> v.monitor
+        end
 
-      {:reply, :ok, %{s | subscribers: Map.put(s.subscribers, pid, v)}}
+      v = subscriber(monitor, visible)
+      {:reply, :ok, report(%{s | subscribers: Map.put(s.subscribers, pid, v)})}
+    else
+      {:reply, {:error, :denied}, s}
+    end
+  end
+
+  def handle_call({:visibility, token, visible}, {pid, _}, s) do
+    if is_boolean(visible) and authorized?(token, pid, s) do
+      next = update_in(s.subscribers[pid], &subscriber_visibility(&1, visible))
+
+      {:reply, :ok, report(next)}
     else
       {:reply, {:error, :denied}, s}
     end
@@ -182,17 +201,52 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
 
   def handle_call({:snapshot, token}, {pid, _}, s) do
     if authorized?(token, pid, s) do
-      next = put_in(s.subscribers[pid].sent, s.revision)
-      {:reply, {:ok, view(next)}, report(next)}
+      v = s.subscribers[pid]
+
+      cond do
+        not v.visible ->
+          {:reply, {:ok, :hidden}, s}
+
+        v.frame != nil ->
+          # One outstanding frame per subscriber. Producers and model work do
+          # not wait for the browser. The next credit gets a fresh snapshot.
+          {:reply, {:ok, :pending}, s}
+
+        true ->
+          frame = H.id()
+          publication = visible_publication(s.history)
+
+          next =
+            put_in(s.subscribers[pid], %{
+              v
+              | sent: s.revision,
+                frame: frame,
+                sent_at: ms(),
+                sent_publication: publication
+            })
+
+          {:reply, {:ok, Map.put(view(next), :frame, frame)}, report(next)}
+      end
     else
       {:reply, {:error, :denied}, s}
     end
   end
 
-  def handle_call({:ack, token, revision}, {pid, _}, s) do
-    if authorized?(token, pid, s) and is_integer(revision) and revision >= s.subscribers[pid].ack and
-         revision <= s.subscribers[pid].sent do
-      next = update_in(s.subscribers[pid], &%{&1 | ack: revision, at: ms()})
+  def handle_call({:ack, token, run, frame, revision, publication}, {pid, _}, s) do
+    if authorized?(token, pid, s) and run == s.run and
+         valid_ack?(s.subscribers[pid], frame, revision, publication) do
+      next =
+        update_in(s.subscribers[pid], fn v ->
+          %{
+            v
+            | ack: revision,
+              ack_publication: acknowledged_publication(v, revision),
+              frame: nil,
+              sent_at: nil,
+              sent_publication: nil
+          }
+        end)
+
       {:reply, :ok, report(next)}
     else
       {:reply, {:error, :denied}, s}
@@ -245,7 +299,53 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       :exit, _ -> :ok
     end
 
-    start(empty(s.subscribers, s.revision), s.binding, s.gate, mode, from, to, seed)
+    subscribers =
+      Map.new(s.subscribers, fn {pid, v} -> {pid, subscriber(v.monitor, v.visible)} end)
+
+    start(empty(subscribers, s.revision), s.binding, s.gate, mode, from, to, seed)
+  end
+
+  defp subscriber(monitor, visible) do
+    %{
+      monitor: monitor,
+      visible: visible,
+      sent: 0,
+      ack: 0,
+      frame: nil,
+      sent_at: nil,
+      sent_publication: nil,
+      ack_publication: nil
+    }
+  end
+
+  defp subscriber_visibility(v, visible) do
+    if v.visible == visible,
+      do: v,
+      else: %{v | visible: visible, frame: nil, sent_at: nil, sent_publication: nil}
+  end
+
+  @doc false
+  def valid_ack?(v, frame, revision, publication) do
+    v.visible and is_binary(frame) and frame == v.frame and is_integer(revision) and
+      revision == v.sent and publication == publication_id(v.sent_publication)
+  end
+
+  defp acknowledged_publication(%{sent_publication: nil} = v, _revision),
+    do: v.ack_publication
+
+  defp acknowledged_publication(v, revision),
+    do: Map.put(v.sent_publication, :view_revision, revision)
+
+  defp publication_id(nil), do: nil
+  defp publication_id(publication), do: publication.id
+  defp publication_revision(nil), do: nil
+  defp publication_revision(publication), do: publication.revision
+
+  defp visible_publication(history) do
+    case Enum.find(history, &(&1.status == :published and not is_nil(&1.answer))) do
+      nil -> nil
+      entry -> %{id: entry.id, revision: entry.publication_revision}
+    end
   end
 
   defp authorized?(token, pid, s),
@@ -455,6 +555,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       |> Map.drop([:packet])
       |> Map.merge(%{
         status: status,
+        publication_revision: if(answer, do: s.revision + 1),
         answer: answer,
         evidence: Enum.map(interval.packet.order, &{&1, interval.packet.rows[&1]}),
         settled_at: ms(),
@@ -480,10 +581,16 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
         s.prior
       end
 
+    publication =
+      if answer,
+        do: %{id: entry.id, revision: entry.publication_revision},
+        else: s.last_publication
+
     bump(
       %{
         s
         | history: [entry | s.history],
+          last_publication: publication,
           last_summary: summary,
           prior: prior,
           status: if(s.mode == :playback_done, do: s.status, else: status),
@@ -565,6 +672,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
         trace: interval.id,
         packet: interval.id,
         attempt: 1,
+        view_revision: if(stage == :published, do: s.revision + 1),
         run: s.run,
         epoch: if(s.binding, do: elem(s.binding, 1)),
         recording: range.recording,
@@ -592,6 +700,11 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
 
   defp report(s) do
     subscribers = Map.values(s.subscribers)
+    visible = Enum.filter(subscribers, & &1.visible)
+    waiting = Enum.filter(visible, & &1.frame)
+    rendered = subscribers |> Enum.map(& &1.ack_publication) |> Enum.reject(&is_nil/1)
+    publication = Enum.max_by(rendered, & &1.revision, fn -> nil end)
+    oldest = waiting |> Enum.map(&(ms() - &1.sent_at)) |> Enum.max(fn -> 0 end)
 
     H.DesktopTrace.lab_sample(:session, %{
       status: s.status,
@@ -599,6 +712,14 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       mode: s.mode,
       revision: s.revision,
       subscribers: length(subscribers),
+      visible_subscribers: length(visible),
+      awaiting_subscribers: length(waiting),
+      oldest_render_wait_ms: oldest,
+      published_id: publication_id(s.last_publication),
+      published_revision: publication_revision(s.last_publication),
+      rendered_publication_id: publication_id(publication),
+      rendered_publication_revision: publication_revision(publication),
+      rendered_publication_view_revision: if(publication, do: publication.view_revision),
       sent_revision: subscribers |> Enum.map(& &1.sent) |> Enum.max(fn -> 0 end),
       rendered_revision: subscribers |> Enum.map(& &1.ack) |> Enum.max(fn -> 0 end),
       pending: length(s.pending),

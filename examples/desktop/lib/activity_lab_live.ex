@@ -9,7 +9,15 @@ if Mix.target() == :host do
     @impl true
     def mount(_params, _session, socket) do
       Process.flag(:sensitive, true)
-      socket = assign(socket, token: nil, view: nil, notice: nil, page_title: "Activity Lab")
+
+      socket =
+        assign(socket,
+          token: nil,
+          view: nil,
+          visible: false,
+          notice: nil,
+          page_title: "Activity Lab"
+        )
 
       if connected?(socket) do
         Process.send_after(self(), :tick, 0)
@@ -29,9 +37,8 @@ if Mix.target() == :host do
 
     defp refresh(%{assigns: %{token: nil}} = socket) do
       with {:ok, %{token: token}, _} <- H.Session.open(),
-           :ok <- Session.subscribe(token),
-           {:ok, view} <- Session.snapshot(token) do
-        assign(socket, token: token, view: view)
+           :ok <- Session.subscribe(token, socket.assigns.visible) do
+        refresh(assign(socket, :token, token))
       else
         _ -> clear(socket)
       end
@@ -41,6 +48,8 @@ if Mix.target() == :host do
 
     defp refresh(socket) do
       case Session.snapshot(socket.assigns.token) do
+        {:ok, :pending} -> socket
+        {:ok, :hidden} -> assign(socket, :view, nil)
         {:ok, view} -> assign(socket, :view, view)
         _ -> clear(socket)
       end
@@ -51,8 +60,29 @@ if Mix.target() == :host do
     defp clear(socket), do: assign(socket, token: nil, view: nil, notice: nil)
 
     @impl true
-    def handle_event("rendered", %{"revision" => revision}, socket) when is_integer(revision) do
-      if socket.assigns.token, do: Session.ack(socket.assigns.token, revision)
+    def handle_event("lab_visibility", %{"visible" => visible}, socket)
+        when is_boolean(visible) do
+      socket = assign(socket, :visible, visible)
+      token = socket.assigns.token
+
+      socket =
+        if token && Session.visibility(token, visible) != :ok, do: clear(socket), else: socket
+
+      {:noreply, refresh(socket)}
+    catch
+      :exit, _ -> {:noreply, clear(socket)}
+    end
+
+    def handle_event(
+          "rendered",
+          %{"run" => run, "frame" => frame, "revision" => revision, "publication" => publication},
+          socket
+        )
+        when is_binary(run) and is_binary(frame) and is_integer(revision) do
+      if socket.assigns.token do
+        Session.ack(socket.assigns.token, run, frame, revision, publication)
+      end
+
       {:noreply, socket}
     catch
       :exit, _ -> {:noreply, clear(socket)}
@@ -163,10 +193,11 @@ if Mix.target() == :host do
       <main class="activity-lab">
         <header class="heading"><div class="identity"><span class="brand">Menu Nook / Jarvis</span><h1>Activity Lab</h1></div><a href="/jarvis">Private console</a></header>
         <p>Local experiment only. Real mouse and window observations; fictional typing only. No task memory or export.</p>
+        <div id="lab-viewport" phx-hook="ActivityLabRevision" data-frame={if @view, do: @view.frame}>
         <section :if={!@view} id="lab-unavailable" role="status">
           <h2>Waiting for authorization</h2><p>No private evidence is delivered until the current unlocked, armed desktop binding is verified.</p>
         </section>
-        <div :if={@view} id="lab-view" phx-hook="ActivityLabRevision" data-revision={@view.revision}>
+        <div :if={@view} id="lab-view" data-run={@view.run} data-revision={@view.revision}>
           <section id="lab-now">
             <h2>Now</h2>
             <dl class="metrics">
@@ -204,7 +235,7 @@ if Mix.target() == :host do
             <p>Only validated results are visible. Rejected output is never rendered. Review marks expire with the result.</p>
             <p :if={@view.running}>Reserved interval {@view.running.id}: {@view.running.selected} observations, {@view.running.bytes} evidence bytes.</p>
             <p :for={interval <- @view.pending}>Pending {interval.id}: {interval.selected} observations, {label(interval.reason)}.</p>
-            <article :for={entry <- @view.history} id={"lab-result-" <> entry.id} class="lab-result">
+            <article :for={entry <- @view.history} id={"lab-result-" <> entry.id} class="lab-result" data-publication={if entry.answer, do: entry.id}>
               <h3>{label(entry.status)} · {entry.id}</h3>
               <p>{entry.selected} selected observations · {entry.bytes} bytes · close {label(entry.reason)} · queue {duration(entry, :sealed_at, :issued_at)} · provider {duration(entry, :provider_issued_at, :provider_returned_at)} · model/settlement {duration(entry, :issued_at, :settled_at)}</p>
               <p :for={range <- entry.ranges}>{label(range.origin)} #{range.first_seq}–{range.last_seq} ({time(range.first_us)} – {time(range.last_us)})</p>
@@ -229,6 +260,7 @@ if Mix.target() == :host do
             <p>Unknown upstream activity is not a known failure. Browser visibility does not determine model success.</p>
             <dl :for={{name, group} <- Enum.sort(@view.health)} class="lab-health"><dt>{label(name)}</dt><dd>{label(group)}</dd></dl>
           </section>
+        </div>
         </div>
       </main>
       """

@@ -346,15 +346,30 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       {host, session} = start_paired_host(config, :editor)
       assert_lab_context(config.context_route)
       lab = H.ActivityLab.Session
-      await_host(fn -> lab.subscribe(session.token) == :ok end)
+      await_host(fn -> lab.subscribe(session.token, true) == :ok end)
       entry = await_lab(session.token, System.monotonic_time(:millisecond) + 150_000)
       assert %{status: :published, answer: %{provenance: :experimental}} = entry
       assert Enum.any?(entry.evidence, fn {_, row} -> row.origin == :simulated end)
       assert Enum.all?(entry.evidence, fn {_, row} -> row.origin == :simulated end)
       assert {:ok, view} = lab.snapshot(session.token)
-      assert :ok = lab.ack(session.token, view.revision)
+      assert {:ok, :pending} = lab.snapshot(session.token)
+      assert {:error, :denied} = lab.ack(session.token, view.run, view.frame, view.revision, nil)
+
+      assert {:error, :denied} =
+               lab.ack(session.token, "stale-run", view.frame, view.revision, entry.id)
+
+      assert :ok = ack_lab(session.token, view)
+      assert {:error, :denied} = ack_lab(session.token, view)
+      assert {:ok, outstanding} = lab.snapshot(session.token)
+      assert :ok = lab.visibility(session.token, true)
+      assert {:ok, :pending} = lab.snapshot(session.token)
+      assert :ok = lab.visibility(session.token, false)
+      assert {:error, :denied} = ack_lab(session.token, outstanding)
+      assert {:ok, :hidden} = lab.snapshot(session.token)
+      assert :ok = lab.visibility(session.token, true)
       assert :ok = lab.mark(session.token, entry.id, :useful)
       assert {:ok, marked} = lab.snapshot(session.token)
+      assert marked.frame != outstanding.frame
       assert Enum.any?(marked.history, &(&1.id == entry.id and &1.mark == :useful))
       assert "+" = native_command(host, "lock")
       await_host(fn -> lab.snapshot(session.token) == {:error, :denied} end)
@@ -461,8 +476,14 @@ defmodule NookDesktop.JarvisProfileCreationTest do
         not Enum.any?(view.history, &(&1.status == :model_quarantined))
     end
 
+    defp ack_lab(token, view) do
+      entry = Enum.find(view.history, &(&1.status == :published and not is_nil(&1.answer)))
+      H.ActivityLab.Session.ack(token, view.run, view.frame, view.revision, entry && entry.id)
+    end
+
     defp await_lab(token, deadline) do
       assert {:ok, view} = H.ActivityLab.Session.snapshot(token)
+      assert :ok = ack_lab(token, view)
 
       case Enum.find(view.history, &(&1.status == :published and not is_nil(&1.answer))) do
         nil ->

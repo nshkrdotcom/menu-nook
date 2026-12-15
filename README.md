@@ -131,7 +131,14 @@ model payloads stay in RAM; there is no experimental publication to the journal,
 current tasks or memory. Review detail is bounded (120 seconds context, 24,000
 bytes per packet, one running and two pending requests, 2 MiB display, at most 100
 results and 30 minutes). Live or retained 1x playback uses the same pipeline.
-Lock, run reset, or provider restart clears review state. `scripts/inspect.ps1`
+Lock, run reset, or provider restart clears review state. Each authorized
+visible browser has one outstanding snapshot; slow browsers coalesce to the
+next current view and hidden browsers receive no private snapshot. The browser
+acknowledges a run, frame, revision and the newest result actually present in
+its rendered view. The content-free session report separates visibility,
+outstanding-frame age and exact published/acknowledged result revisions from
+inference outcomes. A hidden tab is not an inference failure.
+`scripts/inspect.ps1`
 shows first blocked stage and current progress; use `-History -From <UTC> -To
 <UTC> -Attempt <id>` for bounded saved inspection. History is two 64 MiB files
 with a 6 KiB/30-second rollup budget. `scripts/forget-replay.ps1 -ConfirmForgetAll`

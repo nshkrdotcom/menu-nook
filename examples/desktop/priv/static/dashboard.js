@@ -20,36 +20,68 @@ const liveSocket = new LiveView.LiveSocket("/live", Phoenix.Socket, {
     ActivityLabRevision: {
       mounted() {
         document.title = "Activity Lab · Menu Nook";
-        this.lastAck = -1;
-        this.visible = () => this.schedule();
-        this.erase = () => { this.el.hidden = true; this.el.replaceChildren(); };
+        this.lastFrame = null;
+        this.hiddenFrame = null;
+        this.visible = () => {
+          this.cancel();
+          const visible = document.visibilityState === "visible";
+          if (!visible) {
+            this.hiddenFrame = this.el.dataset.frame;
+            const view = this.el.querySelector("#lab-view");
+            if (view) view.hidden = true;
+          }
+          this.pushEvent("lab_visibility", {visible});
+          if (visible) this.schedule();
+        };
+        this.erase = () => { this.cancel(); this.el.hidden = true; this.el.replaceChildren(); };
         this.restore = event => { if (event.persisted) window.location.reload(); };
         window.addEventListener("pagehide", this.erase);
         window.addEventListener("pageshow", this.restore);
         document.addEventListener("visibilitychange", this.visible);
+        this.visible();
+      },
+      updated() {
+        const view = this.el.querySelector("#lab-view");
+        if (view && document.visibilityState === "visible" &&
+            this.el.dataset.frame && this.el.dataset.frame !== this.hiddenFrame) {
+          view.hidden = false;
+        }
         this.schedule();
       },
-      updated() { this.schedule(); },
-      disconnected() { clearTimeout(this.timer); this.timer = null; this.erase(); },
+      disconnected() { this.erase(); },
       reconnected() { window.location.reload(); },
       destroyed() {
-        clearTimeout(this.timer);
+        this.cancel();
         document.removeEventListener("visibilitychange", this.visible);
         window.removeEventListener("pagehide", this.erase);
         window.removeEventListener("pageshow", this.restore);
       },
+      cancel() {
+        clearTimeout(this.timer);
+        cancelAnimationFrame(this.raf);
+        this.timer = null;
+        this.raf = null;
+      },
       schedule() {
-        if (document.visibilityState !== "visible" || this.timer) return;
+        if (document.visibilityState !== "visible" || this.timer || this.raf) return;
         this.timer = setTimeout(() => {
           this.timer = null;
-          requestAnimationFrame(() => requestAnimationFrame(() => {
-            if (!this.el.isConnected || document.visibilityState !== "visible") return;
-            const revision = Number(this.el.dataset.revision);
-            if (Number.isSafeInteger(revision) && revision > this.lastAck) {
-              this.lastAck = revision;
-              this.pushEvent("rendered", {revision});
-            }
-          }));
+          this.raf = requestAnimationFrame(() => {
+            this.raf = requestAnimationFrame(() => {
+              this.raf = null;
+              if (!this.el.isConnected || this.el.hidden || document.visibilityState !== "visible") return;
+              const view = this.el.querySelector("#lab-view");
+              const frame = this.el.dataset.frame;
+              if (!view || view.hidden || !frame || frame === this.lastFrame) return;
+              const revision = Number(view.dataset.revision);
+              const run = view.dataset.run;
+              if (!run || !Number.isSafeInteger(revision)) return;
+              const result = view.querySelector("[data-publication]");
+              const publication = result ? result.dataset.publication : null;
+              this.lastFrame = frame;
+              this.pushEvent("rendered", {run, frame, revision, publication});
+            });
+          });
         }, 500);
       },
     },

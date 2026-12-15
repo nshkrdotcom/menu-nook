@@ -18,11 +18,11 @@ defmodule NookDesktop.JarvisHost.DesktopTrace do
     scenario:
       ~w(status run recording scenario_version seed story synthetic_last emitted missed drift_us next_due_us sampled_at_ms)a,
     session:
-      ~w(status run mode revision subscribers sent_revision rendered_revision pending running oldest_wait_ms context_bytes counts last_summary sampled_at_ms)a
+      ~w(status run mode revision subscribers visible_subscribers awaiting_subscribers oldest_render_wait_ms published_id published_revision rendered_publication_id rendered_publication_revision rendered_publication_view_revision sent_revision rendered_revision pending running oldest_wait_ms context_bytes counts last_summary sampled_at_ms)a
   }
   @count_keys ~w(measured_read simulated_read movement_reduced invalid_observation sealed omitted queue_evicted expired context_only idle_or_focus_only reserved published stale unsupported_or_schema disclosure invalid_schema model_unavailable model_quarantined model_changed context_unavailable context_exceeded decode_failed provider_unavailable timeout denied settlement_unavailable issue_unknown interrupted invalid_completion useful wrong unsupported unclear)a
   @summary_keys ~w(id status selected bytes sealed_at issued_at settled_at)a
-  @id_keys ~w(run recording running id boot)a
+  @id_keys ~w(run recording running id boot published_id rendered_publication_id)a
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -531,8 +531,16 @@ defmodule NookDesktop.JarvisHost.DesktopTrace do
       session[:subscribers] == 0 ->
         %{stage: :presentation, reason: :no_subscriber, inference_failure: false}
 
-      (session[:sent_revision] || 0) > (session[:rendered_revision] || 0) ->
-        %{stage: :presentation, reason: :awaiting_visible_render, inference_failure: false}
+      session[:visible_subscribers] == 0 ->
+        %{stage: :presentation, reason: :hidden_subscribers, inference_failure: false}
+
+      (session[:awaiting_subscribers] || 0) > 0 ->
+        %{
+          stage: :presentation,
+          reason: :awaiting_visible_render,
+          wait_ms: session[:oldest_render_wait_ms],
+          inference_failure: false
+        }
 
       true ->
         nil
