@@ -37,7 +37,9 @@ defmodule NookDesktop.JarvisHost.DesktopTrace do
     ])
 
     config = Keyword.get(opts, :config, %{})
-    dir = Keyword.get(opts, :dir, System.get_env("MENU_NOOK_TRACE_DIR"))
+
+    dir =
+      Keyword.get(opts, :dir, Map.get(config, :trace_dir, System.get_env("MENU_NOOK_TRACE_DIR")))
 
     flags = %{
       retain: get_in(config, [:sources, @stream, :retain_activity]) == true,

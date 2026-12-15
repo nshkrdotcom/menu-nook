@@ -335,7 +335,14 @@ defmodule NookDesktop.JarvisProfileCreationTest do
           qualified_models: [model]
       }
 
-      config = JournalProfile.configured(base, %{"context_model_digest" => digest})
+      trace_dir = Path.join(Path.dirname(base.dir), "qa-trace")
+      File.mkdir!(trace_dir)
+
+      config =
+        base
+        |> JournalProfile.configured(%{"context_model_digest" => digest})
+        |> Map.put(:trace_dir, trace_dir)
+
       {host, session} = start_paired_host(config, :editor)
       assert_lab_context(config.context_route)
       lab = H.ActivityLab.Session
@@ -353,12 +360,46 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       await_host(fn -> lab.snapshot(session.token) == {:error, :denied} end)
       assert_receive :lab_invalidated, 5_000
       assert {:error, :denied} = lab.mark(session.token, entry.id, :wrong)
+      await_lab_history(System.system_time(:millisecond))
       stop_supervised!(H.Supervisor)
       stop_supervised!(Agent)
-      assert_lab_private(config.dir, entry.evidence)
+      assert_lab_private(config.dir, trace_dir, entry.evidence)
 
       IO.puts(
-        "PASS: local experimental publication, review, lock revocation and fixture payload absence"
+        "PASS: local experimental publication, review, lock revocation and journal/trace marker absence"
+      )
+    end
+
+    test "experimental privacy scan rejects missing required files and leaked markers" do
+      dir = Path.join(System.tmp_dir!(), H.id())
+      File.mkdir!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      path = Path.join(dir, "privacy-fixture")
+      markers = ["LAB_PRIVACY_FIXTURE_MARKER"]
+
+      assert :ok = assert_lab_file_private(path, markers, :optional)
+
+      assert_raise ExUnit.AssertionError, fn ->
+        assert_lab_file_private(path, markers, :required)
+      end
+
+      File.write!(path, "unrelated fixture bytes")
+      assert :ok = assert_lab_file_private(path, markers, :required)
+      File.write!(path, hd(markers))
+
+      assert_raise ExUnit.AssertionError, fn ->
+        assert_lab_file_private(path, markers, :optional)
+      end
+    end
+
+    defp await_lab_history(since) do
+      await_host(
+        fn ->
+          snapshot = H.DesktopTrace.snapshot()
+          written = snapshot[:history_last_write_ms]
+          snapshot[:history] == :ok and is_integer(written) and written >= since
+        end,
+        800
       )
     end
 
@@ -443,7 +484,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       end
     end
 
-    defp assert_lab_private(dir, evidence) do
+    defp assert_lab_private(dir, trace_dir, evidence) do
       documents =
         evidence
         |> Enum.map(fn {_, row} -> row[:document] end)
@@ -452,15 +493,44 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
       assert documents != []
 
-      paths =
-        Path.wildcard(Path.join(dir, "journal*.sqlite3*")) ++
-          Path.wildcard(Path.join(dir, "desktop-trace.jsonl*"))
+      database = Path.join(dir, "journal.sqlite3")
+      trace = Path.join(trace_dir, "desktop-trace.jsonl")
+      replay = Path.join(dir <> ".replay", "replay.sqlite3")
 
-      assert paths != []
+      assert_lab_file_private(database, documents, :required)
+      scan_lab_sidecars(database, documents)
+      assert :ok = Database.seal(database)
+      assert_lab_file_private(database, documents, :required)
+      scan_lab_sidecars(database, documents)
+      assert_lab_file_private(trace, documents, :required)
+      assert_lab_file_private(trace <> ".1", documents, :optional)
+      assert_lab_file_private(replay, documents, :optional)
+      scan_lab_sidecars(replay, documents)
+    end
 
-      for path <- paths, File.regular?(path), doc <- documents do
-        assert :nomatch == :binary.match(File.read!(path), doc),
-               "Fictional document identity appeared in a fixture persistent store"
+    defp scan_lab_sidecars(path, documents) do
+      for suffix <- ~w(-wal -shm -journal) do
+        assert_lab_file_private(path <> suffix, documents, :optional)
+      end
+    end
+
+    defp assert_lab_file_private(path, documents, presence) do
+      case File.read(path) do
+        {:ok, bytes} ->
+          found = :binary.match(bytes, documents)
+
+          assert found == :nomatch,
+                 "Fictional document identity appeared in a fixture persistent store"
+
+          :ok
+
+        {:error, :enoent} when presence == :optional ->
+          # SQLite can unlink a sidecar as the final connection shuts down.
+          # The required main database is scanned again after sealing.
+          :ok
+
+        {:error, reason} ->
+          flunk("Required privacy scan failed: #{inspect(reason)}")
       end
     end
 
