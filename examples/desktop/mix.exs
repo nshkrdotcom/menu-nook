@@ -33,7 +33,7 @@ defmodule NookDesktop.MixProject do
     [
       {:nook_provider, path: "../../sdk/provider"},
       {:phoenix, "~> 1.8.0"},
-      {:phoenix_live_view, "~> 1.1.0"},
+      {:phoenix_live_view, "~> 1.2.17"},
       {:phoenix_html, "~> 4.0"},
       {:ex_doc, "~> 0.37", only: :dev, runtime: false}
     ] ++ jarvis_deps()
@@ -45,7 +45,7 @@ defmodule NookDesktop.MixProject do
         [
           {:jarvis, path: "vendor/jarvis"},
           {:telemetry, "1.4.3"},
-          {:exqlite, "0.40.0"},
+          {:exqlite, "0.44.0"},
           {:ollixir, "0.2.1"},
           {:req, "0.7.5"},
           {:gen_lsp, "0.11.4"}

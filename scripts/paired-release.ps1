@@ -1,4 +1,67 @@
 # Paired releases use committed sources. Feature tests stage the working tree.
+# Source-only staging; retain Mix's own incremental dependency/build manifests.
+# Cache is local generated build state, never release identity or profile state.
+function Get-NookStageSources([string]$Root) {
+    $rootItem = Get-Item -LiteralPath $Root -ErrorAction Stop
+    if ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected stage root link.' }
+    $base = $rootItem.FullName
+    $files = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $pending = [Collections.Generic.Stack[string]]::new()
+    $pending.Push($base)
+    while ($pending.Count) {
+        $directory = $pending.Pop()
+        foreach ($entry in Get-ChildItem -LiteralPath $directory -Force -ErrorAction Stop) {
+            if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected stage link.' }
+            if ($entry.PSIsContainer) {
+                if ($entry.Name -notin @('_build','deps')) { $pending.Push($entry.FullName) }
+            } else {
+                $relative = $entry.FullName.Substring($base.Length + 1)
+                $files.Add($relative, $entry.FullName)
+            }
+        }
+    }
+    return ,$files
+}
+
+function Sync-NookBuildStage([string]$Root, [string]$FreshDesktop, [string]$CacheDirectory) {
+    $fresh = Split-Path (Split-Path $FreshDesktop)
+    $cache = [IO.Path]::GetFullPath($CacheDirectory)
+    if ((Split-Path $cache) -ne (Join-Path $Root 'out') -or
+        (Split-Path $cache -Leaf) -notmatch '\A(?:stage-[a-f0-9]{12}|cache-desktop-(?:host|generic))\z' -or
+        $fresh -eq $cache) { throw 'Invalid generated desktop cache location.' }
+    if ((Get-Item -LiteralPath (Join-Path $Root 'out')).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected output link.' }
+    [void](New-Item -ItemType Directory -Path $cache -Force)
+    if ((Get-Item -LiteralPath $cache).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected cache link.' }
+    $sources = Get-NookStageSources $fresh
+    $existing = Get-NookStageSources $cache
+    foreach ($name in $existing.Keys) {
+        if (!$sources.ContainsKey($name)) { throw "Unexpected non-build cache file: $name. Use a new generated cache directory." }
+    }
+    foreach ($name in $sources.Keys) {
+        $source = $sources[$name]
+        $target = Join-Path $cache $name
+        if (!$existing.ContainsKey($name) -or (Get-FileHash -LiteralPath $source).Hash -cne (Get-FileHash -LiteralPath $target).Hash) {
+            [void](New-Item -ItemType Directory -Path (Split-Path $target) -Force)
+            Copy-Item -LiteralPath $source -Destination $target -Force
+            (Get-Item -LiteralPath $target).LastWriteTimeUtc = [DateTime]::UtcNow
+            if ((Get-FileHash -LiteralPath $source).Hash -cne (Get-FileHash -LiteralPath $target).Hash) { throw 'Stage source copy mismatch.' }
+        }
+    }
+    Assert-NookBuildStage $fresh $cache
+    Join-Path $cache 'examples\desktop'
+}
+
+function Assert-NookBuildStage([string]$Fresh, [string]$Cache) {
+    $a = Get-NookStageSources $Fresh
+    $b = Get-NookStageSources $Cache
+    if ($a.Count -ne $b.Count) { throw 'Cached stage source inventory mismatch.' }
+    foreach ($name in $a.Keys) {
+        if (!$b.ContainsKey($name) -or (Get-FileHash -LiteralPath $a[$name]).Hash -cne (Get-FileHash -LiteralPath $b[$name]).Hash) {
+            throw "Cached stage source mismatch: $name"
+        }
+    }
+}
+
 function Get-NookTreeDigest([string]$Directory) {
     $base = (Get-Item -LiteralPath $Directory -ErrorAction Stop).FullName
     $entries = [Collections.Generic.List[string]]::new()
@@ -94,11 +157,53 @@ function Assert-NookRelease([string]$Output, $ExpectedPair) {
     }
 }
 
-function Publish-NookRelease($Stage) {
+# Native build output may be reused only from a signed ancestor with unchanged inputs.
+function Get-NookReusableNative([string]$Root) {
+    $pointer = Join-Path $Root 'out\paired-release.txt'
+    if (!(Test-Path -LiteralPath $pointer -PathType Leaf)) { return }
+    $id = [IO.File]::ReadAllText($pointer).Trim()
+    if ($id -cnotmatch '\A[a-f0-9]{12}\z') { throw 'Invalid previous signed release selection.' }
+    $previous = Join-Path $Root "out\pair-$id"
+    Assert-NookRelease $previous
+    $manifest = Import-PowerShellDataFile -LiteralPath "$previous\pair.psd1"
+    $head = & git -C $Root rev-parse HEAD
+    if ($LASTEXITCODE) { throw 'Cannot resolve native build revision.' }
+    & git -C $Root merge-base --is-ancestor $manifest.Nook $head
+    if ($LASTEXITCODE -eq 1) { return }
+    if ($LASTEXITCODE) { throw 'Cannot verify native ancestor.' }
+    $inputs = @('build.ps1','src','res','vendor','assets','protocol','app.manifest','scripts/sign.ps1')
+    & git -C $Root diff --quiet $manifest.Nook -- @inputs
+    if ($LASTEXITCODE -eq 1) { return }
+    if ($LASTEXITCODE) { throw 'Cannot compare native source inputs.' }
+    $untracked = @(& git -C $Root ls-files --others --exclude-standard -- @inputs)
+    if ($LASTEXITCODE) { throw 'Cannot inspect native source inputs.' }
+    if ($untracked.Count) { return }
+    $previous
+}
+
+function Publish-NookRelease($Stage, [string]$ReuseNativeFrom) {
     $output = $Stage.Output
-    & "$($Stage.Source)\build.ps1" | Out-Host
     $tray = Join-Path $output 'menu-nook.exe'
-    Copy-Item -LiteralPath "$($Stage.Source)\out\menu-nook.exe" -Destination $tray
+    if ($ReuseNativeFrom) {
+        $old = [IO.Path]::GetFullPath($ReuseNativeFrom)
+        $outRoot = Split-Path $output
+        if ((Split-Path $old) -ne $outRoot -or (Split-Path $old -Leaf) -notmatch '\Apair-[a-f0-9]{12}\z') {
+            throw 'Native reuse must reference an existing signed pair in this checkout.'
+        }
+        Assert-NookRelease $old
+        $oldManifest = Import-PowerShellDataFile -LiteralPath "$old\pair.psd1"
+        $repo = Split-Path $outRoot
+        & git -C $repo merge-base --is-ancestor $oldManifest.Nook $Stage.Fields.Nook
+        if ($LASTEXITCODE) { throw 'Native reuse source is not an ancestor.' }
+        & git -C $repo diff --quiet $oldManifest.Nook $Stage.Fields.Nook -- build.ps1 src res vendor assets protocol app.manifest scripts/sign.ps1
+        if ($LASTEXITCODE) { throw 'Native build inputs changed; build the native executable instead.' }
+        Copy-Item -LiteralPath "$old\menu-nook.exe" -Destination $tray
+        if ((Get-FileHash -LiteralPath $tray).Hash -cne $oldManifest.Native) { throw 'Reused native executable mismatch.' }
+        Write-Host 'Reused unchanged, signed native executable.'
+    } else {
+        & "$($Stage.Source)\build.ps1" | Out-Host
+        Copy-Item -LiteralPath "$($Stage.Source)\out\menu-nook.exe" -Destination $tray
+    }
     $Stage.Fields.Native = (Get-FileHash -LiteralPath $tray).Hash
     $Stage.Fields.Provider = Get-NookTreeDigest "$output\desktop-provider"
     $manifest = Join-Path $output 'pair.psd1'
@@ -109,7 +214,7 @@ function Publish-NookRelease($Stage) {
     $pointer = Join-Path (Split-Path $output) 'paired-release.txt'
     $pending = "$pointer.$($Stage.Id)"
     [IO.File]::WriteAllText($pending, $Stage.Id)
-    if (Test-Path -LiteralPath $pointer) { [IO.File]::Replace($pending, $pointer, "$output\previous.txt") }
+    if (Test-Path -LiteralPath $pointer) { [IO.File]::Replace($pending, $pointer, $null) }
     else { [IO.File]::Move($pending, $pointer) }
     Write-Host "Verified signed release $output for Nook $($Stage.Fields.Nook) and Jarvis $($Stage.Fields.Jarvis)"
 }
