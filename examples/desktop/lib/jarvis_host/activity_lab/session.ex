@@ -61,6 +61,8 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       opened: nil,
       last_input: nil,
       current_bytes: 0,
+      boundary: 0,
+      coverage: 0,
       prior: nil,
       context: %{},
       context_bytes: 0,
@@ -567,19 +569,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     summary =
       Map.take(entry, [:id, :status, :selected, :bytes, :sealed_at, :issued_at, :settled_at])
 
-    prior =
-      if answer do
-        %{
-          at: ms(),
-          summary: %{
-            interval: interval.id,
-            claims:
-              Enum.map(answer.interpretations, &Map.take(&1, ~w(subject activity stage outcome)))
-          }
-        }
-      else
-        s.prior
-      end
+    s = settle_prior(s, interval, answer)
 
     publication =
       if answer,
@@ -592,13 +582,31 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
         | history: [entry | s.history],
           last_publication: publication,
           last_summary: summary,
-          prior: prior,
           status: if(s.mode == :playback_done, do: s.status, else: status),
           revision: s.revision + 1
       },
       status
     )
     |> prune()
+  end
+
+  defp settle_prior(s, _interval, nil), do: s
+
+  defp settle_prior(s, interval, answer) do
+    if Lab.Pending.same_coverage?(interval, s.coverage) do
+      prior = %{
+        at: ms(),
+        summary: %{
+          interval: interval.id,
+          claims:
+            Enum.map(answer.interpretations, &Map.take(&1, ~w(subject activity stage outcome)))
+        }
+      }
+
+      %{s | prior: prior}
+    else
+      bump(s, :prior_boundary_rejected)
+    end
   end
 
   defp prune(s) do
@@ -779,14 +787,17 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   defp valid_range?(_, _, _), do: false
 
   defp prepare_context(s, row) do
-    s = if Core.boundary?(row), do: seal(s, row.kind), else: s
-
-    s =
-      if row.kind in [:gap, :clock, :baseline_begin, :baseline_partial],
-        do: %{s | context: %{}, context_bytes: 0, prior: nil},
-        else: s
-
+    s = if Core.boundary?(row), do: advance_boundary(s, row), else: s
     remember_context(s, row)
+  end
+
+  defp advance_boundary(s, row) do
+    s = seal(s, Lab.Pending.boundary_reason(row))
+    s = %{s | boundary: s.boundary + 1}
+
+    if row.kind in [:gap, :clock, :baseline_begin, :baseline_partial],
+      do: %{s | context: %{}, context_bytes: 0, prior: nil, coverage: s.coverage + 1},
+      else: s
   end
 
   defp append_row(s, row) do
@@ -855,15 +866,24 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     earlier = earlier_context(s.context, rows)
     prior = if s.prior && ms() - s.prior.at < @pending_age, do: s.prior.summary, else: nil
     {packets, omitted} = Core.packets(earlier ++ rows, prior)
-    Enum.reduce(packets, add_omissions(s, omitted), &enqueue_interval(&2, &1, reason))
+
+    next =
+      Enum.reduce(packets, add_omissions(s, omitted), fn packet, acc ->
+        enqueue_interval(acc, packet, reason, omitted == [])
+      end)
+
+    if omitted == [], do: next, else: %{next | boundary: next.boundary + 1}
   end
 
-  defp enqueue_interval(s, packet, reason) do
+  defp enqueue_interval(s, packet, reason, mergeable) do
     if Enum.any?(Map.values(packet.rows), &Core.material?/1) do
       interval = %{
         id: H.id(),
         packet: packet,
         reason: reason,
+        boundary: s.boundary,
+        coverage: s.coverage,
+        mergeable: mergeable,
         sealed_at: ms(),
         issued_at: nil,
         provider_issued_at: nil,
@@ -874,11 +894,45 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
         selected: length(packet.order)
       }
 
-      trace(s, interval, :selected, :queued)
-      limit_pending(bump(s, :sealed), s.pending ++ [interval])
+      admit_pending(s, interval)
     else
       bump(s, :context_only)
     end
+  end
+
+  defp admit_pending(s, interval) do
+    case Enum.split(s.pending, -1) do
+      {prefix, [last]} when last.id != s.last_busy ->
+        merge_pending(s, prefix, last, interval)
+
+      _ ->
+        queue_pending(s, interval)
+    end
+  end
+
+  defp merge_pending(s, prefix, last, interval) do
+    case Lab.Pending.merge(last, interval) do
+      {:ok, packet} -> coalesce_pending(s, prefix, last, packet)
+      :separate -> queue_pending(s, interval)
+    end
+  end
+
+  defp queue_pending(s, interval) do
+    trace(s, interval, :selected, :queued)
+    limit_pending(bump(s, :sealed), s.pending ++ [interval])
+  end
+
+  defp coalesce_pending(s, prefix, last, packet) do
+    merged = %{
+      last
+      | packet: packet,
+        ranges: ranges(packet),
+        bytes: byte_size(packet.json),
+        selected: length(packet.order)
+    }
+
+    trace(s, merged, :selected, :coalesced)
+    bump(%{s | pending: prefix ++ [merged]}, :coalesced)
   end
 
   defp limit_pending(s, [old | rest] = pending) when length(pending) > 2 do
