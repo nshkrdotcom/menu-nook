@@ -253,6 +253,11 @@ if Mix.target() == :host do
                 <h4>{label(result["subject"])} (experimental)</h4>
                 <dl class="lab-claims"><div :for={field <- ~w(activity stage outcome objective change next_question)}><dt>{label(field)}</dt><dd>{label(result[field])} <small>{Enum.join(result["support"][field], ", ")}</small></dd></div></dl>
                 <p>Uncertainty: {Enum.map_join(result["uncertainty"], ", ", &label/1)}</p>
+                <p :for={scope <- List.wrap(get_in(entry.answer, [:evidence_scope, result["subject"]]))}>
+                  Subject scope: {length(scope.included)} eligible observations offered to the model;
+                  {length(scope.excluded)} other-subject observations retained for review but not interpreted.
+                  <span :if={scope.excluded != []}>Outside scope: {Enum.join(scope.excluded, ", ")}.</span>
+                </p>
               </div>
               <p :if={entry.expectation}>Fictional expectation (evaluation only): {entry.expectation}</p>
               <details :if={entry.evidence != []}><summary>Selected supporting observations ({length(entry.evidence)})</summary>
