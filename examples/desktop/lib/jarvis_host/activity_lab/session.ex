@@ -583,7 +583,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   defp dispatch(%{running: nil, pending: [interval | rest], binding: binding} = s)
        when not is_nil(binding) do
     if ms() - interval.sealed_at > @pending_age do
-      s = omit_interval(%{s | pending: rest}, interval, :expired)
+      s = omit_interval(%{s | pending: rest, last_busy: nil}, interval, :expired)
       finish(s, interval, {:error, :expired}) |> dispatch()
     else
       settle_issue(s, interval, rest, issue(s, interval))
@@ -639,7 +639,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     |> count_settlement(status, interval.evidence_class)
     |> count_material_settlement(status, interval)
     |> count_origin(status, interval.origin)
-    |> count_publication(answer)
+    |> count_publication(interval.packet, answer)
     |> prune()
   end
 
@@ -664,10 +664,11 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     end
   end
 
-  defp count_publication(s, nil), do: s
+  defp count_publication(s, _packet, nil), do: s
 
-  defp count_publication(s, answer) do
+  defp count_publication(s, packet, answer) do
     scopes = Map.values(answer.evidence_scope)
+    terminal = Core.terminal_review(packet, answer)
     cited =
       answer.interpretations
       |> Enum.flat_map(fn value -> value["support"] |> Map.values() |> List.flatten() end)
@@ -677,6 +678,8 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     s
     |> bump(:published_completed_claims, Enum.count(answer.interpretations, &(&1["stage"] == "completed")))
     |> bump(:published_observed_outcomes, Enum.count(answer.interpretations, &(&1["outcome"] in ["observed_success", "observed_failure"])))
+    |> bump(:published_latest_terminal_offered, terminal.offered)
+    |> bump(:published_latest_terminal_matched, terminal.matched)
     |> bump(:published_scope_offered, Enum.sum(Enum.map(scopes, &length(&1.included))))
     |> bump(:published_scope_withheld, Enum.sum(Enum.map(scopes, &length(&1.excluded))))
     |> bump(:published_cited_refs, cited)
@@ -686,13 +689,26 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   defp count_material_settlement(s, :published, interval) do
     s
     |> bump(:published_material_rows, Lab.Pending.material_count(interval.packet))
-    |> bump(:published_completion_pairs, if(Core.complete_operation?(interval.packet), do: 1, else: 0))
+    |> bump(:published_completion_pairs, Core.completion_count(interval.packet))
   end
 
-  defp count_material_settlement(s, :queue_evicted, interval),
-    do: bump(s, :evicted_material_rows, Lab.Pending.material_count(interval.packet))
+  defp count_material_settlement(s, :queue_evicted, interval) do
+    s
+    |> bump(:evicted_material_rows, Lab.Pending.material_count(interval.packet))
+    |> bump(:evicted_completion_pairs, Core.completion_count(interval.packet))
+  end
 
-  defp count_material_settlement(s, _, _), do: s
+  defp count_material_settlement(s, _, %{issued_at: issued} = interval) when not is_nil(issued) do
+    s
+    |> bump(:unpublished_reserved_material_rows, Lab.Pending.material_count(interval.packet))
+    |> bump(:unpublished_reserved_completion_pairs, Core.completion_count(interval.packet))
+  end
+
+  defp count_material_settlement(s, _, interval) do
+    s
+    |> bump(:unissued_material_rows, Lab.Pending.material_count(interval.packet))
+    |> bump(:unissued_completion_pairs, Core.completion_count(interval.packet))
+  end
 
   defp supported_claims?(answer) do
     Enum.any?(answer.interpretations, fn value ->
@@ -711,16 +727,20 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   defp settle_prior(s, _interval, nil), do: s
 
   defp settle_prior(s, interval, answer) do
+    scope = prior_scope(Map.values(interval.packet.rows))
+
     cond do
       not Lab.Pending.same_coverage?(interval, s.lanes[interval.origin].coverage) ->
         bump(s, :prior_boundary_rejected)
 
-      not categorical_claims?(answer) ->
+      not categorical_claims?(answer) or is_nil(scope) ->
         s
 
       true ->
         prior = %{
           at: ms(),
+          scope: scope.identity,
+          last_seq: scope.last_seq,
           summary: %{
             interval: interval.id,
             claims:
@@ -1052,10 +1072,40 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     end)
   end
 
+  # A prior is a non-citable hypothesis for the same observed subject, not a
+  # lane-wide summary that can leak across fictional stories or window IDs.
+  defp prior_scope(rows) do
+    material = Enum.filter(rows, &Core.material?/1)
+
+    identities =
+      material
+      |> Enum.map(&{&1.origin, &1.recording, &1[:subject], &1[:story]})
+      |> Enum.uniq()
+
+    case identities do
+      [{_, _, subject, _} = identity] when not is_nil(subject) ->
+        %{identity: identity, first_seq: Enum.min_by(material, & &1.seq).seq,
+          last_seq: Enum.max(Enum.map(material, &Map.get(&1, :last_seq, &1.seq)))}
+
+      _ -> nil
+    end
+  end
+
+  defp prior_for_rows(nil, _rows), do: nil
+
+  defp prior_for_rows(prior, rows) do
+    scope = prior_scope(rows)
+
+    if scope && scope.identity == prior.scope && scope.first_seq > prior.last_seq &&
+         ms() - prior.at < @pending_age,
+      do: prior.summary,
+      else: nil
+  end
+
   defp select_intervals(s, origin, rows, reason) do
     lane = s.lanes[origin]
     earlier = if origin == :measured, do: earlier_context(s.context, rows), else: []
-    prior = if lane.prior && ms() - lane.prior.at < @pending_age, do: lane.prior.summary, else: nil
+    prior = prior_for_rows(lane.prior, rows)
     {packets, omitted} = Core.packets(earlier ++ rows, prior)
 
     next =
@@ -1092,7 +1142,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
         |> count_candidate(interval.evidence_class)
         |> count_origin(:candidate, origin)
         |> bump(:candidate_material_rows, Lab.Pending.material_count(packet))
-        |> bump(:candidate_completion_pairs, if(Core.complete_operation?(packet), do: 1, else: 0))
+        |> bump(:candidate_completion_pairs, Core.completion_count(packet))
 
       admit_pending(s, interval)
     else
@@ -1131,7 +1181,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
           queue_pending(s, interval)
         else
           case Lab.Pending.merge(last, interval) do
-            {:ok, packet} -> coalesce_pending(s, index, last, packet)
+            {:ok, packet} -> coalesce_pending(s, index, last, interval, packet)
             :separate -> queue_pending(s, interval)
           end
         end
@@ -1152,7 +1202,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     limit_pending(bump(s, :sealed), s.pending ++ [interval])
   end
 
-  defp coalesce_pending(s, index, last, packet) do
+  defp coalesce_pending(s, index, last, incoming, packet) do
     merged = %{
       last
       | packet: packet,
@@ -1164,7 +1214,13 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     }
 
     trace(s, merged, :selected, :coalesced)
-    bump(%{s | pending: List.replace_at(s.pending, index, merged)}, :coalesced)
+    # Count newly recovered terminal pairs separately: neither input candidate
+    # may have contained a full pair before this same-boundary merge.
+    recovered = max(0, Core.completion_count(packet) - Core.completion_count(last.packet) - Core.completion_count(incoming.packet))
+
+    %{s | pending: List.replace_at(s.pending, index, merged)}
+    |> bump(:coalesced)
+    |> bump(:coalesced_completion_pairs, recovered)
   end
 
   defp limit_pending(s, pending) when length(pending) > 2 do
@@ -1195,7 +1251,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     |> bump(:reserved)
     |> count_origin(:reserved, interval.origin)
     |> bump(:reserved_material_rows, Lab.Pending.material_count(interval.packet))
-    |> bump(:reserved_completion_pairs, if(Core.complete_operation?(interval.packet), do: 1, else: 0))
+    |> bump(:reserved_completion_pairs, Core.completion_count(interval.packet))
     |> bump(:reserved_scope_offered, scope.included)
     |> bump(:reserved_scope_withheld, scope.withheld)
   end

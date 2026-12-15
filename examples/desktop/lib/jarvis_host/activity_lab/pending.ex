@@ -46,11 +46,22 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Pending do
       {rank(interval.evidence_class), terminal_weight(interval.packet),
        -Map.fetch!(origins, Map.get(interval, :origin)), interval.sealed_at}
     end)
-    kept = Enum.reject(pending, &(&1.id == dropped.id))
+    index = Enum.find_index(pending, &(&1.id == dropped.id))
 
-    # The dropped packet may be between two survivors, or newer than both.
-    # Never let later coalescing bridge the now-omitted evidence range.
-    {dropped, Enum.map(kept, &%{&1 | mergeable: false})}
+    # An omitted range fences earlier survivors of that source only. A later
+    # survivor can still merge with subsequent adjacent evidence, and dropping
+    # measured work must not make independent fictional evidence unmergeable.
+    kept =
+      pending
+      |> Enum.with_index()
+      |> Enum.reject(fn {interval, _} -> interval.id == dropped.id end)
+      |> Enum.map(fn {interval, i} ->
+        if i < index and Map.get(interval, :origin) == Map.get(dropped, :origin),
+          do: %{interval | mergeable: false},
+          else: interval
+      end)
+
+    {dropped, kept}
   end
 
   # A terminal observation is rarer and more useful for resolving an outcome

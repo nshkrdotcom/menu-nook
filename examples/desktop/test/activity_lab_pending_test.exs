@@ -89,6 +89,18 @@ if Mix.target() == :host do
       assert :separate = Pending.merge(interval([row(1)], %{origin: :simulated}), interval([row(2)], %{origin: :measured}))
     end
 
+    test "eviction fences earlier same-source survivors, not independent or later work" do
+      a = interval([row(1)], %{id: "a", origin: :simulated, evidence_class: :transition, sealed_at: 1})
+      b = interval([row(2)], %{id: "b", origin: :simulated, evidence_class: :motion, sealed_at: 2})
+      c = interval([row(3)], %{id: "c", origin: :simulated, evidence_class: :transition, sealed_at: 3})
+      assert {^b, [before, after_gap]} = Pending.evict([a, b, c])
+      refute before.mergeable
+      assert after_gap.mergeable
+
+      measured = %{b | origin: :measured}
+      assert {^measured, [^a, ^c]} = Pending.evict([a, measured, c])
+    end
+
     test "omitted material ranges never span unrelated earlier context or holes" do
       context = row(1, %{origin: :measured, recording: "real", kind: :window})
       interval = interval([context, row(3), row(4), row(8)])
