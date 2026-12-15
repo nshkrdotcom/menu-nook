@@ -77,19 +77,16 @@ if Mix.target() == :host do
       assert :separate = Pending.merge(interval([row(1, %{last_seq: 2})]), interval([row(2)]))
     end
 
-    test "only fictional material stays open across a known measured exclusion" do
+    test "source clocks stay independent at measured focus and intentional exclusion" do
       gap = row(2, %{origin: :measured, recording: "real", kind: :gap, reason: "excluded_context"})
-      context = row(1, %{origin: :measured, recording: "real", kind: :window})
-      edit = row(1)
-      assert Pending.carry_exclusion?([edit, context], gap)
-      assert Pending.exclusion_rows([edit, context, gap]) == [edit, gap]
-      refute Pending.carry_exclusion?([edit, %{context | kind: :mouse}], gap)
-      refute Pending.carry_exclusion?([edit], %{gap | reason: "queue_loss"})
-      refute Pending.carry_exclusion?([edit], %{gap | origin: :simulated})
-      refute Pending.carry_exclusion?([context], gap)
-      unknown = %{gap | reason: "queue_loss"}
-      refute Pending.carry_exclusion?([edit, unknown], gap)
-      assert Pending.exclusion_rows([unknown, edit, gap]) == [unknown, edit, gap]
+      assert Pending.boundary_origins(gap) == [:measured]
+      assert Pending.coverage_boundary?(gap)
+      assert Pending.boundary_origins(%{gap | kind: :focus}) == [:measured]
+      refute Pending.coverage_boundary?(%{gap | kind: :focus})
+      assert Pending.boundary_origins(%{gap | reason: "queue_loss"}) == [:measured, :simulated]
+      assert Pending.boundary_origins(%{gap | kind: :clock}) == [:measured, :simulated]
+      assert Pending.boundary_origins(%{gap | origin: :simulated}) == [:simulated]
+      assert :separate = Pending.merge(interval([row(1)], %{origin: :simulated}), interval([row(2)], %{origin: :measured}))
     end
 
     test "omitted material ranges never span unrelated earlier context or holes" do

@@ -14,6 +14,12 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   @terminal_history 32
   @pending_age 120_000
   @marks [:useful, :wrong, :unsupported, :disclosure, :unclear]
+  @origin_counts %{
+    candidate: %{measured: :candidate_measured, simulated: :candidate_simulated},
+    reserved: %{measured: :reserved_measured, simulated: :reserved_simulated},
+    published: %{measured: :published_measured, simulated: :published_simulated},
+    queue_evicted: %{measured: :evicted_measured, simulated: :evicted_simulated}
+  }
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
   def credit(kind), do: GenServer.call(__MODULE__, {:credit, kind})
@@ -63,14 +69,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       to_us: nil,
       revision: revision,
       subscribers: subscribers,
-      current: [],
-      opened: nil,
-      last_input: nil,
-      current_bytes: 0,
-      boundary: 0,
-      coverage: 0,
-      exclusion_open: false,
-      prior: nil,
+      lanes: %{measured: empty_lane(), simulated: empty_lane()},
       context: %{},
       context_bytes: 0,
       timeline: %{measured: [], simulated: []},
@@ -88,6 +87,12 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       last_busy: nil
     }
   end
+
+  defp empty_lane do
+    %{current: [], opened: nil, last_input: nil, bytes: 0, boundary: 0, coverage: 0, prior: nil}
+  end
+
+  defp put_lane(s, origin, lane), do: put_in(s, [:lanes, origin], lane)
 
   defp mono, do: System.monotonic_time(:microsecond)
   defp ms, do: System.monotonic_time(:millisecond)
@@ -381,7 +386,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   def handle_cast({:playback_finished, pid, run, reason}, %{run: run, mode: :playback} = s) do
     if producer?(:replay, pid) do
       next =
-        seal(s, :playback_end)
+        seal_all(s, :playback_end)
         |> complete_playback(reason)
         |> dispatch()
         |> report()
@@ -401,11 +406,15 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     s = refresh(s)
 
     s =
-      cond do
-        s.opened && mono() - s.opened >= @continuous -> seal(s, :continuous)
-        s.last_input && mono() - s.last_input >= @quiet -> seal(s, :quiet)
-        true -> s
-      end
+      Enum.reduce([:measured, :simulated], s, fn origin, acc ->
+        lane = acc.lanes[origin]
+
+        cond do
+          lane.opened && mono() - lane.opened >= @continuous -> seal(acc, origin, :continuous)
+          lane.last_input && mono() - lane.last_input >= @quiet -> seal(acc, origin, :quiet)
+          true -> acc
+        end
+      end)
 
     {:noreply, s |> prune() |> dispatch() |> report()}
   end
@@ -465,8 +474,10 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       s = prepare_context(s, row)
       s = append_row(s, row)
 
-      if s.current_bytes >= 262_144 or mono() - s.opened >= @continuous,
-        do: seal(s, :budget),
+      lane = s.lanes[row.origin]
+
+      if lane.bytes >= 131_072 or mono() - lane.opened >= @continuous,
+        do: seal(s, row.origin, :budget),
         else: s
     else
       bump(s, :invalid_observation)
@@ -511,27 +522,28 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
 
   defp remember_context(s, _), do: s
 
-  defp seal(%{current: []} = s, _), do: %{s | exclusion_open: false}
+  defp seal_all(s, reason) do
+    Enum.reduce([:measured, :simulated], s, &seal(&2, &1, reason))
+  end
 
-  defp seal(s, reason) do
-    rows = Enum.reverse(s.current)
-    selected = if s.exclusion_open, do: Lab.Pending.exclusion_rows(rows), else: rows
-    next = %{
+  defp seal(s, origin, reason) do
+    lane = s.lanes[origin]
+    rows = Enum.reverse(lane.current)
+
+    if rows == [] do
       s
-      | current: [],
-        opened: nil,
-        last_input: nil,
-        current_bytes: 0,
-        exclusion_open: false,
-        revision: s.revision + 1
-    }
-
-    next = bump(next, :measured_context_only_rows, length(rows) - length(selected))
-
-    if Enum.any?(selected, &Core.material?/1) do
-      select_intervals(next, selected, reason)
     else
-      bump(next, :idle_or_focus_only)
+      next =
+        s
+        |> put_lane(origin, %{lane | current: [], opened: nil, last_input: nil, bytes: 0})
+        |> Map.update!(:revision, &(&1 + 1))
+
+      if Enum.any?(rows, &Core.material?/1) do
+        select_intervals(next, origin, rows, reason)
+      else
+        next = if origin == :measured, do: bump(next, :measured_context_only_rows, length(rows)), else: next
+        bump(next, :idle_or_focus_only)
+      end
     end
   end
 
@@ -626,6 +638,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     )
     |> count_settlement(status, interval.evidence_class)
     |> count_material_settlement(status, interval)
+    |> count_origin(status, interval.origin)
     |> count_publication(answer)
     |> prune()
   end
@@ -643,6 +656,13 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   defp count_settlement(s, :published, :interaction), do: bump(s, :published_interaction)
   defp count_settlement(s, :published, :transition), do: bump(s, :published_transition)
   defp count_settlement(s, _, _), do: s
+
+  defp count_origin(s, stage, origin) do
+    case get_in(@origin_counts, [stage, origin]) do
+      nil -> s
+      key -> bump(s, key)
+    end
+  end
 
   defp count_publication(s, nil), do: s
 
@@ -692,7 +712,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
 
   defp settle_prior(s, interval, answer) do
     cond do
-      not Lab.Pending.same_coverage?(interval, s.coverage) ->
+      not Lab.Pending.same_coverage?(interval, s.lanes[interval.origin].coverage) ->
         bump(s, :prior_boundary_rejected)
 
       not categorical_claims?(answer) ->
@@ -708,7 +728,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
           }
         }
 
-        %{s | prior: prior}
+        put_in(s, [:lanes, interval.origin, :prior], prior)
     end
   end
 
@@ -736,7 +756,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     context = s.context |> Enum.filter(fn {_, r} -> r.utc_us >= cutoff end) |> Map.new()
 
     reserved =
-      :erlang.external_size({s.current, context, timeline, s.pending, s.running, s.omissions})
+      :erlang.external_size({s.lanes, context, timeline, s.pending, s.running, s.omissions})
 
     {kept, _} =
       Enum.reduce(history, {[], reserved}, fn entry, {acc, used} ->
@@ -747,14 +767,17 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
           else: {[entry | acc], used + size}
       end)
 
-    prior = if s.prior && now - s.prior.at < @pending_age, do: s.prior, else: nil
+    lanes = Map.new(s.lanes, fn {origin, lane} ->
+      prior = if lane.prior && now - lane.prior.at < @pending_age, do: lane.prior, else: nil
+      {origin, %{lane | prior: prior}}
+    end)
 
     %{
       s
       | history: kept |> Enum.reverse() |> Enum.sort_by(& &1.settled_at, :desc),
         timeline: timeline,
         context: context,
-        prior: prior,
+        lanes: lanes,
         context_bytes: :erlang.external_size(context)
     }
   end
@@ -861,7 +884,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       pending: length(s.pending),
       running: if(s.running, do: s.running.id),
       oldest_wait_ms: oldest_wait(s.pending),
-      context_bytes: s.current_bytes + s.context_bytes,
+      context_bytes: s.lanes.measured.bytes + s.lanes.simulated.bytes + s.context_bytes,
       counts: s.counts,
       last_summary: s.last_summary,
       sampled_at_ms: System.system_time(:millisecond)
@@ -929,29 +952,15 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
 
   defp prepare_context(s, row) do
     s = recording_boundary(s, row)
-
-    s =
-      if s.exclusion_open and Lab.Pending.measured_material?(row),
-        do: seal(s, :excluded_context),
-        else: s
-
     s = if Core.boundary?(row), do: advance_boundary(s, row), else: s
     remember_context(s, row)
   end
 
   defp recording_boundary(s, %{origin: :measured, recording: recording}) do
     if s.measured_recording && s.measured_recording != recording do
-      s = seal(s, :recording_boundary)
-
-      %{
-        s
-        | measured_recording: recording,
-          context: %{},
-          context_bytes: 0,
-          prior: nil,
-          boundary: s.boundary + 1,
-          coverage: s.coverage + 1
-      }
+      s = seal_all(s, :recording_boundary)
+      s = Enum.reduce([:measured, :simulated], s, &fence(&2, &1, true))
+      %{s | measured_recording: recording, context: %{}, context_bytes: 0}
     else
       %{s | measured_recording: recording}
     end
@@ -959,48 +968,51 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
 
   defp recording_boundary(s, _), do: s
 
+  defp fence(s, origin, coverage?) do
+    lane = s.lanes[origin]
+    lane = %{lane | boundary: lane.boundary + 1}
+    lane = if coverage?, do: %{lane | coverage: lane.coverage + 1, prior: nil}, else: lane
+    put_lane(s, origin, lane)
+  end
+
   defp advance_boundary(s, row) do
-    # Exclusions still invalidate measured context and prior on every fence.
-    # Do not close a fictional-only candidate merely because another excluded
-    # real callback arrived. A real material observation, unknown gap, clock,
-    # focus or baseline boundary still closes it before admitting that row.
+    origins = Lab.Pending.boundary_origins(row)
     s =
-      if Lab.Pending.carry_exclusion?(s.current, row),
-        do: bump(s, :exclusion_deferrals),
-        else: seal(s, Lab.Pending.boundary_reason(row))
+      if origins == [:measured] and Enum.any?(s.lanes.simulated.current, &Core.material?/1),
+        do: bump(s, :measured_boundary_deferrals),
+        else: s
 
-    s = %{s | boundary: s.boundary + 1, exclusion_open: Lab.Pending.known_exclusion?(row)}
+    coverage? = Lab.Pending.coverage_boundary?(row)
 
-    if row.kind in [:gap, :clock, :baseline_begin, :baseline_partial],
-      do: %{s | context: %{}, context_bytes: 0, prior: nil, coverage: s.coverage + 1},
+    s = Enum.reduce(origins, s, fn origin, acc ->
+      acc |> seal(origin, Lab.Pending.boundary_reason(row)) |> fence(origin, coverage?)
+    end)
+
+    if coverage? and row.origin == :measured,
+      do: %{s | context: %{}, context_bytes: 0},
       else: s
   end
 
   defp append_row(s, row) do
-    old = List.first(s.current)
-    current = Core.append(s.current, row)
+    lane = s.lanes[row.origin]
+    old = List.first(lane.current)
+    current = Core.append(lane.current, row)
     timeline = Map.update!(s.timeline, row.origin, &Core.append(&1, row))
     head = hd(current)
     merged = merged_movement?(old, head)
     delta = :erlang.external_size(head) - if(merged, do: :erlang.external_size(old), else: 0)
 
-    s = %{
-      s
-      | current: current,
-        timeline: timeline,
-        current_bytes: max(0, s.current_bytes + delta),
-        opened: s.opened || mono(),
-        last_input: if(Core.material?(row), do: mono(), else: s.last_input),
-        revision: s.revision + 1
+    lane = %{lane |
+      current: current,
+      bytes: max(0, lane.bytes + delta),
+      opened: lane.opened || mono(),
+      last_input: if(Core.material?(row), do: mono(), else: lane.last_input)
     }
 
-    s =
-      bump(
-        s,
-        if(row.origin == :measured, do: :measured_read, else: :simulated_read),
-        Map.get(row, :count, 1)
-      )
+    s = put_lane(s, row.origin, lane)
+    s = %{s | timeline: timeline, revision: s.revision + 1}
 
+    s = bump(s, if(row.origin == :measured, do: :measured_read, else: :simulated_read), Map.get(row, :count, 1))
     if merged, do: bump(s, :movement_reduced), else: s
   end
 
@@ -1040,28 +1052,30 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     end)
   end
 
-  defp select_intervals(s, rows, reason) do
-    earlier = earlier_context(s.context, rows)
-    prior = if s.prior && ms() - s.prior.at < @pending_age, do: s.prior.summary, else: nil
+  defp select_intervals(s, origin, rows, reason) do
+    lane = s.lanes[origin]
+    earlier = if origin == :measured, do: earlier_context(s.context, rows), else: []
+    prior = if lane.prior && ms() - lane.prior.at < @pending_age, do: lane.prior.summary, else: nil
     {packets, omitted} = Core.packets(earlier ++ rows, prior)
 
     next =
       Enum.reduce(packets, add_omissions(s, omitted), fn packet, acc ->
-        enqueue_interval(acc, packet, reason, omitted == [])
+        enqueue_interval(acc, origin, packet, reason, omitted == [])
       end)
 
-    if omitted == [], do: next, else: %{next | boundary: next.boundary + 1}
+    if omitted == [], do: next, else: fence(next, origin, true)
   end
 
-  defp enqueue_interval(s, packet, reason, mergeable) do
+  defp enqueue_interval(s, origin, packet, reason, mergeable) do
     if Enum.any?(Map.values(packet.rows), &Core.material?/1) do
       interval = %{
         id: H.id(),
         packet: packet,
         evidence_class: Lab.Pending.evidence_class(packet),
         reason: reason,
-        boundary: s.boundary,
-        coverage: s.coverage,
+        origin: origin,
+        boundary: s.lanes[origin].boundary,
+        coverage: s.lanes[origin].coverage,
         mergeable: mergeable,
         sealed_at: ms(),
         issued_at: nil,
@@ -1076,6 +1090,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
       s =
         s
         |> count_candidate(interval.evidence_class)
+        |> count_origin(:candidate, origin)
         |> bump(:candidate_material_rows, Lab.Pending.material_count(packet))
         |> bump(:candidate_completion_pairs, if(Core.complete_operation?(packet), do: 1, else: 0))
 
@@ -1103,19 +1118,23 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
   defp count_candidate(s, :motion), do: bump(s, :candidate_motion)
 
   defp admit_pending(s, interval) do
-    case Enum.split(s.pending, -1) do
-      {prefix, [last]} when last.id != s.last_busy ->
-        merge_pending(s, prefix, last, interval)
+    # Only the latest pending packet of this source is adjacent in its own
+    # receipt order. Intervening packets of the other origin are independent.
+    # Keep its original FIFO slot and deadline; eviction fences both survivors.
+    case Enum.find_index(Enum.reverse(s.pending), &(&1.origin == interval.origin)) do
+      nil -> queue_pending(s, interval)
+      offset ->
+        index = length(s.pending) - 1 - offset
+        last = Enum.at(s.pending, index)
 
-      _ ->
-        queue_pending(s, interval)
-    end
-  end
-
-  defp merge_pending(s, prefix, last, interval) do
-    case Lab.Pending.merge(last, interval) do
-      {:ok, packet} -> coalesce_pending(s, prefix, last, packet)
-      :separate -> queue_pending(s, interval)
+        if last.id == s.last_busy do
+          queue_pending(s, interval)
+        else
+          case Lab.Pending.merge(last, interval) do
+            {:ok, packet} -> coalesce_pending(s, index, last, packet)
+            :separate -> queue_pending(s, interval)
+          end
+        end
     end
   end
 
@@ -1133,7 +1152,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     limit_pending(bump(s, :sealed), s.pending ++ [interval])
   end
 
-  defp coalesce_pending(s, prefix, last, packet) do
+  defp coalesce_pending(s, index, last, packet) do
     merged = %{
       last
       | packet: packet,
@@ -1145,7 +1164,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
     }
 
     trace(s, merged, :selected, :coalesced)
-    bump(%{s | pending: prefix ++ [merged]}, :coalesced)
+    bump(%{s | pending: List.replace_at(s.pending, index, merged)}, :coalesced)
   end
 
   defp limit_pending(s, pending) when length(pending) > 2 do
@@ -1174,6 +1193,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Session do
 
     %{s | running: issued, pending: rest, status: :model_running, last_busy: nil}
     |> bump(:reserved)
+    |> count_origin(:reserved, interval.origin)
     |> bump(:reserved_material_rows, Lab.Pending.material_count(interval.packet))
     |> bump(:reserved_completion_pairs, if(Core.complete_operation?(interval.packet), do: 1, else: 0))
     |> bump(:reserved_scope_offered, scope.included)

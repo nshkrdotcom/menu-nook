@@ -38,7 +38,14 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Pending do
   # Keep the two strongest pending packets. Within a class retain freshness;
   # dispatch still follows the existing FIFO order of the survivors.
   def evict(pending) do
-    dropped = Enum.min_by(pending, &{rank(&1.evidence_class), terminal_weight(&1.packet), &1.sealed_at})
+    origins = Enum.frequencies_by(pending, &Map.get(&1, :origin))
+
+    dropped = Enum.min_by(pending, fn interval ->
+      # Preserve both sources when evidence rank and terminal value are equal.
+      # This does not put motion ahead of a terminal operation.
+      {rank(interval.evidence_class), terminal_weight(interval.packet),
+       -Map.fetch!(origins, Map.get(interval, :origin)), interval.sealed_at}
+    end)
     kept = Enum.reject(pending, &(&1.id == dropped.id))
 
     # The dropped packet may be between two survivors, or newer than both.
@@ -58,25 +65,18 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Pending do
     end
   end
 
-  # Known intentional exclusion is not unknown loss. It is still a measured
-  # coverage fence. Only fictional work can stay open across such markers;
-  # measured material always seals before the fence and never follows it in
-  # the same candidate. The complete private timeline is independent.
-  def known_exclusion?(%{origin: :measured, kind: :gap, reason: "excluded_context"}), do: true
-  def known_exclusion?(_), do: false
+  # A measured focus/intentional exclusion is not a fictional source fence.
+  # Unknown measured loss/clock changes stay conservative across both lanes.
+  def boundary_origins(%{origin: :measured, kind: :gap, reason: "excluded_context"}),
+    do: [:measured]
 
-  def carry_exclusion?(rows, row) do
-    known_exclusion?(row) and
-      Enum.any?(rows, &(&1.origin == :simulated and Core.material?(&1))) and
-      not Enum.any?(rows, &measured_material?/1) and
-      not Enum.any?(rows, &(Core.boundary?(&1) and not known_exclusion?(&1)))
-  end
+  def boundary_origins(%{origin: :measured, kind: kind})
+      when kind in [:gap, :clock, :baseline_partial],
+      do: [:measured, :simulated]
 
-  def measured_material?(row), do: row.origin == :measured and Core.material?(row)
+  def boundary_origins(%{origin: origin}), do: [origin]
 
-  def exclusion_rows(rows) do
-    Enum.filter(rows, &(&1.origin == :simulated or Core.boundary?(&1)))
-  end
+  def coverage_boundary?(row), do: row.kind in [:gap, :clock, :baseline_begin, :baseline_partial]
 
   def material_count(packet), do: Enum.count(packet_rows(packet), &Core.material?/1)
 
@@ -122,6 +122,7 @@ defmodule NookDesktop.JarvisHost.ActivityLab.Pending do
 
   defp compatible?(left, right) do
     left.mergeable and right.mergeable and is_nil(left.issued_at) and is_nil(right.issued_at) and
+      Map.get(left, :origin) == Map.get(right, :origin) and
       left.boundary == right.boundary and same_coverage?(left, right.coverage) and
       left.expectation == right.expectation and left.packet.prior == right.packet.prior and
       not Enum.any?(packet_rows(left.packet) ++ packet_rows(right.packet), &barrier?/1)

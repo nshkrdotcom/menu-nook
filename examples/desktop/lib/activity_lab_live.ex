@@ -245,7 +245,9 @@ if Mix.target() == :host do
               <div><dt>Published refs: offered / withheld / cited</dt><dd>{@view.counts[:published_scope_offered] || 0} / {@view.counts[:published_scope_withheld] || 0} / {@view.counts[:published_cited_refs] || 0}</dd></div>
               <div><dt>Packets containing terminal pairs: candidate / reserved / published</dt><dd>{@view.counts[:candidate_completion_pairs] || 0} / {@view.counts[:reserved_completion_pairs] || 0} / {@view.counts[:published_completion_pairs] || 0}</dd></div>
               <div><dt>Published completed-stage / observed-outcome claims</dt><dd>{@view.counts[:published_completed_claims] || 0} / {@view.counts[:published_observed_outcomes] || 0}</dd></div>
-              <div><dt>Fictional-only closures avoided at measured exclusions</dt><dd>{@view.counts[:exclusion_deferrals] || 0}</dd></div>
+              <div><dt>Measured boundaries that did not interrupt fictional work</dt><dd>{@view.counts[:measured_boundary_deferrals] || 0}</dd></div>
+              <div><dt>Measured candidates / reserved / published / evicted</dt><dd>{@view.counts[:candidate_measured] || 0} / {@view.counts[:reserved_measured] || 0} / {@view.counts[:published_measured] || 0} / {@view.counts[:evicted_measured] || 0}</dd></div>
+              <div><dt>Fictional candidates / reserved / published / evicted</dt><dd>{@view.counts[:candidate_simulated] || 0} / {@view.counts[:reserved_simulated] || 0} / {@view.counts[:published_simulated] || 0} / {@view.counts[:evicted_simulated] || 0}</dd></div>
               <div><dt>Published transitions / interactions / motion</dt><dd>{@view.counts[:published_transition] || 0} / {@view.counts[:published_interaction] || 0} / {@view.counts[:published_motion] || 0}</dd></div>
               <div><dt>Published with supported claims / abstentions</dt><dd>{@view.counts[:published_with_claims] || 0} / {@view.counts[:published_abstention] || 0}</dd></div>
               <div><dt>Missed transitions / interactions / motion</dt><dd>{@view.counts[:evicted_transition] || 0} / {@view.counts[:evicted_interaction] || 0} / {@view.counts[:evicted_motion] || 0}</dd></div>
