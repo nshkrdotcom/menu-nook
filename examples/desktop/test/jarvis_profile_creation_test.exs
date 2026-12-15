@@ -397,15 +397,38 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       |> Enum.frequencies_by(&{&1["status"], &1["reason"], &1["count"]})
     end
 
+    defp report_lab_attempts do
+      snapshot = Jarvis.Diagnostics.snapshot(1024)
+
+      events =
+        snapshot
+        |> Map.get("events", [])
+        |> Enum.filter(&(&1["event"] == "activity_lab" and lab_attempt_stage?(&1)))
+        |> Enum.take(-80)
+
+      summary = Map.take(snapshot, ~w(available last_seq overwritten snapshot_gaps))
+      IO.puts("Activity Lab attempt trace: " <> JSON.encode!(Map.put(summary, "events", events)))
+    end
+
+    defp lab_attempt_stage?(row) do
+      row["stage"] in ~w(context_metadata context_budget provider_start provider_result provider_exception issued returned uncertain validated settled)
+    end
+
+    defp lab_waiting?(view, deadline) do
+      System.monotonic_time(:millisecond) < deadline and
+        not Enum.any?(view.history, &(&1.status == :model_quarantined))
+    end
+
     defp await_lab(token, deadline) do
       assert {:ok, view} = H.ActivityLab.Session.snapshot(token)
 
       case Enum.find(view.history, &(&1.status == :published and not is_nil(&1.answer))) do
         nil ->
-          if System.monotonic_time(:millisecond) < deadline do
+          if lab_waiting?(view, deadline) do
             Process.sleep(250)
             await_lab(token, deadline)
           else
+            report_lab_attempts()
             statuses = Enum.frequencies_by(view.history, & &1.status)
 
             flunk(
@@ -414,6 +437,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
           end
 
         entry ->
+          report_lab_attempts()
           entry
       end
     end
