@@ -46,7 +46,7 @@ The tray reads Win32 events and contacts enrolled providers. Providers run in th
 
 Provider actions require a per-provider bearer token. The local console trusts other processes on the same machine. The packaged BEAM runs with `RELEASE_DISTRIBUTION=none` and needs no EPMD or inbound firewall rule. Paired inference uses the configured local model without cloud fallback.
 
-Menu Nook Control (`--control`) checks the executable path and listener PID before stopping a process. The capture pipe uses an owner-only DACL, `PIPE_REJECT_REMOTE_CLIENTS` and `FILE_FLAG_FIRST_PIPE_INSTANCE` on its first slot. For signed builds, configure the development signer before running `build.ps1`. The build calls `scripts/sign.ps1` after linking.
+Menu Nook Control (`--control`) checks the executable path and listener PID before stopping a process. The capture pipe uses an owner-only DACL, `PIPE_REJECT_REMOTE_CLIENTS` and `FILE_FLAG_FIRST_PIPE_INSTANCE` on its first slot.
 
 ## Quick start
 
@@ -63,6 +63,8 @@ Run these commands in PowerShell from the repository root. The native tray needs
 .\build.ps1
 .\scripts\install.ps1 -Start
 ```
+
+If you need a signed build or Windows blocks the executable, see [Windows signing and troubleshooting](docs/windows-signing.md).
 
 After installation, search **Menu Nook** in Windows Start to reopen the tray icon after choosing **Exit**. You can pin the shortcut for quicker access.
 
