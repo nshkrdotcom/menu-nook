@@ -25,6 +25,9 @@ check the diff, links and formatting.
 
 ## Signed Windows release builds
 
+Apply only the steps needed to build, sign or install a Windows release on
+this workstation. Check policy only when Windows blocks a binary.
+
 - On this workstation, Smart App Control is Off. The separate App Control for
   Business (WDAC) policy `PersonalAppControl` enforces user-mode code integrity
   with Intelligent Security Graph reputation and an allow rule for
