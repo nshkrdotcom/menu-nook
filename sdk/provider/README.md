@@ -4,18 +4,17 @@
 
 # Nook Provider (`nook_provider`)
 
-The reusable Elixir/OTP SDK for exposing independent BEAM applications to **Menu Nook** over local IPv4 loopback HTTP, WebSocket push, and the owner-only Windows Named Pipe capture stream.
+Use this Elixir library to show application status and actions in the Windows tray. Your application runs under its own supervisor and can keep running when Menu Nook closes.
 
-`nook_provider` keeps your BEAM completely decoupled from the native Windows tray: closing or restarting Menu Nook never interrupts your OTP supervision tree, and your application runs normally even when Menu Nook is not installed.
+## Choose an interface
 
-## Features
+| Interface | What your application does |
+| --- | --- |
+| HTTP | `Nook.Provider` serves bearer-authenticated `GET /nook/v1/views` and `POST /nook/v1/actions` through Plug and Bandit on `127.0.0.1`. The router adds VM uptime, PID, process count and memory use. |
+| WebSocket | `Nook.Provider.Socket` upgrades `GET /nook/v1/stream`. Call `Nook.Provider.notify/4` to send a notification or `Nook.Provider.push_view/1` to request a refresh. |
+| Optional Windows capture | `Nook.CapturePipe` reads framed batches from `\\.\pipe\menu-nook-capture` through Erlang's `:file` module. This owner-only stream may contain sensitive input. |
 
-- **Provider HTTP/JSON Adapter (`Nook.Provider`, `Nook.Provider.Router`)**: Runs a minimal, loopback-only Bandit/Plug server (`127.0.0.1`) serving `GET /nook/v1/views` and `POST /nook/v1/actions` with Bearer token authentication and automatic BEAM runtime health reporting (`app | PID | Uptime | Procs | MB`).
-- **Live Push Notifications (`Nook.Provider.Socket`)**: Upgrades `GET /nook/v1/stream` to a WebSocket so any Elixir process can call `Nook.Provider.notify/4` or `Nook.Provider.push_view/1`.
-- **Windows Named Pipe Capture Consumer (`Nook.CapturePipe`)**: Connects to Menu Nook's owner-only local Named Pipe (`\\.\pipe\menu-nook-capture`) using Erlang's built-in `:file` module (zero NIFs) and delivers framed `capture_batch` events to `handle_capture/1`.
-- **Failure Containment**: Port-bind failures or missing credentials log a warning and disable the integration without crashing your domain supervision tree.
-
-## Usage
+## Register a provider
 
 Implement the `Nook.Provider` behaviour in your application module:
 
@@ -39,7 +38,7 @@ defmodule MyApp.Nook do
 end
 ```
 
-Add `Nook.Provider` (and optionally `Nook.CapturePipe`) to your supervision tree:
+Add the provider to your supervision tree. Set `NOOK_TOKEN` before starting the application.
 
 ```elixir
 children = [
@@ -47,11 +46,18 @@ children = [
    handler: MyApp.Nook,
    instance: "my-app",
    port: 43129,
-   token: System.fetch_env!("NOOK_TOKEN")},
-  {Nook.CapturePipe, handler: MyApp.Nook}
+   token: System.fetch_env!("NOOK_TOKEN")}
 ]
 ```
 
+Use the same instance, port and token in a free [tray configuration slot](../../README.md#provider-framework). Restart the tray and choose **Send ping**. The example acknowledges the action without changing state. If the adapter cannot bind its port, check the provider warning and select an unused port. `System.fetch_env!/1` raises during configuration if the token is missing.
+
+## Receive capture batches
+
+Only enable capture for a trusted handler. Implement `handle_capture/1` on the handler module and return `:ok`. Then add `{Nook.CapturePipe, handler: MyApp.Nook}` as a separate child. The callback receives decoded `capture_batch` maps. Keep raw input out of logs.
+
+See the [provider protocol](../../protocol/provider-v1.md), [read-only example](../../examples/status) and [desktop example](../../examples/desktop).
+
 ## License
 
-MIT License — Copyright (c) 2026 nshkrdotcom. See [LICENSE](LICENSE) for details.
+MIT - Copyright (c) 2026 nshkrdotcom. See [LICENSE](LICENSE).

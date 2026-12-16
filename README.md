@@ -10,69 +10,54 @@
 # Menu Nook
 
 > [!WARNING]
-> **Experimental Software — Full Desktop Activity Capture Notice**
+> **The tray captures keyboard and mouse activity across applications.** Passwords, tokens and private text can appear in captured input. Menu Nook does not redact them. Use this experimental software only on a trusted, single-user Windows machine.
 >
-> Menu Nook is an **experimental**, local-first desktop assistant and telemetry prototype intended solely for personal development on a trusted machine:
-> - **Full system-wide capture**: While running, `menu-nook.exe` captures **all** system-wide keyboard input (including modifier chords), mouse clicks/wheels/movement, active application paths, window titles, window/monitor geometry, and session/power/display events.
-> - **No PII or password redaction yet**: Passwords, tokens, and private text typed into any application are **not** filtered or redacted at this stage.
-> - **Unencrypted local IPC**: Raw capture events are streamed **unencrypted** as framed JSON over an owner-only local Windows Named Pipe (`\\.\pipe\menu-nook-capture`) directly into connected local BEAM providers (such as `examples/desktop`).
-> - **Volatile RAM only**: Capture data is kept in bounded in-memory buffers only — nothing is written to disk or transmitted off-machine by default. Do not run on shared, managed, or untrusted systems.
+> The diagnostics buffer lives in memory. A paired installation also writes a private journal and a separate replay database to disk. Observation can start automatically when you sign in or unlock the desktop. Read [what gets stored](#what-gets-stored) before installing.
 
-A lightweight, native x64 Windows system tray client for independent local applications — with built-in folder watching, local in-memory desktop capture, and a language-neutral HTTP provider protocol (shipping with an Elixir/OTP SDK).
+Menu Nook puts folder notifications, application status and local actions in the Windows tray. The tray is a native x64 C17 application. You can run it alone, connect your own application over loopback HTTP or install the Elixir dashboard.
 
-- **Tiny native footprint**: Pure C17 / Win32 (`~265 KB` `.exe`, zero Electron/Qt/WebView2).
-- **100% decoupled**: Menu Nook never spawns, supervises, or kills your background apps. Close or restart Nook and your providers keep running untouched.
-- **Zero-cruft extensibility**: Providers expose views, runtime health, and named actions over `127.0.0.1` HTTP/JSON — update or restart a provider without rebuilding Nook.
+| To do this | Start here |
+| --- | --- |
+| Watch a folder or inspect recent input | [Native tray](#quick-start) |
+| Inspect the live event stream in a browser | [Generic Desktop Lab](#desktop-lab-example) |
+| Review tasks and their supporting evidence | [Paired Jarvis journal](#paired-jarvis-journal) and [signed release](#build-a-signed-pair) |
+| Add a provider | [Enrollment](#provider-framework) and [Elixir SDK](sdk/provider) |
 
----
+## What gets stored
 
-## Architecture & Security Boundaries
+| Channel | Data | Retention |
+| --- | --- | --- |
+| [Diagnostics](#local-in-memory-capture) | Keyboard events, mouse input, application paths, titles, window geometry and system events | Bounded tray and dashboard buffers in memory. Connected consumers receive unencrypted JSON over an owner-only local pipe. |
+| [Paired journal](#paired-jarvis-journal) | Supported commands, status changes, source evidence and task revisions | Private profile on disk. Foreground samples stay in memory. |
+| [Activity Lab](#paired-activity-lab-experiment) | Mouse reports, window titles, geometry and changes to the desktop | Separate private replay database. Fictional typing and interpretation sessions stay in memory. |
 
-Menu Nook separates the native Windows desktop surface from independent Elixir/OTP applications across explicit local IPC seams:
+Clearing the dashboard buffer leaves the journal and replay database intact. Clipboard previews require a separate setting and pipe. Keep private profiles, replay files and backups out of source archives.
 
-```text
-Interactive Windows 11 Session (Single-User Trust Boundary)
-│
-├── menu-nook.exe (Signed C17 / Win32)
-│   ├── Tray Mode (default)
-│   │   ├── Raw Input + WinEvent + WTS capture ──► Fixed RAM ring (4,096 events / 256 contexts)
-│   │   ├── Named Pipe Server (\\.\pipe\menu-nook-capture, up to 4 concurrent local readers)
-│   │   └── WinHTTP Client (127.0.0.1 HTTP/JSON views & actions + receive-only push WS)
-│   └── Control Mode (--control, <20 ms native Win32 dialog)
-│       └── Independent Start/Stop for Tray & Dashboard (GetExtendedTcpTable PID verification)
-│
-├── Independent BEAM Providers (RELEASE_DISTRIBUTION=none, no EPMD, no firewall rules)
-│   ├── examples/desktop (nook_desktop)
-│   │   ├── Nook.CapturePipe ◄── \\.\pipe\menu-nook-capture (NDJSON framed stream)
-│   │   ├── Nook.Provider    ──► 127.0.0.1:43127 (Bearer-authenticated v1 API + push WS)
-│   │   └── LiveView Console ──► 127.0.0.1:47291 (real-time browser-local telemetry UI)
-│   ├── examples/status (nook_status)
-│   │   └── Nook.Provider    ──► 127.0.0.1:43128 (read-only multi-BEAM example)
-│   └── [Planned] jarvis (Single standalone BEAM release, separate Mix project)
-│       ├── Tier 0: Pure-Elixir Activity Aggregator (pipe → semantic episodes in ETS)
-│       ├── Tier 1: Local 16 GB GPU (`inference` + `ollixir`/`llama_cpp_sdk`, require_local: true)
-│       └── Tier 2: Cloud (`inference` / `codex_sdk` — sanitized :cloud_safe summaries only)
-```
+## How the processes communicate
 
-### Security Boundaries
-- **OS User SID & Owner-Only Pipe**: `\\.\pipe\menu-nook-capture` is created with an owner-only SDDL DACL (`D:(A;;GA;;;OW)`), `PIPE_REJECT_REMOTE_CLIENTS`, and `FILE_FLAG_FIRST_PIPE_INSTANCE` on slot 0 to prevent pipe-squatting.
-- **Loopback-Only HTTP/WS**: All provider endpoints (`43127`, `43128`, `47291`) bind strictly to `127.0.0.1` with `RELEASE_DISTRIBUTION=none` (no EPMD, no LAN exposure, no Windows Firewall rules). Provider actions require a 32–63 char per-provider Bearer token.
-- **Process Ownership Verification**: `menu-nook.exe --control` verifies the exact executable path (`QueryFullProcessImageNameW`) and TCP listener PID (`GetExtendedTcpTable`) before stopping either the tray or a BEAM release.
-- **Code Integrity**: Local builds auto-sign `out\menu-nook.exe` via `scripts/sign.ps1` using your Windows App Control for Business development certificate without weakening OS security policies.
-- **Planned Locality Gate (Jarvis)**: Future LLM routing enforces privacy by **endpoint locality** (`require_local: true` → `127.0.0.1` only for raw/`:local_only` context) rather than by library name.
+The tray reads Win32 events and contacts enrolled providers. Providers run in their own processes. The generic dashboard can stay up when the tray exits, though live capture stops. In a paired installation the tray starts the packaged provider and retries after an exit.
 
----
+| Interface | Default address | Purpose |
+| --- | --- | --- |
+| Capture pipe | `\\.\pipe\menu-nook-capture` | Up to four local readers. The pipe rejects remote clients and restricts access to the owner. |
+| Desktop provider | `127.0.0.1:43127` | Views, actions and WebSocket notifications |
+| Status provider | `127.0.0.1:43128` | Read-only uptime example |
+| Phoenix LiveView | `127.0.0.1:47291` | Diagnostics at `/` and paired reviews at `/jarvis` and `/activity-lab` |
 
-## Quick Start
+Provider actions require a per-provider bearer token. The local console trusts other processes on the same machine. The packaged BEAM runs with `RELEASE_DISTRIBUTION=none` and needs no EPMD or inbound firewall rule. Paired inference uses the configured local model without cloud fallback.
+
+Menu Nook Control (`--control`) checks the executable path and listener PID before stopping a process. The capture pipe uses an owner-only DACL, `PIPE_REJECT_REMOTE_CLIENTS` and `FILE_FLAG_FIRST_PIPE_INSTANCE` on its first slot. For signed builds, configure the development signer before running `build.ps1`. The build calls `scripts/sign.ps1` after linking.
+
+## Quick start
 
 ### Prerequisites
 - Windows 11 / 10 (x64)
 - Visual Studio 2022 Build Tools (MSVC x64 C/C++ tools + Windows SDK)
 - *(Optional, for Elixir providers)* Elixir 1.18+ and OTP 27+
 
-### Build & Run (Native Tray Only)
+### Build and run the tray
 
-No BEAM or Elixir installation is required to build or run Menu Nook.
+Run these commands in PowerShell from the repository root. The native tray needs no Elixir installation.
 
 ```powershell
 .\build.ps1
@@ -88,9 +73,9 @@ Or run directly from `out\`:
 ```
 
 Right-click the **Menu Nook** icon in your system tray (check the `^` overflow chevron if Windows hides it):
-- **Launch** — opens the target configured in `tray.ini` (defaults to Notepad).
-- **Capture (Local RAM)** — live in-memory desktop event capture and debug inspector.
-- **Exit** — cleanly shuts down the tray.
+- **Launch** - opens the target configured in `tray.ini` (defaults to Notepad).
+- **Capture (Local RAM)** - live in-memory desktop event capture and debug inspector.
+- **Exit** - cleanly shuts down the tray.
 
 Hover over the tray icon to see the live count of folder notifications received (Windows may coalesce rapid filesystem changes).
 
@@ -107,14 +92,14 @@ Menu Nook includes an event-driven desktop capture module (`src/capture.c`) back
 
 Clipboard contents are off by default. To allow a same-user consumer to read the latest text or file-path preview, set `clipboard_content=1` under `[capture]` in the installed `tray.ini` and restart the tray. The preview uses a separate owner-only pipe. The dashboard and regular capture pipe receive metadata only. See [clipboard capture](protocol/clipboard.md) for limits and access details.
 
-Right-click the tray → **Capture (Local RAM)** → **Inspect Memory Buffer...** to open the live debug inspector, pause/resume capture, or clear the buffer. Nothing leaves local RAM.
+Right-click the tray > **Capture (Local RAM)** > **Inspect Memory Buffer...** to open the live debug inspector, pause/resume capture, or clear the buffer. This control affects diagnostics only.
 
 ---
 
 ## Paired Activity Lab experiment
 
-The paired source implementation adds a separate WinSQLite3 recorder for real
-mouse reports and eligible top-level window notifications (including sampled
+The paired release uses a separate WinSQLite3 recorder for
+mouse reports and eligible top-level window notifications (including window state, display topology, sampled
 screen coordinates, raw flags, buttons/wheel, application/title, geometry,
 DPI, timestamps, incarnations and explicit gaps). It does not read, bridge or
 persist the generic in-memory keyboard ring. The private store is the profile's
@@ -123,7 +108,9 @@ rolling retention, a 128 GiB ceiling, 16 GiB free-space floor and 16 MiB bounded
 staging. Actual retention depends on rates and storage pressure. See
 [format 1](protocol/replay.md) and [J4](protocol/jarvis-j4.md).
 
-The existing paired provider starts a read-only cursor, deterministic fictional
+### Review a session
+
+The paired provider starts a read-only cursor, deterministic fictional
 typing source and bounded volatile interpretation session automatically. Open
 **Activity Lab** at `/activity-lab` on the existing loopback endpoint; browser
 connection is not required for acquisition or inference. Fictional events and
@@ -138,8 +125,10 @@ acknowledges a run, frame, revision and the newest result actually present in
 its rendered view. The content-free session report separates visibility,
 outstanding-frame age and exact published/acknowledged result revisions from
 inference outcomes. A hidden tab is not an inference failure.
-`scripts/inspect.ps1`
-shows first blocked stage and current progress; use `-History -From <UTC> -To
+
+### Inspect progress and delete replay data
+
+`scripts/inspect.ps1` shows first blocked stage and current progress; use `-History -From <UTC> -To
 <UTC> -Attempt <id>` for bounded saved inspection. History is two 64 MiB files
 with a 6 KiB/30-second rollup budget. `scripts/forget-replay.ps1 -ConfirmForgetAll`
 forgets the independent store with both processes stopped. To forget a selected
@@ -150,6 +139,8 @@ continuing to consume committed observations. Historical playback starts its 1x
 clock after reconstructing its baseline, and shows its terminal outcome separately
 from model settlement. Do not copy the store,
 WAL, private data or history into a source archive.
+
+### Check the local model and replay writer
 
 For current-format local-model qualification run
 `./scripts/qualify-jarvis-product.ps1` (no installation). It uses the exact
@@ -163,10 +154,7 @@ typed synthetic reports on a private desktop, not physical capture evidence.
 The clipboard-only elevated fixture writes a token-named synthetic diagnostic
 report; the interactive clipboard is never selected.
 
-This is source implementation, not an installed qualification. Commit/push Jarvis
-first, update `jarvis-pair.json` to its exact SHA, then build the matched signed
-pair and run the checks in 0753 and ITERATION. Existing baseline installs and
-long-term task/memory behavior are separate.
+These fixtures exercise individual components. Qualify the signed pair separately before drawing conclusions about installed capture or long-term memory. The release build uses the exact Jarvis commit in `jarvis-pair.json`.
 
 ## Provider Framework
 
@@ -181,13 +169,13 @@ Configure up to 8 independent providers using `[provider1]` through `[provider8]
 | `name` | No | Display name in the tray menu (defaults to `instance`). |
 | `instance` | Yes | Stable provider identifier (e.g. `desktop-example`). |
 | `port` | Yes | Local IPv4 loopback port (`127.0.0.1:<port>`). |
-| `token` | Yes | Bearer token (`32–63` chars, `[A-Za-z0-9_.-]`). |
+| `token` | Yes | Bearer token (`32-63` chars, `[A-Za-z0-9_.-]`). |
 | `desktop_context` | No | Set to `1` to allow user-triggered desktop snapshots. |
 | `desktop_hotkey` | No | Set to `1` to bind `Ctrl+Alt+N` to the first eligible provider. |
 | `console_cmd` | No | Command line launched by **Open Console...** in the provider's submenu. |
 
 Other `[launcher]` / `[watcher]` settings in `tray.ini`:
-- `watcher.folder` — absolute path to watch (defaults to the executable's directory).
+- `watcher.folder` - absolute path to watch (defaults to the executable's directory).
 
 Restart Nook to reload `tray.ini`, or click **Refresh integrations** to re-fetch provider views at any time.
 
@@ -212,12 +200,12 @@ Build the standalone Elixir release and install it alongside Menu Nook:
 .\scripts\install.ps1 -Demo -Generic -Start
 ```
 
-`-Demo` enrolls and starts the independent `desktop-example` release (detached, loopback-only, Erlang distribution disabled, no Windows Firewall rules). Right-click **Menu Nook** → **Desktop Lab (Elixir)** to:
+`-Demo` enrolls and starts the independent `desktop-example` release (detached, loopback-only, Erlang distribution disabled, no Windows Firewall rules). Right-click **Menu Nook** > **Desktop Lab (Elixir)** to:
 - View live BEAM PID, uptime, process count, and memory usage.
 - Run **Increment Elixir counter** or **Send desktop snapshot** (or press `Ctrl+Alt+N`).
 - Click **Open LiveView Dashboard...** to see capture events, browser-local timestamps, window titles, and gaps in delivery. The default address is `http://127.0.0.1:47291/`. Set `NOOK_LIVEVIEW_PORT` when starting the provider to change the port.
 - Click **Open Console...** to launch a live PowerShell + IEx session.
-- Exit and relaunch Nook — the BEAM stays running and keeps its state.
+- Exit and relaunch Nook - the BEAM stays running and keeps its state.
 
 ### Start and stop Menu Nook without a terminal
 
@@ -231,7 +219,7 @@ Click an app in the dashboard's **Top apps** panel to filter the event stream. *
 
 The **All** feed hides pointer movement by default. Toggle **Hide MOVE** to include it, or select **MOVE** to inspect movement alone. The event mix and totals always include movement. Key events show active modifiers in chords such as `Ctrl+Shift+P`.
 
-Closing the control window leaves both processes in their current state. After signing in again, use **Start both**. The installer recreates both Start Menu shortcuts from the repo. Keep the generic release in `out/desktop-provider` or the selected pair in `out/pair-<id>` and rerun the installer if you move the checkout.
+Closing the control window leaves both processes in their current state. For a manual start after signing in, use **Start both**. The installer recreates both Start Menu shortcuts from the repo. Keep the generic release in `out/desktop-provider` or the selected pair in `out/pair-<id>` and rerun the installer if you move the checkout.
 
 ### Verify from the repo
 
@@ -249,7 +237,7 @@ This stops the packaged demo, starts `examples/desktop` in foreground `iex -S mi
 
 ### Status Example (Multi-Provider)
 
-To run a second, completely independent read-only provider alongside Desktop Lab:
+To run a second, read-only provider alongside Desktop Lab:
 
 ```powershell
 Set-Location examples/status
@@ -260,14 +248,9 @@ mix run --no-halt
 
 Enroll `instance=status-example` on `port=43128` with the same token in a free `[providerN]` section in `tray.ini`.
 
-### Opt-in Jarvis activity
+The [historical activity protocol](protocol/jarvis-activity-v1.md) describes a separate pinned-project stream. Current journal installations use the paired host below.
 
-A separately consented, minimized bidirectional stream can be enabled on a
-Desktop Lab provider. See [Desktop Lab configuration](examples/desktop/README.md#opt-in-jarvis-host)
-and [Jarvis activity v1](protocol/jarvis-activity-v1.md). The feature is off by
-default and does not forward the existing raw diagnostics pipe to Jarvis.
-
-### Paired Jarvis journal
+## Paired Jarvis journal
 
 The installed provider uses a protected journal profile. The profile owner
 starts the source manager, editor relay, owner session and native activity
@@ -296,6 +279,8 @@ can read it. Keep it on a single-user machine. No remote service or other
 application source is enrolled. Storage tools are under **Storage and
 maintenance**. Stop the tray before stopping the dashboard for servicing.
 
+### Desktop events and gaps
+
 Run `./scripts/build-desktop.ps1 -Test` to check both settings on Windows.
 The tests create a non-input desktop and exercise Windows UI Automation.
 Replay tests run the J5 handler through a packet port with a temporary
@@ -322,6 +307,8 @@ checks that local pause revokes reads. Interactive notification delivery
 still needs verification. Controls without the required notifications remain
 unclassified.
 
+### Model and permissions
+
 The installer uses `scripts/desktop-purposes.json` for a new journal.
 Both desktop streams allow local interpretation with the qualified
 `qwen3:14b` digest in `scripts/install.ps1`. The retained stream also
@@ -334,6 +321,8 @@ The profile encoder runs before provisioning.
 Test serialization without touching the installation from the repository root
 with `./scripts/build-desktop.ps1 -Test`. The Windows settings case invokes
 the encoder and checks the resulting grants through the paired host.
+
+### Run the live activity checks
 
 The live activity check requires a running local Ollama on loopback port
 11434 with `qwen3:14b` already present at the digest in
@@ -385,6 +374,8 @@ relay and removes the profile on exit. No editor extension or global
 environment change is required. Run the full host command above or select
 the case by its name in `test/jarvis_profile_creation_test.exs`.
 
+### Optional Hindsight comparison
+
 For the optional Hindsight comparison, use the same shell and stage, save
 `$stage = (Get-Location).Path` and change to the paired Jarvis root. Run
 `uv run --locked --script scripts/qualify_hindsight.py --desktop-stage $stage`.
@@ -399,8 +390,10 @@ The same run restores recall and checks correction, withdrawal and deletion.
 Ollama may keep the already installed model in memory until its normal idle
 timeout. The test leaves the installed profile and the interactive desktop untouched.
 
+## Build a signed pair
+
 For a paired release, check out the exact sibling Jarvis revision specified
-in `jarvis-pair.json`. Both trees must have committed tracked changes.
+in `jarvis-pair.json`. Commit tracked changes in both trees before building.
 Run `./scripts/build-desktop.ps1` with the configured development signer,
 then `./tests/paired_release_check.ps1`. The build stages Git archives,
 signs the tray and a manifest binding both source revisions, the contract,
@@ -409,6 +402,8 @@ directory under `out`. The release pointer changes only after verification.
 Keep the selected directory in place. To install it and start the application
 use `./scripts/install.ps1 -Demo -Start`. The generic build and installer
 both take `-Generic`. The standalone tray build still uses `./build.ps1`.
+
+### Verify the Windows build
 
 Run `./scripts/verify.ps1 -Dialyzer` from this repository with a sibling
 Jarvis checkout to check the paired host, generic dashboard and native
@@ -438,8 +433,6 @@ Its registry grant and manifest have no effect on journal source enrollment.
 The historical checkout qualifier and administration scripts reject current
 profiles. Do not run them as installation or upgrade procedures.
 
----
-
 ## License
 
-[MIT](LICENSE) © 2026 nshkrdotcom
+MIT - Copyright (c) 2026 nshkrdotcom. See [LICENSE](LICENSE).
