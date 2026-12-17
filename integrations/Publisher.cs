@@ -100,8 +100,17 @@ class Publisher {
     static int Main(string[] args) {
         try {
             if(args.Length==3 && args[0]=="publish") {
-                Console.InputEncoding=new UTF8Encoding(false);
-                var report=Json.Deserialize<Map>(Console.ReadLine());
+                // Windows PowerShell can prefix redirected UTF-8 with a BOM.
+                var input=Console.OpenStandardInput();
+                byte[] line=new byte[32768];
+                int used=0;
+                while(used<line.Length) {
+                    int n=input.Read(line,used,line.Length-used);
+                    if(n==0) break;
+                    used+=n;
+                }
+                if(used==line.Length) throw new InvalidDataException();
+                var report=Json.Deserialize<Map>(Utf8.GetString(line,0,used).TrimStart('\uFEFF'));
                 Report(Grant(args[1],args[2]),report);
             } else Chrome(args[0]);
             return 0;
