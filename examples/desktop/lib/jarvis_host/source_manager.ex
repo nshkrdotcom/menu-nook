@@ -12,6 +12,7 @@ defmodule NookDesktop.JarvisHost.SourceManager do
   def observe(frame, gate, transport \\ nil),
     do: GenServer.cast(__MODULE__, {:observe, self(), frame, gate, transport})
 
+  def targets, do: GenServer.call(__MODULE__, :targets)
   def status, do: GenServer.call(__MODULE__, :status)
   def editor_authority(id), do: GenServer.call(__MODULE__, {:editor_authority, id})
   def editor_reader(id), do: GenServer.call(__MODULE__, {:editor_reader, id})
@@ -63,6 +64,16 @@ defmodule NookDesktop.JarvisHost.SourceManager do
       end
 
     {:reply, result, s}
+  end
+
+  def handle_call(:targets, _, s) do
+    targets =
+      for {key, %{selection: %{"target" => target}}} <- s.sources,
+          is_map(target),
+          into: %{},
+          do: {key, Map.take(target, ~w(distribution root origin application watch))}
+
+    {:reply, targets, s}
   end
 
   def handle_call(:status, _, s) do

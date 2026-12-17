@@ -7,21 +7,23 @@ defmodule NookDesktop.JarvisHost.WorkstationGit do
           "kind" => "git",
           "id" => id,
           "binding" => binding,
-          "target" => %{"environment" => "windows", "root" => root}
+          "target" => %{"environment" => env, "root" => root} = target
         },
         %{git: git, helper: helper}
       )
       when is_binary(git) do
-    if H.WorkstationTarget.valid?("git", %{"root" => root, "environment" => "windows"}) do
+    if H.WorkstationTarget.valid?("git", target) do
       {:ok,
        %{
          root: root,
+         target: target,
          helper: helper,
          git: git,
          id: id,
          environment: binding,
          session: H.id(),
-         resource: Jarvis.Core.Workstation.digest(JSON.encode!(["windows", nil, root, nil])),
+         resource:
+           Jarvis.Core.Workstation.digest(JSON.encode!([env, target["distribution"], root, nil])),
          previous: nil,
          due: nil,
          gap: true
@@ -35,31 +37,15 @@ defmodule NookDesktop.JarvisHost.WorkstationGit do
 
   def next(%{gap: true} = s), do: {:ok, %{"gap" => "source_restart"}, %{s | gap: false}}
 
-  def next(%{helper: helper} = s) do
+  def next(s) do
     now = System.monotonic_time(:millisecond)
 
     if is_integer(s.due) and now < s.due do
       {:idle, s}
     else
-      next = %{s | due: now + 2_000}
+      next = %{s | due: now + if(s.target["environment"] == "wsl", do: 15_000, else: 2_000)}
 
-      args = [
-        "--no-optional-locks",
-        "-c",
-        "core.fsmonitor=false",
-        "-C",
-        s.root,
-        "status",
-        "--porcelain=v2",
-        "--branch",
-        "--no-renames",
-        "--untracked-files=no",
-        "--ignore-submodules=all",
-        "-z"
-      ]
-
-      with {:ok, "OK"} <- H.Process.run(helper, ["--jarvis-checkout", s.root], timeout: 1000),
-           {:ok, bytes} <- H.Process.run(s.git, args, timeout: 2_000),
+      with {:ok, bytes} <- read_status(s),
            {:ok, status} <- parse_status(bytes) do
         report(next, status)
       else
@@ -68,7 +54,32 @@ defmodule NookDesktop.JarvisHost.WorkstationGit do
     end
   end
 
-  def next(_), do: {:error, :unavailable}
+  defp read_status(%{target: %{"environment" => "wsl"} = target}) do
+    {exe, args} = H.WorkstationFiles.wsl_probe(target, "git")
+    H.Process.run(exe, args, timeout: 2000)
+  end
+
+  defp read_status(s) do
+    args = [
+      "--no-optional-locks",
+      "-c",
+      "core.fsmonitor=false",
+      "-C",
+      s.root,
+      "status",
+      "--porcelain=v2",
+      "--branch",
+      "--no-renames",
+      "--untracked-files=no",
+      "--ignore-submodules=all",
+      "-z"
+    ]
+
+    case H.Process.run(s.helper, ["--jarvis-checkout", s.root], timeout: 1000) do
+      {:ok, "OK"} -> H.Process.run(s.git, args, timeout: 2000)
+      _ -> {:error, :unavailable}
+    end
+  end
 
   defp report(%{previous: status} = s, status), do: {:idle, s}
 

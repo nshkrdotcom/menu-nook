@@ -332,14 +332,10 @@ defmodule NookDesktop.JarvisHost.Console do
       " · omitted ",
       e(timeline.omitted),
       "</p>",
-      "<pre>",
+      Enum.map(timeline.records, &original/1),
+      "<details><summary>Original JSON Lines</summary><pre>",
       e(Jarvis.Journal.Corpus.jsonl(timeline)),
-      "</pre>",
-      Enum.map(timeline.records, fn row ->
-        for %{key: "text", bytes_base64: data} <- row.parts do
-          ["<p>", e(row.id), "</p><pre>", e(Base.decode64!(data)), "</pre>"]
-        end
-      end),
+      "</pre></details>",
       if(timeline.next,
         do:
           ordinary_form(
@@ -784,6 +780,56 @@ defmodule NookDesktop.JarvisHost.Console do
     "Pages held #{usage.pages} · Wire bytes #{usage.wire} · Decoded bytes #{usage.decoded} · Waiting #{waiting} · #{storage}"
   end
 
+  defp original(row) do
+    [
+      "<article><h3>",
+      e(row.representation),
+      "</h3><p>",
+      e(DateTime.from_unix!(row.occurred_us, :microsecond)),
+      " UTC &middot; ",
+      e(row.id),
+      "</p>",
+      for %{key: key, bytes_base64: data} <- row.parts, key in ["fields", "text"] do
+        bytes = Base.decode64!(data)
+        ["<pre>", e(bytes), "</pre>"]
+      end,
+      "</article>"
+    ]
+  end
+
+  defp enrolled_sources(status) do
+    rows =
+      H.SourceManager.targets()
+      |> Enum.sort()
+      |> Enum.map(fn {{_, _, kind} = key, t} ->
+        path =
+          Enum.join(
+            Enum.reject(
+              [t["distribution"], t["root"] || t["origin"] || t["application"]],
+              &is_nil/1
+            ),
+            " "
+          )
+
+        [
+          "<tr><td>",
+          e(kind),
+          if(t["watch"], do: " (changes)", else: ""),
+          "</td><td>",
+          e(path),
+          "</td><td>",
+          e(Map.get(status.sources, key, :closed)),
+          "</td></tr>"
+        ]
+      end)
+
+    [
+      "<h2>Enrolled sources</h2><table><tr><th>Source</th><th>Scope</th><th>Worker</th></tr>",
+      rows,
+      "</table>"
+    ]
+  end
+
   defp render_retained(conn, session, notice) do
     status = H.Activity.status()
 
@@ -802,6 +848,7 @@ defmodule NookDesktop.JarvisHost.Console do
       ),
       ordinary_form(session, nil, "timeline", "", "Recent activity"),
       ordinary_form(session, nil, "corpus", "", "Inspect retained originals"),
+      enrolled_sources(status),
       "<details><summary>Storage and maintenance</summary><p>",
       e(intake_summary(status)),
       "</p>",

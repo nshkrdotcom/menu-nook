@@ -5,8 +5,11 @@ defmodule NookDesktop.JarvisHost.WorkstationTarget do
       when kind in ~w(windows-files file-revisions git gh runs agents) and map_size(t) == 2,
       do: env == "windows" and windows_root?(root)
 
+  def valid?("ubuntu-files", %{"watch" => true} = target),
+    do: valid?("ubuntu-files", Map.delete(target, "watch"))
+
   def valid?(kind, %{"root" => root, "environment" => "wsl", "distribution" => distro} = t)
-      when kind in ~w(ubuntu-files file-revisions runs bash) and map_size(t) == 3,
+      when kind in ~w(ubuntu-files file-revisions runs bash git) and map_size(t) == 3,
       do: linux_root?(root) and identifier?(distro)
 
   def valid?("powershell", %{"root" => root, "environment" => "windows"} = t)

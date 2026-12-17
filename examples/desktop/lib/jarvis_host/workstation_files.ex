@@ -1,5 +1,5 @@
 defmodule NookDesktop.JarvisHost.WorkstationFiles do
-  @moduledoc "Bounded inventory reconciliation for selected ordinary directories."
+  @moduledoc "Bounded snapshots and demand-driven Linux notifications for enrolled roots."
   alias NookDesktop.JarvisHost, as: H
   alias Jarvis.Core.Workstation
 
@@ -14,6 +14,7 @@ defmodule NookDesktop.JarvisHost.WorkstationFiles do
          previous: %{},
          pending: [%{"gap" => "source_restart"}],
          due: nil,
+         port: nil,
          failed: false
        }}
     else
@@ -22,6 +23,37 @@ defmodule NookDesktop.JarvisHost.WorkstationFiles do
   end
 
   def next(%{pending: [event | rest]} = s), do: {:ok, event, %{s | pending: rest}}
+
+  def next(%{target: %{"watch" => true} = target, port: nil} = s) do
+    {exe, args} = wsl_probe(target, "watch")
+
+    port =
+      Port.open({:spawn_executable, exe}, [
+        :binary,
+        :exit_status,
+        :hide,
+        :use_stdio,
+        {:line, 16_384},
+        args: args
+      ])
+
+    next(%{s | port: port})
+  rescue
+    _ -> {:error, :source_closed}
+  end
+
+  def next(%{port: port} = s) when is_port(port) do
+    Port.command(port, "next\n")
+
+    receive do
+      {^port, {:data, {:eol, bytes}}} -> notification(s, JSON.decode(bytes))
+      {^port, _} -> {:error, :source_closed}
+    after
+      1500 -> {:error, :source_closed}
+    end
+  rescue
+    ArgumentError -> {:error, :source_closed}
+  end
 
   def next(s) do
     now = System.monotonic_time(:millisecond)
@@ -32,6 +64,23 @@ defmodule NookDesktop.JarvisHost.WorkstationFiles do
       scan(%{s | due: now + 5000})
     end
   end
+
+  defp notification(s, {:ok, nil}), do: {:idle, s}
+  defp notification(s, {:ok, "ready"}), do: {:ok, %{"gap" => "checkpoint"}, s}
+
+  defp notification(s, {:ok, %{"gap" => reason}}) when reason in ~w(overflow incomplete),
+    do: {:ok, %{"gap" => reason}, s}
+
+  defp notification(s, {:ok, [path, id, op]}) when op in ~w(create modify) do
+    if valid?([path, id, "", nil], false) do
+      event = metadata(s, id, %{"path" => path, "operation" => op})
+      {:ok, event, s}
+    else
+      {:ok, %{"gap" => "incomplete"}, s}
+    end
+  end
+
+  defp notification(_, _), do: {:error, :source_closed}
 
   defp scan(s) do
     content = s.selection["kind"] == "file-revisions"
@@ -95,7 +144,14 @@ defmodule NookDesktop.JarvisHost.WorkstationFiles do
         JSON.encode!([s.target["environment"], s.target["distribution"], s.target["root"], id])
       )
 
-    {:ok, ctx} = H.WorkstationProbe.context(s.selection, s.session, resource, "inventory")
+    {:ok, ctx} =
+      H.WorkstationProbe.context(
+        s.selection,
+        s.session,
+        resource,
+        if(s.port, do: "notify", else: "inventory")
+      )
+
     ctx
   end
 
@@ -129,16 +185,13 @@ defmodule NookDesktop.JarvisHost.WorkstationFiles do
     H.Process.run(probe, [root, mode], timeout: 2000)
   end
 
-  defp inventory(
-         %{target: %{"environment" => "wsl", "root" => root, "distribution" => distro}},
-         mode
-       ) do
-    exe = Path.join(System.fetch_env!("SystemRoot"), "System32/wsl.exe")
+  defp inventory(%{target: target}, mode) do
+    {exe, args} = wsl_probe(target, mode)
+    H.Process.run(exe, args, timeout: 4000)
+  end
 
-    H.Process.run(
-      exe,
-      ["--distribution", distro, "--exec", "/usr/local/bin/jarvis-source-probe", root, mode],
-      timeout: 4000
-    )
+  def wsl_probe(%{"environment" => "wsl", "distribution" => distro, "root" => root}, mode) do
+    {Path.join(System.fetch_env!("SystemRoot"), "System32/wsl.exe"),
+     ["--distribution", distro, "--exec", "/usr/local/bin/jarvis-source-probe", root, mode]}
   end
 end

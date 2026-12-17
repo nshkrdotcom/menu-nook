@@ -1,4 +1,4 @@
-//! One bounded recursive snapshot per authorized read. Do not follow links.
+//! Scoped inventory and Linux notifications. Do not follow links.
 //! The host reconciles only complete inventories and owns the durable cursor.
 use serde_json::{json, Value};
 use std::{
@@ -212,7 +212,7 @@ fn snapshot() -> io::Result<Vec<Value>> {
     let mut args = std::env::args_os().skip(1);
     let input = PathBuf::from(args.next().ok_or(io::ErrorKind::InvalidInput)?);
     let mode = args.next().ok_or(io::ErrorKind::InvalidInput)?;
-    if args.next().is_some() || (mode != "metadata" && mode != "revisions") {
+    if args.next().is_some() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     if input.iter().any(|s| s.to_str().is_none_or(excluded)) {
@@ -229,11 +229,46 @@ fn snapshot() -> io::Result<Vec<Value>> {
     {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
+    #[cfg(target_os = "linux")]
+    if mode == "watch" {
+        watch::serve(root)?;
+        std::process::exit(0);
+    }
+    #[cfg(target_os = "linux")]
+    if mode == "git" {
+        use std::os::unix::process::CommandExt;
+        safe_root(&root.join(".git"))?;
+        return Err(std::process::Command::new("/usr/bin/git")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .current_dir(root)
+            .args([
+                "--no-optional-locks",
+                "-c",
+                "core.fsmonitor=false",
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "--no-renames",
+                "--untracked-files=no",
+                "--ignore-submodules=all",
+                "-z",
+            ])
+            .exec());
+    }
+    if mode != "metadata" && mode != "revisions" {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let mut rows = Vec::new();
     let mut budget = 260000;
     visit(&root, &root, mode == "revisions", &mut rows, &mut budget)?;
     Ok(rows)
 }
+
+#[cfg(target_os = "linux")]
+mod watch;
 
 fn main() {
     let value = match snapshot() {

@@ -7,6 +7,20 @@
       "version": "1.0.157",
       "purpose": "probe JSON",
       "status": "MIT OR Apache-2.0; checksum and dependencies pinned by Cargo.lock"
+    },
+    {
+      "name": "notify",
+      "upstream": "https://github.com/notify-rs/notify",
+      "version": "9.0.0",
+      "purpose": "Linux inotify events",
+      "status": "CC0-1.0, pinned in Cargo.lock"
+    },
+    {
+      "name": "walkdir",
+      "upstream": "https://github.com/BurntSushi/walkdir",
+      "version": "2.5.1",
+      "purpose": "Skip excluded directory trees before registering watches",
+      "status": "Unlicense OR MIT, pinned in Cargo.lock"
     }
   ],
   "system": [

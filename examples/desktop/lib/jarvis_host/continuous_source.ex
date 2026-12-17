@@ -25,7 +25,7 @@ defmodule NookDesktop.JarvisHost.ContinuousSource do
         key,
         cursor
       )
-      when (kind == "git" and env == "windows") or
+      when (kind == "git" and env in ~w(windows wsl)) or
              kind in ~w(windows-files ubuntu-files file-revisions) do
     module = if kind == "git", do: H.WorkstationGit, else: H.WorkstationFiles
 

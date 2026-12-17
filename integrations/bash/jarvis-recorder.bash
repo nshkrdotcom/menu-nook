@@ -26,7 +26,7 @@ jarvis_run() {
 
 # Explicit WSL interop sink. No automatic activation or history import.
 jarvis_publish() {
-    [[ $PWD == "$JARVIS_ROOT" && $(pwd -P) == "$JARVIS_ROOT" && $WSL_DISTRO_NAME == "$JARVIS_DISTRO" ]] || return 1
+    [[ ( $PWD == "$JARVIS_ROOT" || $PWD == "$JARVIS_ROOT/"* ) && $(pwd -P) == "$PWD" && $WSL_DISTRO_NAME == "$JARVIS_DISTRO" ]] || return 1
     /usr/bin/python3 -I -c '
 import json,sys
 session,distro,root,op,run,tool,value=sys.argv[1:]
