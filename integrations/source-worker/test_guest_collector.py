@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -235,6 +236,103 @@ class GuestCollectorTest(unittest.TestCase):
                          self.selection["binding"], str(self.root)], env=env))
         self.assertIn("offline.txt", [e.get("path") for e in page["events"]])
         self.assertEqual(page["health"]["acknowledged"], 0)
+
+    def test_larger_pages_preserve_old_issued_prefix_and_exact_ack(self):
+        for i in range(100):
+            (self.root / f"file-{i:03d}.txt").touch()
+        self.assertTrue(self.scan())
+        first = collector.read_batch(self.db, 4)
+        self.assertEqual(len(first["events"]), 4)
+        self.db.close()
+        self.db = collector.connect(self.spool, self.selection)
+        self.assertEqual(collector.read_batch(self.db)["events"], first["events"])
+        collector.acknowledge(self.db, first["generation"], first["through"])
+        page = collector.read_batch(self.db)
+        self.assertEqual(len(page["events"]), 32)
+        with self.assertRaises(ValueError):
+            collector.acknowledge(self.db, page["generation"], page["through"] - 1)
+        # Reconnect with a smaller requested limit: the issued 32 are exact.
+        self.assertEqual(collector.read_batch(self.db, 4)["events"], page["events"])
+        collector.acknowledge(self.db, page["generation"], page["through"])
+        collector.acknowledge(self.db, page["generation"], page["through"])
+        self.assertEqual(collector.status(self.db)["acknowledged"], 36)
+        self.assertEqual(collector.status(self.db)["pending"], 65)
+
+    def test_long_rename_labels_bound_page_bytes(self):
+        # A realistic worst case for JSON escaping: multi-segment UTF-8 labels.
+        # This exercises paging without creating overlong filesystem names.
+        label = "/".join(["\u00e9" * 100] * 10)
+        old = "/".join(["\u00f1" * 100] * 10)
+        self.assertTrue(collector.safe_label(label))
+        self.assertTrue(collector.safe_label(old))
+        for i in range(5):
+            collector.append(self.db, collector.record(f"1-{i}", label, "rename", i, 1, old))
+        page = collector.read_batch(self.db)
+        self.assertEqual(len(page["events"]), 1)
+        collector.acknowledge(self.db, page["generation"], page["through"])
+        self.assertEqual(collector.status(self.db)["pending"], 4)
+        # A single event can exceed the conservative budget but still fits a
+        # protected page; never deadlock a valid long rename at the queue head.
+        self.assertGreater(len(collector.encode(page["events"][0])), 11_000)
+
+    def test_git_ignore_checks_are_batched_without_widening_scope(self):
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        (self.root / ".gitignore").write_text("ignored/\n*.tmp\n")
+        for i in range(80):
+            directory = self.root / f"dir-{i:03d}"
+            directory.mkdir()
+            (directory / "keep.txt").touch()
+            (directory / "skip.tmp").touch()
+        nested = self.root / "nested"
+        nested.mkdir()
+        subprocess.run(["git", "init", "-q", str(nested)], check=True)
+        (nested / ".gitignore").write_text("*.txt\n!keep.txt\n")
+        (nested / "keep.txt").touch()
+        (nested / "skip.txt").touch()
+        (self.root / "ignored").mkdir()
+        (self.root / "ignored" / "no.txt").touch()
+        with patch.object(collector, "git_ignored", wraps=collector.git_ignored) as checks:
+            rows = collector.inventory(self.root)
+        expected = {f"dir-{i:03d}/keep.txt" for i in range(80)} | {"nested/keep.txt"}
+        self.assertEqual({row[0] for row in rows.values()}, expected)
+        self.assertLessEqual(checks.call_count, 4)
+
+    def test_pressure_defers_scan_until_delivery_frees_headroom(self):
+        for i in range(21):
+            (self.root / f"file-{i:03d}.txt").touch()
+        with patch.object(collector, "MAX_PENDING", 8):
+            self.assertFalse(self.scan())
+            with patch.object(collector, "inventory", wraps=collector.inventory) as inventory:
+                self.assertTrue(collector.scan_source(self.auth, self.spool, self.selection, self.auth.epoch(), False))
+                inventory.assert_not_called()
+                self.drain()
+                self.assertTrue(collector.scan_source(self.auth, self.spool, self.selection, self.auth.epoch(), False))
+                inventory.assert_called_once()
+            self.assertGreater(collector.status(self.db)["inventory"], 6)
+
+    def test_slow_root_does_not_block_another_root(self):
+        slow = self.selection
+        fast = json.loads(json.dumps(slow))
+        fast["id"] = "c" * 32
+        fast["target"]["root"] = str(self.base / "fast")
+        started = threading.Event()
+        progressed = threading.Event()
+        release = threading.Event()
+        def scan(_authority, _base, selection, _epoch, _restarted):
+            if selection == slow:
+                started.set()
+                if not release.wait(5):
+                    raise RuntimeError("slow root fixture was not released")
+            else:
+                if not started.wait(2):
+                    raise RuntimeError("slow root did not start")
+                progressed.set()
+                release.set()
+            return True
+        with patch.object(self.auth, "selections", return_value=[slow, fast]), \
+                patch.object(collector, "scan_source", side_effect=scan):
+            collector.run(self.auth, self.spool, stop=progressed.is_set)
+        self.assertTrue(progressed.is_set())
 
     def test_ack_revocation_rolls_back(self):
         (self.root / "a.txt").write_text("fixture")

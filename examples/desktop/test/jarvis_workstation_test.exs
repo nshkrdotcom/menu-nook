@@ -175,10 +175,22 @@ defmodule NookDesktop.JarvisWorkstationTest do
     state = %{selection: selection}
     assert {:error, :invalid_page} = H.GuestFiles.normalize([%{raw | "path" => "../escape"}], state, @env)
     assert {:error, :invalid_page} = H.GuestFiles.normalize([%{raw | "path" => "secret.txt"}], state, @env)
-    assert {:ok, events} = H.GuestFiles.normalize([%{"gap" => "checkpoint"}, raw], state, @env)
+    assert spec.items == 32
+    rows =
+      for i <- 1..31 do
+        %{raw | "id" => String.pad_leading(String.downcase(Integer.to_string(i, 16)), 32, "0"),
+                "file_id" => "1-#{i}", "path" => "dir/#{i}.txt"}
+      end
+
+    assert {:ok, events} = H.GuestFiles.normalize([%{"gap" => "checkpoint"} | rows], state, @env)
     assert {:ok, bytes} = H.WorkstationPage.encode_many(key, spec, cursor, events, "source_utc")
     assert {:ok, page} = H.RetainedPage.decode(bytes, key, spec)
-    assert page.last == page.first + 1
+    assert page.last == page.first + 31
+    assert {:error, :invalid_page} = H.WorkstationPage.encode_many(key, spec, cursor, events ++ [hd(events)], "source_utc")
+    assert {:error, :invalid_page} = H.WorkstationPage.encode_many(key, spec, cursor, [], "source_utc")
+    assert {:error, :invalid_page} = H.WorkstationPage.encode_many(key, spec, cursor, nil, "source_utc")
+    assert {:error, :invalid_page} = H.WorkstationPage.encode_many(key, spec, cursor, events, "invalid")
+    assert {:error, :invalid_page} = H.WorkstationPage.encode_many(key, %{spec | items: 4}, cursor, events, "source_utc")
     deadline = System.monotonic_time(:millisecond) + 5_000
     recorded = System.system_time(:microsecond)
     assert {:ok, receipt} = Journal.admit(p, cursor.generation, page.first, page.previous,
@@ -186,7 +198,48 @@ defmodule NookDesktop.JarvisWorkstationTest do
     assert {:ok, ^receipt} = Journal.admit(p, cursor.generation, page.first, page.previous,
                                          page.following, page.items, recorded + 1, deadline)
     assert {:ok, counts} = Journal.Query.collection(p, "desktop", grants)
-    assert %{total: 1, recent: 1, gaps: %{"checkpoint" => 1}} = counts[key]
+    assert %{total: 31, recent: 31, gaps: %{"checkpoint" => 1}} = counts[key]
+  end
+
+  test "guest batch fits the protected page envelope and survives a replay" do
+    key = {"desktop", @id, "ubuntu-files"}
+    selection = %{
+      "kind" => "ubuntu-files", "id" => @id, "binding" => String.duplicate("e", 64),
+      "target" => %{"environment" => "wsl", "distribution" => "fixture",
+                    "root" => "/home/fixture/project", "watch" => true}
+    }
+    {_, grants, _} = H.ContinuousSources.enrollment(%{}, [selection])
+    spec = grants[key].capture
+    cursor = %{generation: 1, next_seq: 1, checkpoint: nil}
+    state = %{selection: selection}
+    rows =
+      for i <- 1..32 do
+        %{"id" => String.pad_leading(String.downcase(Integer.to_string(i, 16)), 32, "0"),
+          "file_id" => "1-#{i}", "path" => String.duplicate("p", 180) <> "/#{i}.txt",
+          "operation" => "reconcile", "size" => 9_223_372_036_854_775_807,
+          "occurred_us" => 1_797_540_000_000_000}
+      end
+
+    assert Enum.sum(Enum.map(rows, &(byte_size(JSON.encode!(&1)) + 1))) <= 12_288
+    assert {:ok, events} = H.GuestFiles.normalize(rows, state, @env)
+    assert {:ok, bytes} = H.WorkstationPage.encode_many(key, spec, cursor, events, "source_utc")
+    token = %{"generation" => @env, "through" => 32}
+    # The existing 64 KiB protected spool limit is stricter than the wire
+    # limit after base64 encoding. Exercise this actual envelope shape.
+    sealed = JSON.encode!(%{"version" => 2, "scope" => String.duplicate("f", 64),
+                            "page" => Base.encode64(bytes), "upstream" => token})
+    assert byte_size(sealed) <= 65_536
+    assert {:ok, %{items: items}} = H.RetainedPage.decode(bytes, key, spec)
+    assert length(items) == 32
+    assert {:ok, ^bytes} = H.WorkstationPage.encode_many(key, spec, cursor, events, "source_utc")
+    # Long Unicode rename paths must also fit; they are delivered singly
+    # when the guest's conservative byte budget would be exceeded.
+    label = Enum.join(List.duplicate(String.duplicate("é", 100), 10), "/")
+    previous = Enum.join(List.duplicate(String.duplicate("ñ", 100), 10), "/")
+    rename = hd(rows) |> Map.merge(%{"operation" => "rename", "path" => label, "previous_path" => previous})
+    assert {:ok, events} = H.GuestFiles.normalize([rename], state, @env)
+    assert {:ok, bytes} = H.WorkstationPage.encode_many(key, spec, cursor, events, "source_utc")
+    assert byte_size(Base.encode64(bytes)) < 65_000
   end
 
   test "guest health accepts large inventories and controlled capacity reasons" do

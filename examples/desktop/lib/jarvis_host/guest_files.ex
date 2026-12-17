@@ -98,7 +98,7 @@ defmodule NookDesktop.JarvisHost.GuestFiles do
 
       {:ok, %{"state" => "page", "generation" => generation, "through" => through,
               "events" => rows, "health" => health}}
-      when is_list(rows) and length(rows) in 1..4 ->
+      when is_list(rows) and length(rows) in 1..32 ->
         report(s, health)
 
         with true <- token?(%{"generation" => generation, "through" => through}),

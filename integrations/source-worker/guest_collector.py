@@ -6,6 +6,8 @@ path. Snapshot differences are observations at scan time, not an audit of every
 filesystem operation. No file contents, links, command lines or environment data.
 """
 import argparse
+from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -24,6 +26,13 @@ MAX_PENDING = 50_000
 MAX_ENTRIES = 1_000_000
 MAX_SCAN_SECONDS = 120
 INTERVAL = 5
+MAX_READ_ITEMS = 32  # Existing retained-page contract, not a new Journal format.
+# ASCII JSON is an upper bound on the encoded path bytes. Leave room for
+# host evidence fields, origins and the base64 protected-page envelope.
+READ_EVENT_BYTES = 12_288
+SCAN_WORKERS = 3
+SCAN_WAVE = 128
+PRESSURE_HEADROOM = 2048
 HEX = re.compile(r"[0-9a-f]{32}\Z")
 BINDING = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 EXCLUDED = {"node_modules", "target", "_build", "deps", "appdata", "private",
@@ -222,52 +231,55 @@ def inventory(root, allowed=lambda: True):
     # Recognize an enclosing ordinary Git worktree too.
     repo = next((p for p in (root, *root.parents)
                  if (p / ".git").is_dir() and not (p / ".git").is_symlink()), None)
-    stack = [(root, repo)]
-    while stack:
-        directory, repo = stack.pop()
-        check_scan()
-        if (directory / ".git").is_dir() and not (directory / ".git").is_symlink():
-            repo = directory
-        # Do not follow directories swapped for symlinks during traversal.
-        if directory.resolve(strict=True) != directory or directory.stat().st_dev != device:
-            raise OSError("directory changed")
-        with os.scandir(directory) as entries:
-            children = []
-            for entry in entries:
-                visited += 1
-                if visited > MAX_ENTRIES:
-                    raise ScanLimit("entry_limit")
-                if visited % 256 == 0:
-                    check_scan()
-                path = Path(entry.path)
-                if safe_label(str(path.relative_to(root))) and not entry.is_symlink():
-                    children.append(path)
-        ignored = set()
-        if repo:
+    # Check a bounded wave of directories together. Keep ignored directories
+    # pruned before descending, and group by their actual Git worktree.
+    # This avoids one Git process per directory without changing the policy.
+    frontier = deque([(root, repo)])
+    while frontier:
+        groups = defaultdict(list)
+        for _ in range(min(SCAN_WAVE, len(frontier))):
+            directory, repo = frontier.popleft()
+            check_scan()
+            if directory.resolve(strict=True) != directory or directory.stat().st_dev != device:
+                raise OSError("directory changed")
+            if (directory / ".git").is_dir() and not (directory / ".git").is_symlink():
+                repo = directory
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    visited += 1
+                    if visited > MAX_ENTRIES:
+                        raise ScanLimit("entry_limit")
+                    if visited % 256 == 0:
+                        check_scan()
+                    path = Path(entry.path)
+                    if safe_label(str(path.relative_to(root))) and not entry.is_symlink():
+                        groups[repo].append(path)
+        for repo, children in groups.items():
             for offset in range(0, len(children), 4096):
                 check_scan()
-                ignored.update(git_ignored(repo, children[offset:offset + 4096]))
-        for index, path in enumerate(children):
-            if index % 256 == 0:
-                check_scan()
-            if path in ignored:
-                continue
-            md = path.lstat()
-            if md.st_dev != device or stat.S_ISLNK(md.st_mode):
-                continue
-            if stat.S_ISDIR(md.st_mode):
-                if len(path.relative_to(root).parts) > 64:
-                    raise ScanLimit("depth_limit")
-                stack.append((path, repo))
-            elif stat.S_ISREG(md.st_mode) and md.st_nlink == 1:
-                if path.resolve(strict=True) != path:
-                    raise OSError("file changed")
-                key = f"{md.st_dev}-{md.st_ino}"
-                if key in rows:
-                    raise OSError("ambiguous identity")
-                rows[key] = (str(path.relative_to(root)), f"{md.st_mtime_ns}-{md.st_ctime_ns}", md.st_size)
-                if len(rows) > MAX_FILES:
-                    raise ScanLimit("file_limit")
+                batch = children[offset:offset + 4096]
+                ignored = git_ignored(repo, batch) if repo else set()
+                for index, path in enumerate(batch):
+                    if index % 256 == 0:
+                        check_scan()
+                    if path in ignored:
+                        continue
+                    md = path.lstat()
+                    if md.st_dev != device or stat.S_ISLNK(md.st_mode):
+                        continue
+                    if stat.S_ISDIR(md.st_mode):
+                        if len(path.relative_to(root).parts) > 64:
+                            raise ScanLimit("depth_limit")
+                        frontier.append((path, repo))
+                    elif stat.S_ISREG(md.st_mode) and md.st_nlink == 1:
+                        if path.resolve(strict=True) != path:
+                            raise OSError("file changed")
+                        key = f"{md.st_dev}-{md.st_ino}"
+                        if key in rows:
+                            raise OSError("ambiguous identity")
+                        rows[key] = (str(path.relative_to(root)), f"{md.st_mtime_ns}-{md.st_ctime_ns}", md.st_size)
+                        if len(rows) > MAX_FILES:
+                            raise ScanLimit("file_limit")
     check_scan()
     return rows
 
@@ -385,14 +397,29 @@ def issue(db, reason, allowed):
         raise
 
 
-def read_batch(db, limit):
+def read_batch(db, limit=MAX_READ_ITEMS):
+    if not isinstance(limit, int) or not 1 <= limit <= MAX_READ_ITEMS:
+        raise ValueError("invalid batch limit")
     db.execute("BEGIN IMMEDIATE")
     try:
         generation, ack, issued = db.execute("SELECT generation,ack,issued FROM identity").fetchone()
         rows = db.execute("SELECT seq,event FROM pending ORDER BY seq LIMIT ?",
                           (issued - ack if issued > ack else limit,)).fetchall()
-        if issued > ack and len(rows) != issued - ack:
-            raise ValueError("issued batch missing")
+        if issued > ack:
+            # Preserve an already issued prefix across upgrade, reconnect,
+            # a changed requested limit, or new arrivals. Never re-page it.
+            if len(rows) != issued - ack or len(rows) > MAX_READ_ITEMS:
+                raise ValueError("issued batch missing")
+        else:
+            size = 0
+            bounded = []
+            for row in rows:
+                next_size = size + len(row[1].encode("utf-8")) + 1
+                if bounded and next_size > READ_EVENT_BYTES:
+                    break
+                bounded.append(row)
+                size = next_size
+            rows = bounded
         if rows:
             db.execute("UPDATE identity SET issued=?", (rows[-1][0],))
         health = status(db)
@@ -416,7 +443,7 @@ def acknowledge(db, generation, through, allowed=lambda: True):
             raise ValueError("invalid receipt")
         if through > ack:
             count = db.execute("SELECT COUNT(*) FROM pending WHERE seq BETWEEN ? AND ?", (ack + 1, through)).fetchone()[0]
-            if through != issued or count != through - ack or count > 4:
+            if through != issued or count != through - ack or count > MAX_READ_ITEMS:
                 raise ValueError("unissued receipt")
             db.execute("DELETE FROM pending WHERE seq<=?", (through,))
             db.execute("UPDATE identity SET ack=?", (through,))
@@ -435,49 +462,77 @@ def status(db):
             "last_scan_us": scan, "issue": issue_name, "acknowledged": ack, "generation": generation}
 
 
-def run(authority, base):
-    # Single daemon per distro/user. Do not have two inventory writers.
+def scan_source(authority, base, selection, epoch, restarted):
+    """One root, one writer, no shared SQLite connection across threads."""
+    allowed = lambda: epoch is not None and authority.permits(selection, epoch)
+    if not allowed():
+        return False
+    try:
+        db = connect(base, selection, create=True)
+        try:
+            previous_issue, pending = db.execute(
+                "SELECT issue,(SELECT COUNT(*) FROM pending) FROM identity").fetchone()
+            if (not restarted and previous_issue == "queue_pressure" and
+                    pending > MAX_PENDING - min(PRESSURE_HEADROOM, max(1, MAX_PENDING // 4))):
+                # Retain the existing explicit pressure gap. Do not repeatedly
+                # walk a large tree when almost no differences can settle.
+                return allowed()
+            checked = [0.0]
+
+            def scan_allowed():
+                tick = time.monotonic()
+                if tick - checked[0] >= 1:
+                    checked[0] = tick
+                    return allowed()
+                return True
+
+            rows = inventory(selection["target"]["root"], scan_allowed)
+            reconcile(db, rows, allowed, restarted)
+            return allowed()
+        except ScanLimit as error:
+            issue(db, error.args[0], allowed)
+        except (OSError, ValueError, OverflowError, subprocess.SubprocessError) as error:
+            issue(db, "overflow" if isinstance(error, OverflowError) else "incomplete", allowed)
+        finally:
+            db.close()
+    except (OSError, ValueError, sqlite3.Error):
+        print("guest collector: source unavailable", file=sys.stderr, flush=True)
+    return False
+
+
+def run(authority, base, stop=lambda: False):
+    # One service per distro/user; bounded parallelism across distinct roots.
+    # An expensive or pressured root must not serialize the other inventories.
     import fcntl
     lock = os.open(base / "collector.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    seen = {}
-    while True:
-        selections = authority.selections()
-        if selections is None:
-            seen.clear()
-        for selection in selections or []:
-            key = selection["id"]
-            epoch = authority.epoch()
-            allowed = lambda: epoch is not None and authority.permits(selection, epoch)
-            try:
-                db = connect(base, selection, create=True)
-                try:
-                    # Do not re-read Windows configuration for every directory.
-                    # Recheck at least once per second during traversal and again
-                    # under the write transaction immediately before settlement.
-                    checked = [0.0]
-                    def scan_allowed():
-                        tick = time.monotonic()
-                        if tick - checked[0] >= 1:
-                            checked[0] = tick
-                            return allowed()
-                        return True
-                    rows = inventory(selection["target"]["root"], scan_allowed)
-                    reconcile(db, rows, allowed, seen.get(key) != epoch)
-                    if allowed():
-                        # A pressure-limited transaction records its coverage
-                        # gap. Do not emit a restart for every subsequent scan.
-                        seen[key] = epoch
-                except ScanLimit as error:
-                    issue(db, error.args[0], allowed)
-                except (OSError, ValueError, OverflowError, subprocess.SubprocessError) as error:
-                    issue(db, "overflow" if isinstance(error, OverflowError) else "incomplete", allowed)
-                finally:
-                    db.close()
-            except (OSError, ValueError, sqlite3.Error):
-                # No private root, filenames or raw SQL in service logs.
-                print("guest collector: source unavailable", file=sys.stderr, flush=True)
-        time.sleep(INTERVAL)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        seen = {}
+        due = {}
+        active = {}
+        with ThreadPoolExecutor(max_workers=SCAN_WORKERS) as pool:
+            while not stop():
+                selections = authority.selections() or []
+                epoch = authority.epoch()
+                current = {s["id"]: s for s in selections} if epoch else {}
+                for key, (future, submitted_epoch) in list(active.items()):
+                    if future.done():
+                        del active[key]
+                        if future.result() and key in current and epoch == submitted_epoch:
+                            seen[key] = submitted_epoch
+                        due[key] = time.monotonic() + INTERVAL
+                seen = {k: v for k, v in seen.items() if k in current and v == epoch}
+                due = {k: v for k, v in due.items() if k in current}
+                tick = time.monotonic()
+                candidates = sorted((k for k in current if k not in active and due.get(k, 0) <= tick),
+                                    key=lambda k: due.get(k, 0))
+                for key in candidates[:SCAN_WORKERS - len(active)]:
+                    selection = current[key]
+                    future = pool.submit(scan_source, authority, base, selection, epoch, seen.get(key) != epoch)
+                    active[key] = (future, epoch)
+                time.sleep(0.25)
+    finally:
+        os.close(lock)
 
 
 def main():
@@ -525,7 +580,7 @@ def main():
         if not allowed():
             raise ValueError("authority revoked")
         if args.command == "read":
-            result = read_batch(db, 4)
+            result = read_batch(db)
         elif args.command == "ack":
             acknowledge(db, args.generation, args.through, allowed)
             result = {"state": "committed"}

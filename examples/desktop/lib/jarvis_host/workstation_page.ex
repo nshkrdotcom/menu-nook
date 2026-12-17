@@ -8,7 +8,7 @@ defmodule NookDesktop.JarvisHost.WorkstationPage do
   def encode(key, spec, cursor, event), do: encode_many(key, spec, cursor, [event], "observed_by_host")
 
   def encode_many(key, spec, cursor, events, basis)
-      when is_list(events) and length(events) in 1..4 and basis in ~w(observed_by_host source_utc) do
+      when is_list(events) and length(events) in 1..32 and basis in ~w(observed_by_host source_utc) do
     with %{generation: _, next_seq: seq, checkpoint: previous} <- cursor,
          true <- is_integer(seq) and seq > 0,
          {:ok, rows} <- rows(spec, seq, events, basis),
@@ -32,6 +32,8 @@ defmodule NookDesktop.JarvisHost.WorkstationPage do
   rescue
     _ -> {:error, :invalid_page}
   end
+
+  def encode_many(_, _, _, _, _), do: {:error, :invalid_page}
 
   defp rows(spec, seq, events, basis) do
     events
