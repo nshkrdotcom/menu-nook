@@ -21,6 +21,13 @@
       "version": "2.5.1",
       "purpose": "Skip excluded directory trees before registering watches",
       "status": "Unlicense OR MIT, pinned in Cargo.lock"
+    },
+    {
+      "name": "ignore",
+      "upstream": "https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore",
+      "version": "0.4.35",
+      "purpose": "Project .gitignore rules for Linux watches",
+      "status": "Unlicense OR MIT, pinned in Cargo.lock"
     }
   ],
   "system": [

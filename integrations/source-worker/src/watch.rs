@@ -13,24 +13,60 @@ fn skip(name: &str) -> bool {
     excluded(name) || matches!(name, "build" | "dist" | "venv" | "__pycache__" | "htmlcov")
 }
 
-fn subscribe(watcher: &mut RecommendedWatcher, path: &Path) -> notify::Result<()> {
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use std::{collections::HashMap, sync::RwLock};
+
+type Rules = Arc<RwLock<HashMap<PathBuf, Gitignore>>>;
+
+fn ignored(rules: &Rules, path: &Path, dir: bool) -> bool {
+    let map = rules.read().unwrap();
+    path.ancestors()
+        .skip(1)
+        .filter_map(|parent| map.get(parent))
+        .map(|rules| rules.matched(path, dir))
+        .find(|m| !m.is_none())
+        .is_some_and(|m| m.is_ignore())
+}
+
+fn subscribe(rules: &Rules, watcher: &mut RecommendedWatcher, path: &Path) -> notify::Result<()> {
     for entry in walkdir::WalkDir::new(path)
         .same_file_system(true)
         .follow_links(false)
         .into_iter()
         .filter_entry(|entry| {
-            entry.file_type().is_dir() && entry.file_name().to_str().is_some_and(|name| !skip(name))
+            entry.file_type().is_dir()
+                && !ignored(rules, entry.path(), true)
+                && entry.file_name().to_str().is_some_and(|name| !skip(name))
         })
     {
         let entry = entry.map_err(|_| notify::Error::generic("incomplete directory walk"))?;
         if entry.file_type().is_dir() {
+            let file = entry.path().join(".gitignore");
+            if file
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.nlink() == 1 && m.len() <= 262_144)
+            {
+                let mut builder = GitignoreBuilder::new(entry.path());
+                builder.add(file);
+                if let Ok(filter) = builder.build() {
+                    rules
+                        .write()
+                        .unwrap()
+                        .insert(entry.path().to_owned(), filter);
+                }
+            }
             watcher.watch(entry.path(), RecursiveMode::NonRecursive)?;
         }
     }
     Ok(())
 }
 
-fn record(root: &Path, event: Event, directories: &mpsc::SyncSender<PathBuf>) -> Option<Value> {
+fn record(
+    rules: &Rules,
+    root: &Path,
+    event: Event,
+    directories: &mpsc::SyncSender<PathBuf>,
+) -> Option<Value> {
     if event.need_rescan() {
         return Some(json!({"gap":"overflow"}));
     }
@@ -40,6 +76,9 @@ fn record(root: &Path, event: Event, directories: &mpsc::SyncSender<PathBuf>) ->
         return None;
     }
     let md = path.symlink_metadata().ok()?;
+    if ignored(rules, path, md.is_dir()) {
+        return None;
+    }
     if md.is_dir()
         && matches!(
             event.kind,
@@ -69,13 +108,15 @@ pub fn serve(root: PathBuf) -> io::Result<()> {
     let overflow = lost.clone();
     let selected = root.clone();
     std::thread::spawn(move || -> notify::Result<()> {
+        let rules = Rules::default();
+        let active = rules.clone();
         let base = root.clone();
         let events = tx.clone();
         let (directories, new_dirs) = mpsc::sync_channel(256);
         let mut watcher = RecommendedWatcher::new(
             move |res: notify::Result<Event>| {
                 let row = match res {
-                    Ok(event) => record(&base, event, &directories),
+                    Ok(event) => record(&active, &base, event, &directories),
                     Err(_) => Some(json!({"gap":"incomplete"})),
                 };
                 if let Some(row) = row {
@@ -88,12 +129,12 @@ pub fn serve(root: PathBuf) -> io::Result<()> {
                 .with_follow_symlinks(false)
                 .with_event_kinds(EventKindMask::CORE),
         )?;
-        subscribe(&mut watcher, &root)?;
+        subscribe(&rules, &mut watcher, &root)?;
         let _ = tx.try_send(json!("ready"));
         for dir in new_dirs {
             if label(&root, &dir).is_some()
                 && safe_root(&dir).is_ok()
-                && subscribe(&mut watcher, &dir).is_err()
+                && subscribe(&rules, &mut watcher, &dir).is_err()
             {
                 let _ = tx.try_send(json!({"gap":"incomplete"}));
             }
