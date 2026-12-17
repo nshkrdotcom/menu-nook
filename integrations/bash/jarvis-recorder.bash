@@ -11,10 +11,27 @@ jarvis_run() {
     local tool=${1:-} run rc
     case $tool in git|gh|mix|cargo|cmake|ninja|msbuild|dotnet|npm|python|node|wsl) ;; *) return 64;; esac
     shift
-    read -r run </proc/sys/kernel/random/uuid || return 70
+    if [[ -r /proc/sys/kernel/random/uuid ]]; then
+        read -r run </proc/sys/kernel/random/uuid || return 70
+    else
+        run=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n') || return 70
+    fi
     run=${run//-/}
+    local JARVIS_TOOL=$tool
     jarvis_emit start "$run" "$tool"
     if command "$tool" "$@"; then rc=0; else rc=$?; fi
     jarvis_emit result "$run" "$rc"
     return "$rc"
+}
+
+# Explicit WSL interop sink. No automatic activation or history import.
+jarvis_publish() {
+    [[ $PWD == "$JARVIS_ROOT" && $(pwd -P) == "$JARVIS_ROOT" && $WSL_DISTRO_NAME == "$JARVIS_DISTRO" ]] || return 1
+    /usr/bin/python3 -I -c '
+import json,sys
+session,distro,root,op,run,tool,value=sys.argv[1:]
+data=dict(operation=op,run=run,tool=tool)
+if op=="result":data["exit_code"]=int(value)
+print(json.dumps(dict(session=session,scope=[distro,root],data=data)))' "$1" "$WSL_DISTRO_NAME" "$PWD" "$4" "$5" "$JARVIS_TOOL" "$6" |
+      "$JARVIS_PUBLISHER" publish "$JARVIS_WINDOWS_PROFILE" "$2"
 }

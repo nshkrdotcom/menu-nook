@@ -6,7 +6,7 @@ defmodule NookDesktop.JarvisHost.WorkstationTarget do
       do: env == "windows" and windows_root?(root)
 
   def valid?(kind, %{"root" => root, "environment" => "wsl", "distribution" => distro} = t)
-      when kind in ~w(ubuntu-files file-revisions git gh runs agents bash) and map_size(t) == 3,
+      when kind in ~w(ubuntu-files file-revisions runs bash) and map_size(t) == 3,
       do: linux_root?(root) and identifier?(distro)
 
   def valid?("powershell", %{"root" => root, "environment" => "windows"} = t)
@@ -25,6 +25,15 @@ defmodule NookDesktop.JarvisHost.WorkstationTarget do
     end
   end
 
+  def valid?(kind, %{"occurrence" => occurrence} = t) when kind in ~w(explorer notepad) do
+    is_binary(occurrence) and
+      Regex.match?(
+        ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{16}-[0-9a-fA-F]{16}-[0-9a-fA-F]{16}\z/,
+        occurrence
+      ) and
+      valid?(kind, Map.delete(t, "occurrence"))
+  end
+
   def valid?(kind, %{"application" => app, "environment" => "windows"} = t) when map_size(t) == 2,
     do: {kind, app} in [{"explorer", "explorer.exe"}, {"notepad", "notepad.exe"}]
 
@@ -37,7 +46,7 @@ defmodule NookDesktop.JarvisHost.WorkstationTarget do
 
   defp linux_root?(s) when is_binary(s) and byte_size(s) <= 1024,
     do:
-      String.starts_with?(s, "/") and s != "/" and not String.starts_with?(s, "/mnt/") and
+      Regex.match?(~r{\A/home/[^/]+/[^/].*\z}, s) and
         no_parent?(s)
 
   defp linux_root?(_), do: false

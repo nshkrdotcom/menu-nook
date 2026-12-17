@@ -42,10 +42,10 @@ defmodule NookDesktop.JarvisHost.ContinuousSources do
   end
 
   defp selection!(%{"kind" => kind, "id" => id, "binding" => binding} = s)
-       when kind != "wsl" and map_size(s) in 3..4 do
+       when kind != "wsl" and map_size(s) == 4 do
     true = Regex.match?(~r/\A[0-9a-f]{32}\z/, id) and H.Wire.id?(binding)
     true = Enum.all?(Map.keys(s), &(&1 in ~w(kind id binding target)))
-    true = not Map.has_key?(s, "target") or H.WorkstationTarget.valid?(kind, s["target"])
+    true = H.WorkstationTarget.valid?(kind, s["target"])
     {:ok, rep} = Jarvis.Core.Workstation.representation(kind)
     {{"desktop", id, kind}, "workstation", id, rep, %{adapter: H.ContinuousSource, selection: s}}
   end

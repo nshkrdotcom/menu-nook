@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "jarvis_native.h"
+#include "jarvis_workstation.h"
 #include "replay.h"
 #include "jarvis_review_wire.h"
 #include "jarvis_delivery.h"
@@ -1489,6 +1490,10 @@ static BOOL private_target(const WCHAR *dir, const WCHAR *selector, WCHAR path[M
         if (FAILED(StringCchPrintfW(candidate, MAX_PATH, L"%s\\delivery", root)) ||
             !ordinary_path(candidate, TRUE, folder) || !private_acl(folder)) return FALSE;
         return SUCCEEDED(StringCchPrintfW(path, MAX_PATH, L"%s\\workstation-%s.page", folder, selector + 12));
+    } else if (wcslen(selector) == 44 && !wcsncmp(selector, L"publication-", 12) && wcsspn(selector + 12, L"0123456789abcdef") == 32) {
+        if (FAILED(StringCchPrintfW(candidate, MAX_PATH, L"%s\\delivery", root)) ||
+            !ordinary_path(candidate, TRUE, folder) || !private_acl(folder)) return FALSE;
+        return SUCCEEDED(StringCchPrintfW(path, MAX_PATH, L"%s\\publication-%s.page", folder, selector + 12));
     } else if (wcslen(selector) == 39 && !wcsncmp(selector, L"export-", 7) && wcsspn(selector + 7, L"0123456789abcdef") == 32) {
         if (FAILED(StringCchPrintfW(candidate, MAX_PATH, L"%s\\imports", root)) ||
             !ordinary_path(candidate, TRUE, folder) || !private_acl(folder)) return FALSE;
@@ -1697,6 +1702,8 @@ static BOOL replay_utc(const WCHAR *value,uint64_t *out)
 int jarvis_native_helper(int argc, WCHAR **argv)
 {
     WCHAR checked[MAX_PATH];
+    if (argc == 3 && !wcscmp(argv[1], L"--jarvis-selected-window")) return jarvis_selected_window(argv[2], NULL);
+    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-window-read")) return jarvis_selected_window(argv[2], argv[3]);
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-editor-relay")) return editor_relay(argv[2]);
     if (argc == 4 && !wcscmp(argv[1], L"--jarvis-settings-read")) return read_private(argv[2], argv[3]);
     if (argc == 4 && !wcscmp(argv[1], L"--jarvis-private-read")) return read_private(argv[2], argv[3]);

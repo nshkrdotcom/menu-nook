@@ -436,6 +436,114 @@ defmodule NookDesktop.JarvisControlTest do
     refute_received :opened
   end
 
+  @tag :live
+  @tag :workstation_live
+  @tag :tmp_dir
+  test "registered file source delivers an exact authorized text revision", %{tmp_dir: dir} do
+    profile = Path.join(Path.expand(dir), "store")
+    root = Path.join(Path.expand(dir), "project")
+    File.mkdir!(root)
+    File.write!(Path.join(root, "note.txt"), "selected original")
+    File.mkdir!(profile)
+
+    {_, 0} =
+      System.cmd("icacls", [
+        profile,
+        "/inheritance:r",
+        "/grant:r",
+        String.trim(elem(System.cmd("whoami", []), 0)) <> ":(OI)(CI)F"
+      ])
+
+    File.mkdir!(Path.join(profile, "delivery"))
+    config = %{dir: profile, helper: System.fetch_env!("NOOK_TEST_HELPER")}
+    id = H.id()
+
+    selection = %{
+      "id" => id,
+      "binding" => H.id(),
+      "kind" => "file-revisions",
+      "target" => %{"environment" => "windows", "root" => root}
+    }
+
+    {[d], grants, sources} = H.ContinuousSources.enrollment(config, [selection])
+
+    selected =
+      JSON.encode!(%{
+        "schema_version" => 1,
+        "profile_id" => "p",
+        "locator" => id,
+        "stream" => Tuple.to_list(d.stream)
+      })
+
+    path = Path.join(profile, "journal.db")
+
+    p =
+      Map.merge(d, %{
+        profile: "p",
+        store: "s",
+        guard: "g",
+        revision: 1,
+        digest: :crypto.hash(:sha256, selected),
+        secret: :crypto.strong_rand_bytes(32),
+        limits: Jarvis.Contracts.ProfileLimits.defaults(),
+        available_bytes: fn -> {:ok, 4_294_967_296} end,
+        db: nil
+      })
+
+    :ok = Jarvis.Journal.Database.create(path, p)
+
+    db =
+      start_supervised!(%{
+        id: Jarvis.Journal.Database,
+        type: :supervisor,
+        start: {Jarvis.Journal.Database, :open, [path]}
+      })
+
+    on_exit(fn -> assert :ok = Jarvis.Journal.Database.seal(path) end)
+
+    host = %{
+      dir: profile,
+      path: path,
+      helper: nil,
+      git: nil,
+      model: nil,
+      exchange: native_exchange(H.id(), self()),
+      journal: %{p | db: db},
+      live_grants: grants,
+      sources: sources,
+      read_snapshot: fn _, _ -> {:ok, selected} end
+    }
+
+    start_supervised!({H.Supervisor, host})
+
+    assert Enum.any?(1..60, fn _ ->
+             Process.sleep(50)
+             H.SourceManager.status()[d.stream] in [:committed, :idle]
+           end)
+
+    {:ok, session, _} = H.Session.open()
+    request = %{from_us: 0, until_us: System.system_time(:microsecond) + 8_000_000, cursor: nil}
+    read = fn -> H.Session.corpus(session.token, "desktop", request) end
+
+    original =
+      Enum.find_value(1..70, fn _ ->
+        Process.sleep(60)
+
+        case read.() do
+          {:ok, %{records: [record]}} -> record
+          _ -> nil
+        end
+      end)
+
+    assert original
+    assert [%{bytes_base64: b64}] = Enum.filter(original.parts, &(&1.key == "text"))
+    assert Base.decode64!(b64) == "selected original"
+    assert {:error, _} = H.Session.corpus(H.id(), "desktop", request)
+    assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
+    File.write!(Path.join(root, "note.txt"), "after withdrawal")
+    assert H.SourceManager.status()[d.stream] == :closed
+  end
+
   defp native_exchange(boot, parent) do
     fn key, request ->
       case String.split(request, " ") do

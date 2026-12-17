@@ -46,6 +46,7 @@ defmodule NookDesktop.JarvisHost.WorkstationProbe do
          %{
            "operation" => operation,
            "object" => Integer.to_string(number),
+           "state" => value,
            "outcome" => "unknown"
          }}
 

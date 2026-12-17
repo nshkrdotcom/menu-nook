@@ -42,8 +42,12 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
     {continuous_descriptors, continuous_grants, continuous_sources} =
       H.ContinuousSources.enrollment(config, Map.get(settings, "continuous_sources", []))
 
-    true = MapSet.disjoint?(MapSet.new(Map.keys(continuous_grants)),
-      MapSet.new(Map.keys(grants) ++ Map.keys(editor_grants)))
+    true =
+      MapSet.disjoint?(
+        MapSet.new(Map.keys(continuous_grants)),
+        MapSet.new(Map.keys(grants) ++ Map.keys(editor_grants))
+      )
+
     descriptors = descriptors ++ editor_descriptors ++ continuous_descriptors
     grants = grants |> Map.merge(editor_grants) |> Map.merge(continuous_grants)
     sources = sources |> Map.merge(editor_sources) |> Map.merge(continuous_sources)
@@ -146,12 +150,17 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
   defp allowed_purposes({"desktop", "native", "measured"}, _),
     do: ~w(interpret project saved_read answer)
 
-  defp allowed_purposes(_, %{capture: %{representation: r}}) when r in ~w(desktop.content desktop.visual workspace.events audio.chunks),
-    do: ~w(interpret project saved_read answer)
+  defp allowed_purposes(_, %{capture: %{representation: r}})
+       when r in ~w(desktop.content desktop.visual workspace.events audio.chunks),
+       do: ~w(interpret project saved_read answer)
 
   defp allowed_purposes(_, %{capture: %{representation: rep}}),
-    do: if(Jarvis.Core.Workstation.representation?(rep),
-      do: ~w(interpret project saved_read answer), else: ~w(interpret project saved_read))
+    do:
+      if(Jarvis.Core.Workstation.representation?(rep),
+        do: ~w(interpret project saved_read answer),
+        else: ~w(interpret project saved_read)
+      )
+
   defp allowed_purposes(_, _), do: ~w(interpret project saved_read)
 
   defp memory_route(_config, nil), do: nil
@@ -475,7 +484,9 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
     with {:ok, bytes} <- F.read(c, c.dir, name),
          true <- hash(bytes) == name,
          {:ok, %{"limits" => limits} = snapshot} <- JSON.decode(bytes),
-         true <- ProfileLimits.valid?(limits) and snapshot == settings(c, profile, limits),
+         true <-
+           ProfileLimits.valid?(limits) and
+             Map.put_new(snapshot, "continuous_sources", []) == settings(c, profile, limits),
          do: {:ok, limits}
   end
 
@@ -615,7 +626,10 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
           do: %{"id" => id, "digest" => digest}
         ),
       "continuous_sources" =>
-        for({_key, %{adapter: H.ContinuousSource, selection: selection}} <- Enum.sort(c.sources), do: selection),
+        for(
+          {_key, %{adapter: H.ContinuousSource, selection: selection}} <- Enum.sort(c.sources),
+          do: selection
+        ),
       "editors" =>
         for(
           {_key, %{adapter: H.EditorSource, id: id, uri: uri}} <- Enum.sort(c.sources),

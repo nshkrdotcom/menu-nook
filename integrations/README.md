@@ -1,44 +1,20 @@
-# Workstation source qualification
+# Workstation acquisition
 
-First operational slice of the universal recorder. All admitted originals flow through
-SourceWorker / ProfileGate / Journal. No independent application history store.
+Build the Windows helper and run integrations/build-workstation.ps1 with Cargo installed. Use a fresh private profile. Pass a JSON array to scripts/enable-jarvis.ps1 with -ContinuousSources, -RetainDesktopActivity and the approved Git executable via -Git. No model is required.
 
-| Lane | Initial path | Compare / fallback |
-| --- | --- | --- |
-| Windows activity | existing C capture, coarse input categories | ActivityWatch focus/AFK |
-| Chrome | MV3 selected-tab extension + Native Messaging | history recovery, ActivityWatch; rrweb/Readability on synthetic pages |
-| Explorer | Shell COM probe + UIA | FlaUI and targeted UIA active view |
-| Notepad | selected UIA TextPattern probe | ValuePattern / stable snapshots |
-| PowerShell 5.1/7 | opt-in wrapper | Get-History + PSReadLine; preserve prompts |
-| Ubuntu | opt-in Bash wrapper | bash-preexec / local Atuin history |
-| Windows/Linux files | notify Rust probe | file_system; native watch and inventory reconciliation |
-| Git/GH/builds | Git porcelain v2, selected structured results | Trace2 / tool-native reports |
-| Coding agents | approved structured lifecycle | Codex JSONL / Claude hooks, CASS import trial |
+    [{"kind":"git","id":"0123456789abcdef0123456789abcdef","binding":"project1","target":{"environment":"windows","root":"C:\\work\\demo"}}]
 
-The probes are NOT installed source services. Chrome native host registration and
-per-publisher credentials, live shell hook composition, verified native identity,
-recursive watchers and a supervised WSL worker are still implementation work.
-Never connect a raw publisher payload directly to a Journal writer. The trusted
-host issues a bounded ticket before read and advances only after a verified receipt.
-Use the WorkstationPage encoder and WorkstationSpool for local trusted producers;
-ContinuousSource defines JWS1 signed read/ACK for an independently bound broker.
-The native desktop recorder is retained; its coarse events still need connecting
-to authoritative admission. No raw keystrokes, form values, secret command lines,
-credentials or unrestricted transcripts. Text originals only for authorized selected
-documents/revisions, with explicit limits and gaps. Ordinary recordings use explicit
-source enrollment; no hidden installation, incognito capture or unapproved origins.
+Generate a fresh 32-digit lowercase hex ID per lane. Share a binding only for verified related resources. Select small, non-sensitive workspaces. Filename filters cannot identify every secret.
 
-Dependency manifest: `dependencies.json`; direct Rust pins in Cargo.toml are not
-resolved locks. Generate and commit Cargo.lock on the target toolchain. Use exact
-upstream versions, record checksums/licenses when vendoring; no floating downloads.
-Use native Windows build scripts, existing Mix lockfiles, disposable test workspace,
-Chrome test profile, and selected WSL distro. Keep alternative dependencies out of
-production unless they materially improve measured coverage. WGC/microphone remain
-separate deferred source skeletons.
+* Windows roots support windows-files, file-revisions, git, powershell, runs, gh and agents. The Rust reader reconciles recursive snapshots every five seconds. Short-lived changes between polls can be missed. Oversized inventories (over 512 files or the byte budget) require narrowing the root. No second watcher or journal is required. Git uses the installed CLI.
+* For ubuntu-files, file-revisions, bash or runs use environment wsl, distribution Ubuntu and an absolute root under /home/USER/. Build integrations/source-worker on Linux with cargo build --release --locked and install jarvis-source-probe in /usr/local/bin. Do not enroll aliases of the same tree.
+* For notepad or explorer use environment windows, application notepad.exe or explorer.exe and occurrence from menu-nook.exe --jarvis-selected-window notepad (or explorer) while the intended control has focus. Reselect after reopening. Explorer uses Shell COM. Notepad uses UI Automation. Saved-file correlation and Explorer fallback are pending.
+* For chrome-navigation and optional chrome-interaction and chrome-document use environment windows and origin such as https://example.org. See chrome/native-host.
 
-Acceptance: run both repositories' workstation ExUnit tests, existing authority
-and receipt tests, native content harness, shell smoke scripts, cargo tests and an
-actual enrolled scenario. Assert true source -> ticket -> canonical original -> ACK
--> owner corpus retrieval. Exercise a failed ACK and process restart. Measure CPU,
-bytes, gaps and load. Validate real Notepad/Explorer versions and PowerShell 5.1.
-Do not count probe execution, fixture admission or a compile as live qualification.
+In the selected directory import powershell/Jarvis.Recorder.psm1 and call Start-JarvisPublisher -Publisher PATH_TO_EXE -ProfileDirectory PROFILE -Source SHELL_ID -Runs RUNS_ID. Use Invoke-JarvisObserved -Tool git -ArgumentList @('--version') and Stop-JarvisShellObservation. Runs is optional. Get-JarvisGitHubState reads only number and state. Pipe selected Codex JSON lines to Send-JarvisCodexEvent with explicit publisher, profile directory, source, session and turn. Only event types and identifiers are published.
+
+In Ubuntu source bash/jarvis-recorder.bash. Set JARVIS_SESSION (32 hex digits), JARVIS_WORKSPACE (source ID), JARVIS_DISTRO, JARVIS_ROOT, JARVIS_WINDOWS_PROFILE and JARVIS_PUBLISHER (interop path). Define jarvis_sink() { jarvis_publish "$@"; } and use jarvis_run git --version. Close the shell to unload.
+
+Explicit wrappers preserve existing shell hooks and avoid history, command text and transcripts. History and PSReadLine lack reliable completion status. Atuin, bash-preexec and CASS would add installation or import scope. These choices are design comparisons. No third-party benchmark was performed.
+
+The host authenticates local publication with a private per-source grant and retains one protected pending page per lane for replay until journal acknowledgment. Busy or offline producers have no upstream durable queue. An unconfirmed submission may already have committed. Use owner corpus inspection to check coverage before retrying. Run mix test --include workstation_live with NOOK_TEST_HELPER and NOOK_RECORDER_MODULE pointing to the built helper and module in a disposable test environment.

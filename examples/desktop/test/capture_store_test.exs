@@ -34,7 +34,12 @@ defmodule NookDesktop.CaptureStoreTest do
 
     CaptureStore.ingest(store, events)
 
-    assert_receive {:capture_batch, [%{key: "A", direction: "up"} | _], %{total: 2_001}}
+    assert_receive {:capture_batch, [%{key_class: "activity", direction: "up"} = row | _],
+                    %{total: 2_001}},
+                   1_000
+
+    refute Map.has_key?(row, :key)
+    refute Map.has_key?(row, :a)
     {rows, stats} = CaptureStore.snapshot(store)
     assert length(rows) == 2_000
     assert hd(rows).seq == 2

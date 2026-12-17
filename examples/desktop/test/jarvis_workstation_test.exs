@@ -183,6 +183,54 @@ defmodule NookDesktop.JarvisWorkstationTest do
   @tag :tmp_dir
   @tag :live
   @tag :workstation_live
+  test "recursive inventory reports overflow, reconciles and follows a real rename", %{
+    tmp_dir: dir
+  } do
+    root = Path.expand(dir)
+    nested = Path.join(root, "nested")
+    File.mkdir!(nested)
+    File.write!(Path.join(nested, "before.txt"), "original")
+
+    extra =
+      for n <- 1..512 do
+        name = Path.join(nested, Integer.to_string(n))
+        File.write!(name, "")
+        name
+      end
+
+    selection = %{
+      "kind" => "windows-files",
+      "id" => @id,
+      "binding" => @env,
+      "target" => %{"root" => root, "environment" => "windows"}
+    }
+
+    {:ok, s} =
+      H.WorkstationFiles.init(selection, %{helper: System.fetch_env!("NOOK_TEST_HELPER")})
+
+    {:ok, %{"gap" => "source_restart"}, s} = H.WorkstationFiles.next(s)
+    assert {:ok, %{"gap" => "overflow"}, s} = H.WorkstationFiles.next(s)
+    Enum.each(extra, &File.rm!/1)
+
+    assert {:ok, %{"fields" => %{"operation" => "reconcile", "resource" => id}}, s} =
+             H.WorkstationFiles.next(%{s | due: nil})
+
+    File.rename!(Path.join(nested, "before.txt"), Path.join(nested, "after.txt"))
+
+    assert {:ok,
+            %{
+              "fields" => %{
+                "operation" => "rename",
+                "previous_path" => "nested/before.txt",
+                "path" => "nested/after.txt",
+                "resource" => ^id
+              }
+            }, _} = H.WorkstationFiles.next(%{s | due: nil})
+  end
+
+  @tag :live
+  @tag :workstation_live
+  @tag :tmp_dir
   test "selected Windows files and Git return actual revisions and no protected entries", %{
     tmp_dir: dir
   } do
@@ -249,7 +297,9 @@ defmodule NookDesktop.JarvisWorkstationTest do
       "target" => %{"environment" => "windows", "root" => root}
     }
 
-    {[d], grants, sources} = H.ContinuousSources.enrollment(config, [selection])
+    shell = %{selection | "kind" => "powershell", "id" => @env}
+    {[d, extra], grants, sources} = H.ContinuousSources.enrollment(config, [selection, shell])
+    d = Map.put(d, :additional_streams, [extra])
     key = d.stream
 
     p =
@@ -325,6 +375,59 @@ defmodule NookDesktop.JarvisWorkstationTest do
              H.SourceWorker.handle_info(:read, %{w | adapter_state: restarted, cursor: next})
 
     refute File.exists?(Path.join(profile, "delivery/workstation-" <> @id <> ".page"))
+
+    {:ok, offer} =
+      Agent.get(manager, fn _ ->
+        Jarvis.delegate_source(gate, reader, "desktop", @env, "powershell")
+      end)
+
+    {:ok, shell_lease, start} = Jarvis.open_source(gate, offer)
+    shell_source = Map.merge(sources[extra.stream], %{boot: @env, epoch: 1})
+    {:ok, adapter} = H.ContinuousSource.init(shell_source, extra.stream, start)
+
+    shell_worker = %{
+      worker
+      | lease: shell_lease,
+        key: extra.stream,
+        cursor: start,
+        adapter_state: adapter,
+        source: shell_source,
+        spec: grants[extra.stream].capture
+    }
+
+    {:noreply, ready} = H.SourceWorker.handle_info(:read, shell_worker)
+    publisher = Path.join(Path.dirname(config.helper), "jarvis-publisher.exe")
+
+    task =
+      Task.async(fn ->
+        script = """
+        $ErrorActionPreference='Stop'
+        $WarningPreference='Stop'
+        Import-Module $env:NOOK_RECORDER_MODULE
+        Start-JarvisPublisher -Publisher $env:TEST_PUBLISHER -ProfileDirectory $env:TEST_PROFILE -Source '#{@env}'
+        Invoke-JarvisObserved -Tool git -ArgumentList @('--version') | Out-Null
+        Stop-JarvisShellObservation
+        """
+
+        System.cmd(
+          "powershell.exe",
+          ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+          cd: root,
+          env: [{"TEST_PUBLISHER", publisher}, {"TEST_PROFILE", profile}],
+          stderr_to_stdout: true
+        )
+      end)
+
+    final =
+      Enum.reduce_while(1..60, ready, fn _, current ->
+        Process.sleep(35)
+        assert :ok = control.({:armed, @env, 1})
+        assert {:noreply, next} = H.SourceWorker.handle_info(:read, current)
+        if next.cursor.next_seq == 4, do: {:halt, next}, else: {:cont, next}
+      end)
+
+    assert {_, 0} = Task.await(task, 6000)
+    assert final.cursor.next_seq == 4
     assert control.(:stop) in [:ok, {:error, :persistence_pending}]
     assert {:stop, :normal, _} = H.SourceWorker.handle_info(:read, w)
   end

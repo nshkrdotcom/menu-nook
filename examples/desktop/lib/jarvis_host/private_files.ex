@@ -74,6 +74,10 @@ defmodule NookDesktop.JarvisHost.PrivateFiles do
     if Regex.match?(~r/\A[0-9a-f]{32}\z/, id), do: "delivery/workstation-" <> id <> ".page"
   end
 
+  defp file_name("publication-" <> id) do
+    if Regex.match?(~r/\A[0-9a-f]{32}\z/, id), do: "delivery/publication-" <> id <> ".page"
+  end
+
   defp file_name("export-" <> id) do
     if Regex.match?(~r/\A[0-9a-f]{32}\z/, id), do: "imports/" <> id <> ".json"
   end

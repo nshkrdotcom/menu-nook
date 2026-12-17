@@ -5,6 +5,20 @@ defmodule NookDesktop.JarvisHost.ContinuousSource do
 
   def init(
         %{
+          selection: %{"kind" => kind, "target" => %{"occurrence" => _}} = selection,
+          config: config
+        } = source,
+        key,
+        cursor
+      )
+      when kind in ~w(explorer notepad) do
+    with {:ok, producer} <- H.WorkstationWindow.init(selection, config) do
+      init_local(Map.put(source, :producer, {H.WorkstationWindow, producer}), key, cursor)
+    end
+  end
+
+  def init(
+        %{
           selection: %{"kind" => kind, "target" => %{"environment" => env}} = selection,
           config: config
         } = source,
@@ -22,12 +36,19 @@ defmodule NookDesktop.JarvisHost.ContinuousSource do
     end
   end
 
-  def init(%{producer: {_, _}} = source, key, cursor) do
-    case H.WorkstationSource.init(source, key, cursor) do
-      {:ok, state} -> {:ok, %{local: state}}
-      error -> error
+  def init(
+        %{selection: %{"kind" => kind, "target" => _} = selection, config: %{dir: _} = config} =
+          source,
+        key,
+        cursor
+      )
+      when kind in ~w(powershell bash runs agents gh chrome-navigation chrome-interaction chrome-document) do
+    with {:ok, producer} <- H.WorkstationPublisher.init(selection, config) do
+      init_local(Map.put(source, :producer, {H.WorkstationPublisher, producer}), key, cursor)
     end
   end
+
+  def init(%{producer: {_, _}} = source, key, cursor), do: init_local(source, key, cursor)
 
   def init(
         %{
@@ -45,6 +66,13 @@ defmodule NookDesktop.JarvisHost.ContinuousSource do
   end
 
   def init(_, _, _), do: {:error, :unavailable}
+
+  defp init_local(source, key, cursor) do
+    case H.WorkstationSource.init(source, key, cursor) do
+      {:ok, state} -> {:ok, %{local: state}}
+      error -> error
+    end
+  end
 
   def next(%{local: state} = s, cursor, spec) do
     case H.WorkstationSource.next(state, cursor, spec) do

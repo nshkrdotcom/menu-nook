@@ -1,6 +1,6 @@
 defmodule NookDesktop.JarvisHostBoundaryTest do
   use ExUnit.Case, async: true
-  alias NookDesktop.JarvisHost.{Activity, Console, Scanner, Session, Wire}
+  alias NookDesktop.JarvisHost.{Activity, Scanner, Session, Wire}
 
   alias NookDesktop.JarvisHost.SourceWorker
 
@@ -336,8 +336,8 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
       }
     end
 
-    first = editor.("a", 1, "Keep café old")
-    last = editor.("b", 2, "Keep café <new>")
+    first = editor.("a", 1, "Keep cafÃ© old")
+    last = editor.("b", 2, "Keep cafÃ© <new>")
 
     render = fn prior, revision ->
       claim = %{

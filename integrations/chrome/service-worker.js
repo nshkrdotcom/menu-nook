@@ -41,10 +41,11 @@ chrome.action.onClicked.addListener(async tab => {
     if (msg?.type === 'revoked') { stop(); return; }
     if (msg?.type !== 'approved' || msg.origin !== s.origin || s.approved) return;
     s.approved = true;
+    s.interaction = msg.interaction === true;
+    s.documents = msg.document === true;
     await chrome.action.setBadgeText({tabId: s.tab, text: 'REC'});
     propose('activate', s.tab, s.document, url);
-    try { await chrome.scripting.executeScript({target: {tabId: s.tab}, files: ['content.js']}); }
-    catch { /* navigation still observable; host records partial coverage */ }
+    await inject(s);
   });
   try { port.postMessage({version: 1, type: 'request-enrollment', origin: s.origin, tab: String(s.tab)}); }
   catch { stop(); }
@@ -56,19 +57,34 @@ chrome.webNavigation.onCommitted.addListener(d => {
   selected.document = d.documentId || crypto.randomUUID();
   propose('commit', d.tabId, selected.document, url);
   // activeTab grant may have been lost: never silently extend permissions.
-  if (selected.approved) chrome.scripting.executeScript({target: {tabId: d.tabId}, files: ['content.js']}).catch(() => {});
+  if (selected.approved) inject(selected);
 });
 chrome.webNavigation.onHistoryStateUpdated.addListener(d => {
   if (d.frameId === 0) propose('history_state', d.tabId, d.documentId, d.url);
 });
 chrome.tabs.onRemoved.addListener(tab => { if (selected?.tab === tab) stop(); });
+async function inject(s) {
+  if (!s.documents && !s.interaction) return;
+  try {
+    await chrome.scripting.executeScript({target: {tabId: s.tab}, files: ['content.js']});
+    if (selected === s) await chrome.tabs.sendMessage(s.tab, {
+      type:'jarvis-start', origin:s.origin, documents:s.documents, interaction:s.interaction
+    }, {frameId:0});
+  } catch { if (selected === s) stop(); }
+}
 chrome.runtime.onMessage.addListener((msg, sender) => {
   const s = selected;
-  if (!s?.approved || sender.tab?.id !== s.tab || sender.frameId !== 0 || msg?.type !== 'interaction') return;
+  if (!s?.approved || sender.tab?.incognito || sender.tab?.id !== s.tab || sender.frameId !== 0) return;
   const url = safeUrl(sender.url);
-  if (!url || new URL(url).origin !== s.origin || !['invoke','scroll','edit','focus'].includes(msg.operation)) return;
-  if (typeof msg.target !== 'string' || !/^[0-9a-f-]{36}$/.test(msg.target)) return;
-  try { s.port.postMessage({version: 1, type: 'interaction', operation: msg.operation,
-    id: crypto.randomUUID().replaceAll('-', ''), occurred_us: Date.now() * 1000,
-    document: sender.documentId || s.document, target: msg.target}); } catch { stop(); }
+  if (!url || new URL(url).origin !== s.origin) return;
+  const document = s.document;
+  try {
+    if (msg?.type === 'document' && s.documents && typeof msg.text === 'string' &&
+        new TextEncoder().encode(msg.text).length <= 16384) {
+      s.port.postMessage({type:'document',document,text:msg.text});
+    } else if (msg?.type === 'interaction' && s.interaction && ['invoke','scroll'].includes(msg.operation) &&
+        typeof msg.target === 'string' && /^[0-9a-f-]{36}$/.test(msg.target)) {
+      s.port.postMessage({type:'interaction',operation:msg.operation,document,target:msg.target});
+    }
+  } catch { stop(); }
 });

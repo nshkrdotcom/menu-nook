@@ -139,7 +139,12 @@ defmodule NookDesktop.JarvisHost.Supervisor do
   end
 
   @impl true
-  def init(%{journal_format: 1} = config) do
+  def init(%{journal_format: 1} = config), do: children(config)
+
+  def init(%{helper: nil, exchange: exchange} = config) when is_function(exchange, 2),
+    do: children(config)
+
+  defp children(config) do
     children = [
       {Jarvis.Diagnostics, []},
       {H.DesktopTrace, config: config},

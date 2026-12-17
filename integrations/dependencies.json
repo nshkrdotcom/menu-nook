@@ -7,14 +7,14 @@
       "upstream": "https://github.com/notify-rs/notify",
       "version": "8.2.0",
       "purpose": "filesystem probe",
-      "status": "manifest-pinned; generate Cargo.lock and qualify"
+      "status": "not selected; unavailable in the offline cache"
     },
     {
       "name": "serde_json",
       "upstream": "https://github.com/serde-rs/json",
-      "version": "1.0.140",
+      "version": "1.0.157",
       "purpose": "probe JSON",
-      "status": "manifest-pinned; generate Cargo.lock"
+      "status": "MIT OR Apache-2.0; checksum and dependencies pinned by Cargo.lock"
     },
     {
       "name": "file_system",

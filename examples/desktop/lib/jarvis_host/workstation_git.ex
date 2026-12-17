@@ -21,7 +21,7 @@ defmodule NookDesktop.JarvisHost.WorkstationGit do
          id: id,
          environment: binding,
          session: H.id(),
-         resource: "repo-" <> id,
+         resource: Jarvis.Core.Workstation.digest(JSON.encode!(["windows", nil, root, nil])),
          previous: nil,
          due: nil,
          gap: true

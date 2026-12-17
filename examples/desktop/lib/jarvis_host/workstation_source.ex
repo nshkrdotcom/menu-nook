@@ -49,8 +49,8 @@ defmodule NookDesktop.JarvisHost.WorkstationSource do
              {:ok, bytes} <- H.WorkstationSpool.seal(s, cursor, spec, event) do
           {:ok, bytes, %{s | producer: producer}}
         else
-          false -> {:error, :binding_mismatch}
-          error -> error
+          error ->
+            rejected(s.module, producer, error)
         end
 
       {:idle, producer} ->
@@ -61,10 +61,21 @@ defmodule NookDesktop.JarvisHost.WorkstationSource do
     end
   end
 
+  defp rejected(module, producer, error) do
+    if module == H.WorkstationPublisher, do: H.WorkstationPublisher.discard(producer)
+    if error == false, do: {:error, :binding_mismatch}, else: error
+  end
+
   def ack(s, page) do
     case H.WorkstationSpool.ack(s, page) do
-      :ok -> {:ok, s}
-      error -> error
+      :ok when s.module == H.WorkstationPublisher ->
+        {:ok, %{s | producer: H.WorkstationPublisher.commit(s.producer)}}
+
+      :ok ->
+        {:ok, s}
+
+      error ->
+        error
     end
   end
 

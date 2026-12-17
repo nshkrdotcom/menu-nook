@@ -211,6 +211,9 @@ function Publish-NookRelease($Stage, [string]$ReuseNativeFrom) {
         & "$($Stage.Source)\build.ps1" | Out-Host
         Copy-Item -LiteralPath "$($Stage.Source)\out\menu-nook.exe" -Destination $tray
     }
+    $tools = Join-Path $output 'desktop-provider\bin'
+    & "$($Stage.Source)\integrations\build-workstation.ps1" -Destination $tools
+    & "$PSScriptRoot\sign.ps1" -Path @("$tools\jarvis-source-probe.exe","$tools\jarvis-publisher.exe")
     $Stage.Fields.Native = (Get-FileHash -LiteralPath $tray).Hash
     $Stage.Fields.Provider = Get-NookTreeDigest "$output\desktop-provider"
     $manifest = Join-Path $output 'pair.psd1'
