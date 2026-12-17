@@ -47,7 +47,6 @@ static void ensure_jarvis(HWND window)
 
 static void open_jarvis(HWND window)
 {
-    capture_stop();
     open_when_ready = TRUE;
     ensure_jarvis(window);
 }
