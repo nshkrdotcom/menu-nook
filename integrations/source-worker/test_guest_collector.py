@@ -1,4 +1,5 @@
 """Linux fixture tests; no installed profile, systemd service, or personal files."""
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -126,6 +127,64 @@ class GuestCollectorTest(unittest.TestCase):
         self.assertIn({"gap": "checkpoint"}, self.drain())
         self.assertEqual(self.db.execute("SELECT path FROM inventory").fetchall(), [("b.txt",)])
 
+    def test_inventory_larger_than_spool_converges_across_restart(self):
+        for i in range(21):
+            (self.root / f"file-{i:03d}.txt").write_text("fixture")
+        all_events = []
+        with patch.object(collector, "MAX_PENDING", 8):
+            self.assertFalse(self.scan(True))
+            initial = collector.status(self.db)
+            self.assertEqual(initial["issue"], "queue_pressure")
+            self.assertGreater(initial["inventory"], 0)
+            self.assertLess(initial["inventory"], 21)
+            self.assertIsNone(initial["last_scan_us"])
+            self.assertLessEqual(initial["pending"], 8)
+            issued = collector.read_batch(self.db, 4)
+            self.db.close()
+            self.db = collector.connect(self.spool, self.selection)
+            self.assertEqual(collector.read_batch(self.db, 4)["events"], issued["events"])
+            all_events.extend(self.drain())
+            for i in range(10):
+                done = self.scan(i == 0)
+                self.assertLessEqual(collector.status(self.db)["pending"], 8)
+                all_events.extend(self.drain())
+                if done:
+                    break
+            self.assertTrue(done)
+        paths = [e["path"] for e in all_events if "path" in e]
+        self.assertEqual(len(paths), 21)
+        self.assertEqual(len(set(paths)), 21)
+        self.assertEqual(collector.status(self.db)["inventory"], 21)
+        self.assertEqual(collector.status(self.db)["state"], "ready")
+        self.assertTrue(self.scan())
+        self.assertEqual(self.drain(), [])
+
+    def test_large_root_and_specific_limit_diagnostics(self):
+        for i in range(20_001):
+            (self.root / f"file-{i:05d}.txt").touch()
+        rows = collector.inventory(self.root)
+        self.assertEqual(len(rows), 20_001)
+        self.assertTrue(collector.reconcile(self.db, rows, lambda: True))
+        self.assertEqual(collector.status(self.db)["inventory"], 20_001)
+        with patch.object(collector, "MAX_FILES", 2):
+            with self.assertRaisesRegex(collector.ScanLimit, "file_limit"):
+                collector.inventory(self.root)
+        collector.issue(self.db, "file_limit", lambda: True)
+        self.assertEqual(collector.status(self.db)["issue"], "file_limit")
+        self.assertEqual(collector.status(self.db)["inventory"], 20_001)
+        self.assertEqual(json.loads(self.db.execute(
+            "SELECT event FROM pending ORDER BY seq DESC LIMIT 1").fetchone()[0]), {"gap": "overflow"})
+
+    def test_partial_reconciliation_revocation_rolls_back(self):
+        for i in range(10):
+            (self.root / f"file-{i}.txt").touch()
+        checks = iter((True, False))
+        with patch.object(collector, "MAX_PENDING", 5):
+            self.assertFalse(collector.reconcile(self.db, collector.inventory(self.root), lambda: next(checks)))
+        self.assertEqual(collector.status(self.db)["inventory"], 0)
+        self.assertEqual(collector.status(self.db)["pending"], 0)
+        self.assertIsNone(collector.status(self.db)["issue"])
+
     def test_incomplete_scan_preserves_baseline_and_scope(self):
         (self.root / "a.txt").write_text("before")
         self.assertTrue(self.scan())
@@ -159,7 +218,7 @@ class GuestCollectorTest(unittest.TestCase):
                         self.fail("collector exited")
                     if path.exists():
                         try:
-                            with sqlite3.connect(path, timeout=1) as db:
+                            with closing(sqlite3.connect(path, timeout=1)) as db:
                                 if predicate(db):
                                     return
                         except sqlite3.OperationalError:

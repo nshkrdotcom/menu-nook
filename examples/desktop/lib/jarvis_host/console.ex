@@ -863,6 +863,7 @@ defmodule NookDesktop.JarvisHost.Console do
     age = if health.last_scan_us, do: System.system_time(:microsecond) - health.last_scan_us
     state = cond do
       System.system_time(:millisecond) - health.sampled_ms > 15_000 -> "stale health sample"
+      health.state == "degraded" -> "degraded"
       is_nil(age) or age < 0 or age > 90_000_000 -> "stale scan"
       true -> health.state
     end

@@ -8,7 +8,7 @@ $root = Split-Path $PSScriptRoot
 . "$PSScriptRoot\paired-release.ps1"
 $runtime = Join-Path $root 'out\dev-runtime'
 $saved = @{}
-foreach ($key in 'Path','MIX_ENV','MIX_HOME','MIX_TARGET','ERL_LIBS','NOOK_TEST_HELPER') {
+foreach ($key in 'Path','MIX_ENV','MIX_HOME','MIX_TARGET','ERL_LIBS','NOOK_TEST_HELPER','NOOK_TEST_FOCUS_HELPER') {
     $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
 }
 try {
@@ -20,19 +20,19 @@ try {
     $env:MIX_ENV = if ($Test) { 'test' } else { 'prod' }
     if ($Test -and !$Generic) {
         $previous = Get-NookReusableNative $root
-        $nativeProof = Join-Path $root 'out\native-qualified.txt'
+        # The fixture is development output, never part of a signed release.
+        # Rebuild it from the current test sources even when native is reused.
+        & (Join-Path $root 'tests\jarvis_focus_check.ps1')
+        $env:NOOK_TEST_FOCUS_HELPER = Join-Path $root 'out\jarvis-focus-check.exe'
+        if (!(Test-Path -LiteralPath $env:NOOK_TEST_FOCUS_HELPER -PathType Leaf)) {
+            throw 'Native focus fixture missing after build.'
+        }
         if ($previous) {
             $env:NOOK_TEST_HELPER = Join-Path $previous 'menu-nook.exe'
-            $nativeHash = (Get-FileHash -LiteralPath $env:NOOK_TEST_HELPER).Hash
-            if (!(Test-Path -LiteralPath $nativeProof) -or [IO.File]::ReadAllText($nativeProof) -cne $nativeHash) {
-                & (Join-Path $root 'tests\jarvis_focus_check.ps1')
-                [IO.File]::WriteAllText($nativeProof,$nativeHash)
-            } else { Write-Host 'Using previously qualified unchanged signed native helper.' }
+            Write-Host 'Using verified unchanged signed native helper with current focus fixture.'
         } else {
-            & (Join-Path $root 'tests\jarvis_focus_check.ps1')
             $env:NOOK_TEST_HELPER = Join-Path $root 'out\menu-nook.exe'
             & (Join-Path $root 'build.ps1')
-            [IO.File]::WriteAllText($nativeProof,(Get-FileHash -LiteralPath $env:NOOK_TEST_HELPER).Hash)
         }
     }
     if ($Test -or $Generic) {

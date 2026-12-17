@@ -18,14 +18,20 @@ import sys
 import time
 import uuid
 
-MAX_FILES = 20_000
+# Inventory capacity is independent of the undelivered observation budget.
+MAX_FILES = 200_000
 MAX_PENDING = 50_000
-MAX_ENTRIES = 100_000
+MAX_ENTRIES = 1_000_000
+MAX_SCAN_SECONDS = 120
 INTERVAL = 5
 HEX = re.compile(r"[0-9a-f]{32}\Z")
 BINDING = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 EXCLUDED = {"node_modules", "target", "_build", "deps", "appdata", "private",
             "build", "dist", "venv", "__pycache__", "htmlcov"}
+
+
+class ScanLimit(OverflowError):
+    """Controlled limit code; never expose private paths or exception details."""
 
 
 def now():
@@ -206,15 +212,20 @@ def inventory(root, allowed=lambda: True):
     device = root.stat().st_dev
     rows = {}
     visited = 0
-    deadline = time.monotonic() + 45
+    deadline = time.monotonic() + MAX_SCAN_SECONDS
+
+    def check_scan():
+        if time.monotonic() > deadline:
+            raise ScanLimit("scan_timeout")
+        if not allowed():
+            raise InterruptedError("scan interrupted")
     # Recognize an enclosing ordinary Git worktree too.
     repo = next((p for p in (root, *root.parents)
                  if (p / ".git").is_dir() and not (p / ".git").is_symlink()), None)
     stack = [(root, repo)]
     while stack:
         directory, repo = stack.pop()
-        if time.monotonic() > deadline or not allowed():
-            raise InterruptedError("scan interrupted")
+        check_scan()
         if (directory / ".git").is_dir() and not (directory / ".git").is_symlink():
             repo = directory
         # Do not follow directories swapped for symlinks during traversal.
@@ -225,12 +236,20 @@ def inventory(root, allowed=lambda: True):
             for entry in entries:
                 visited += 1
                 if visited > MAX_ENTRIES:
-                    raise OverflowError("entry limit")
+                    raise ScanLimit("entry_limit")
+                if visited % 256 == 0:
+                    check_scan()
                 path = Path(entry.path)
                 if safe_label(str(path.relative_to(root))) and not entry.is_symlink():
                     children.append(path)
-        ignored = git_ignored(repo, children) if repo else set()
-        for path in children:
+        ignored = set()
+        if repo:
+            for offset in range(0, len(children), 4096):
+                check_scan()
+                ignored.update(git_ignored(repo, children[offset:offset + 4096]))
+        for index, path in enumerate(children):
+            if index % 256 == 0:
+                check_scan()
             if path in ignored:
                 continue
             md = path.lstat()
@@ -238,7 +257,7 @@ def inventory(root, allowed=lambda: True):
                 continue
             if stat.S_ISDIR(md.st_mode):
                 if len(path.relative_to(root).parts) > 64:
-                    raise OverflowError("depth limit")
+                    raise ScanLimit("depth_limit")
                 stack.append((path, repo))
             elif stat.S_ISREG(md.st_mode) and md.st_nlink == 1:
                 if path.resolve(strict=True) != path:
@@ -248,7 +267,8 @@ def inventory(root, allowed=lambda: True):
                     raise OSError("ambiguous identity")
                 rows[key] = (str(path.relative_to(root)), f"{md.st_mtime_ns}-{md.st_ctime_ns}", md.st_size)
                 if len(rows) > MAX_FILES:
-                    raise OverflowError("file limit")
+                    raise ScanLimit("file_limit")
+    check_scan()
     return rows
 
 
@@ -259,9 +279,14 @@ def append(db, event):
 def mark_issue(db, reason):
     issue, count = db.execute("SELECT issue,(SELECT COUNT(*) FROM pending) FROM identity").fetchone()
     if issue != reason and count < MAX_PENDING:
-        append(db, {"gap": reason})
+        # Diagnostic detail stays local; Journal gap vocabulary is unchanged.
+        gap = "incomplete" if reason == "incomplete" else "overflow"
+        if reason == "scan_timeout":
+            gap = "incomplete"
+        append(db, {"gap": gap})
     # If absolutely full, retain a deferred overflow indication for recovery.
-    db.execute("UPDATE identity SET issue=?", (reason if count < MAX_PENDING else "deferred-overflow",))
+    next_issue = reason if count < MAX_PENDING or issue == reason else "deferred-overflow"
+    db.execute("UPDATE identity SET issue=?", (next_issue,))
 
 
 def record(identity, path, operation, size, at, previous=None):
@@ -273,49 +298,76 @@ def record(identity, path, operation, size, at, previous=None):
 
 
 def reconcile(db, rows, allowed, restarted=False):
-    """Inventory and all corresponding queue entries settle atomically."""
+    """Settle only changes whose corresponding originals fit the durable queue.
+
+    A scan must be complete before any removals are inferred. On queue pressure,
+    keep the unrecorded differences out of the baseline, so a subsequent complete
+    scan can reconcile them. A checkpoint and last_scan advance only when the
+    whole inventory converges. Pending sequence and receipt semantics are intact.
+    """
     db.execute("BEGIN IMMEDIATE")
     try:
         if not allowed():
             db.execute("ROLLBACK")
             return False
         old = {i: (p, stamp, size) for i, p, stamp, size in db.execute("SELECT * FROM inventory")}
-        started, issue = db.execute("SELECT started,issue FROM identity").fetchone()
+        started, previous_issue = db.execute("SELECT started,issue FROM identity").fetchone()
         at = now()
-        events = []
+        prefix = []
         if restarted:
-            events.append({"gap": "source_restart"})
-        if not started or issue or restarted:
-            if issue == "deferred-overflow":
-                events.append({"gap": "overflow"})
-            events.append({"gap": "checkpoint"})
-        for i, (path, stamp, size) in sorted(rows.items()):
-            previous = old.get(i)
-            if previous is None:
-                events.append(record(i, path, "reconcile" if not started or issue else "create", size, at))
-            elif previous[0] != path:
-                events.append(record(i, path, "rename", size, at, previous[0]))
-            elif previous != (path, stamp, size):
-                events.append(record(i, path, "modify", size, at))
+            prefix.append({"gap": "source_restart"})
+        if not started or previous_issue or restarted:
+            if previous_issue == "deferred-overflow":
+                prefix.append({"gap": "overflow"})
+            prefix.append({"gap": "checkpoint"})
+        # Remove before adding: intermediate inventory cannot exceed either
+        # complete snapshot's size, even when all identities change.
+        changes = []
         for i in sorted(old.keys() - rows.keys()):
             path, _, size = old[i]
-            events.append(record(i, path, "remove", size, at))
+            changes.append((i, None, "remove", path, size, None))
+        for i, row in sorted(rows.items()):
+            path, stamp, size = row
+            previous = old.get(i)
+            if previous is None:
+                operation = "reconcile" if not started or previous_issue else "create"
+            elif previous[0] != path:
+                operation = "rename"
+            elif previous != row:
+                operation = "modify"
+            else:
+                continue
+            changes.append((i, row, operation, path, size, previous[0] if operation == "rename" else None))
         count = db.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
-        if count + len(events) > MAX_PENDING - 1:
-            mark_issue(db, "overflow")
-            db.execute("COMMIT" if allowed() else "ROLLBACK")
-            return False
-        for event in events:
-            append(db, event)
-        db.executemany("DELETE FROM inventory WHERE id=?", ((i,) for i in old.keys() - rows.keys()))
-        db.executemany("INSERT INTO inventory VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,stamp=excluded.stamp,size=excluded.size",
-                       ((i, *row) for i, row in rows.items() if old.get(i) != row))
-        db.execute("UPDATE identity SET last_scan=?,issue=NULL,started=1", (at,))
+        complete = count + len(prefix) + len(changes) <= MAX_PENDING - 1
+        if complete:
+            for event in prefix:
+                append(db, event)
+            selected = changes
+        else:
+            # Reserve a slot for a future gap. Pressure indicates that the
+            # complete diff cannot be represented at this instant, not a count
+            # of lost events. Existing queue entries are never overwritten.
+            mark_issue(db, "queue_pressure")
+            free = max(0, MAX_PENDING - 1 - db.execute("SELECT COUNT(*) FROM pending").fetchone()[0])
+            if restarted and free:
+                append(db, {"gap": "source_restart"})
+                free -= 1
+            selected = changes[:free]
+        for identity, row, operation, path, size, previous in selected:
+            append(db, record(identity, path, operation, size, at, previous))
+            if row is None:
+                db.execute("DELETE FROM inventory WHERE id=?", (identity,))
+            else:
+                db.execute("INSERT INTO inventory VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,stamp=excluded.stamp,size=excluded.size",
+                           (identity, *row))
+        if complete:
+            db.execute("UPDATE identity SET last_scan=?,issue=NULL,started=1", (at,))
         if not allowed():
             db.execute("ROLLBACK")
             return False
         db.execute("COMMIT")
-        return True
+        return complete
     except BaseException:
         if db.in_transaction:
             db.execute("ROLLBACK")
@@ -411,8 +463,13 @@ def run(authority, base):
                             return allowed()
                         return True
                     rows = inventory(selection["target"]["root"], scan_allowed)
-                    if reconcile(db, rows, allowed, seen.get(key) != epoch):
+                    reconcile(db, rows, allowed, seen.get(key) != epoch)
+                    if allowed():
+                        # A pressure-limited transaction records its coverage
+                        # gap. Do not emit a restart for every subsequent scan.
                         seen[key] = epoch
+                except ScanLimit as error:
+                    issue(db, error.args[0], allowed)
                 except (OSError, ValueError, OverflowError, subprocess.SubprocessError) as error:
                     issue(db, "overflow" if isinstance(error, OverflowError) else "incomplete", allowed)
                 finally:

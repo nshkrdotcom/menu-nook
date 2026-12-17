@@ -160,10 +160,11 @@ defmodule NookDesktop.JarvisHost.SourceManager do
   defp guest_sample(%{"version" => 1, "state" => state, "pending" => pending,
                       "inventory" => inventory, "last_scan_us" => scan, "issue" => issue})
        when state in ~w(ready degraded) and is_integer(pending) and pending in 0..50_000 and
-              is_integer(inventory) and inventory in 0..20_000 and
+              is_integer(inventory) and inventory in 0..200_000 and
               (is_nil(scan) or (is_integer(scan) and scan >= 0)) do
     %{state: state, pending: pending, inventory: inventory, last_scan_us: scan,
-      issue: if(issue in [nil, "overflow", "incomplete", "deferred-overflow"], do: issue, else: "unknown"),
+      issue: if(issue in [nil, "overflow", "incomplete", "deferred-overflow", "queue_pressure",
+                         "file_limit", "entry_limit", "depth_limit", "scan_timeout"], do: issue, else: "unknown"),
       sampled_ms: System.system_time(:millisecond)}
   end
 

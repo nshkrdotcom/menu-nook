@@ -5,7 +5,7 @@ param([string]$JarvisRoot = (Join-Path $HOME 'projects\jarvis'))
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $jarvis = (Resolve-Path -LiteralPath $JarvisRoot).Path
-$names = @('Path','MIX_HOME','MIX_ENV','MIX_TARGET','NOOK_TEST_HELPER',
+$names = @('Path','MIX_HOME','MIX_ENV','MIX_TARGET','NOOK_TEST_HELPER','NOOK_TEST_FOCUS_HELPER',
     'NOOK_QA_CONTEXT_MODEL','NOOK_QA_CONTEXT_DIGEST')
 $saved = @{}
 foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name,'Process') }
@@ -60,6 +60,7 @@ try {
     & (Join-Path $root 'build.ps1') | Out-Host
     & (Join-Path $root 'tests\jarvis_focus_check.ps1')
     $env:NOOK_TEST_HELPER = Join-Path $root 'out\menu-nook.exe'
+    $env:NOOK_TEST_FOCUS_HELPER = Join-Path $root 'out\jarvis-focus-check.exe'
     & (Join-Path $root 'scripts\sign.ps1') -Path $env:NOOK_TEST_HELPER -VerifyOnly
     $desktop = & (Join-Path $root 'scripts\stage-desktop.ps1') -JarvisRoot $jarvis
     Push-Location $desktop

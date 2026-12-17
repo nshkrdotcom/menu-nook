@@ -24,7 +24,10 @@ defmodule NookDesktop.JarvisProfileCreationTest do
         assert :ok = Database.seal(path)
       end
 
-      File.rm_rf!(dir)
+      # Port owners are stopped before on_exit, but Windows can still be
+      # releasing native helper handles. Retry only bounded filesystem errors.
+      attempts = if match?({:win32, _}, :os.type()), do: 50, else: 0
+      remove_fixture!(dir, attempts)
     end)
 
     guard = root <> ".guard"
@@ -69,6 +72,21 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       %{dir: root, helper: helper, model: nil, models: [], qualified_models: []},
       %{}
     )
+  end
+
+  defp remove_fixture!(dir, attempts) do
+    case File.rm_rf(dir) do
+      {:ok, _} ->
+        :ok
+
+      {:error, reason, _path}
+      when attempts > 0 and reason in [:eexist, :enotempty, :eacces, :eperm, :ebusy] ->
+        Process.sleep(100)
+        remove_fixture!(dir, attempts - 1)
+
+      {:error, reason, path} ->
+        raise File.Error, reason: reason, action: "remove test fixture", path: path
+    end
   end
 
   @tag @profile_tags
@@ -1284,7 +1302,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
         start_supervised!(
           {Agent,
            fn ->
-             exe = Path.join(Path.dirname(config.helper), "jarvis-focus-check.exe")
+             exe = focus_fixture(config)
 
              port =
                Port.open({:spawn_executable, exe}, [
@@ -1412,8 +1430,17 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       receipt
     end
 
+    defp focus_fixture(config) do
+      exe =
+        System.get_env("NOOK_TEST_FOCUS_HELPER") ||
+          Path.join(Path.dirname(config.helper), "jarvis-focus-check.exe")
+
+      assert File.regular?(exe), "Native focus fixture missing: #{exe}"
+      exe
+    end
+
     defp native_reader(config) do
-      exe = Path.join(Path.dirname(config.helper), "jarvis-focus-check.exe")
+      exe = focus_fixture(config)
 
       port =
         Port.open({:spawn_executable, exe}, [

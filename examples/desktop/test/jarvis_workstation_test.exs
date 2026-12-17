@@ -189,6 +189,18 @@ defmodule NookDesktop.JarvisWorkstationTest do
     assert %{total: 1, recent: 1, gaps: %{"checkpoint" => 1}} = counts[key]
   end
 
+  test "guest health accepts large inventories and controlled capacity reasons" do
+    key = {"desktop", @id, "ubuntu-files"}
+    state = %{workers: %{key => %{pid: self()}}, guest_health: %{}}
+    sample = %{"version" => 1, "state" => "degraded", "pending" => 49_999,
+               "inventory" => 80_000, "last_scan_us" => nil, "issue" => "queue_pressure"}
+    assert {:noreply, next} = H.SourceManager.handle_info({:guest_status, self(), key, sample}, state)
+    assert %{state: "degraded", inventory: 80_000, pending: 49_999, issue: "queue_pressure"} = next.guest_health[key]
+    assert {:noreply, rejected} = H.SourceManager.handle_info(
+      {:guest_status, self(), key, %{sample | "inventory" => 200_001}}, state)
+    assert %{state: "unavailable"} = rejected.guest_health[key]
+  end
+
   test "a different source binding and unsigned or stale signed response cannot be admitted" do
     {_, grants, _} = enrolled()
     spec = grants[@key].capture
