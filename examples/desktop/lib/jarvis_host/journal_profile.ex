@@ -39,9 +39,14 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
         MapSet.new(Map.keys(editor_grants), &elem(&1, 1))
       )
 
-    descriptors = descriptors ++ editor_descriptors
-    grants = Map.merge(grants, editor_grants)
-    sources = Map.merge(sources, editor_sources)
+    {continuous_descriptors, continuous_grants, continuous_sources} =
+      H.ContinuousSources.enrollment(Map.get(settings, "continuous_sources", []))
+
+    true = MapSet.disjoint?(MapSet.new(Map.keys(continuous_grants)),
+      MapSet.new(Map.keys(grants) ++ Map.keys(editor_grants)))
+    descriptors = descriptors ++ editor_descriptors ++ continuous_descriptors
+    grants = grants |> Map.merge(editor_grants) |> Map.merge(continuous_grants)
+    sources = sources |> Map.merge(editor_sources) |> Map.merge(continuous_sources)
 
     grants =
       Map.put(grants, key, %{capture: spec, retain: true, owner_display: true, extract: true})
@@ -139,6 +144,9 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
   defp allowed_purposes(_, %{live_apply: true}), do: ["interpret"]
 
   defp allowed_purposes({"desktop", "native", "measured"}, _),
+    do: ~w(interpret project saved_read answer)
+
+  defp allowed_purposes(_, %{capture: %{representation: r}}) when r in ~w(desktop.content desktop.visual workspace.events audio.chunks),
     do: ~w(interpret project saved_read answer)
 
   defp allowed_purposes(_, _), do: ~w(interpret project saved_read)
@@ -603,6 +611,8 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
           {_key, %{adapter: H.ApprovedExport, id: id, digest: digest}} <- Enum.sort(c.sources),
           do: %{"id" => id, "digest" => digest}
         ),
+      "continuous_sources" =>
+        for({_key, %{adapter: H.ContinuousSource, selection: selection}} <- Enum.sort(c.sources), do: selection),
       "editors" =>
         for(
           {_key, %{adapter: H.EditorSource, id: id, uri: uri}} <- Enum.sort(c.sources),

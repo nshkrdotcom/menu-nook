@@ -20,9 +20,6 @@ defmodule NookDesktop.JarvisHost.Trace do
             {"source_manager", H.SourceManager},
             {"activity", H.Activity},
             {"session", H.Session},
-            {"lab_session", H.ActivityLab.Session},
-            {"replay_reader", H.ActivityLab.ReplayReader},
-            {"scenario", H.ActivityLab.Scenario},
             {"trace", Jarvis.Diagnostics}
           ],
           into: %{},

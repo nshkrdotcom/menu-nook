@@ -93,7 +93,7 @@ defmodule NookDesktop.JarvisHost do
          true <-
            Enum.all?(
              Map.keys(config),
-             &(&1 in ~w(git model auto_review structured_review work_grant journal_format exports editors context_model_digest hindsight source_purposes retain_desktop_activity))
+             &(&1 in ~w(git model auto_review structured_review work_grant journal_format exports editors context_model_digest hindsight source_purposes retain_desktop_activity continuous_sources))
            ) and
              config["journal_format"] == 1 and is_binary(git) and
              (is_nil(model) or is_binary(model)) and
@@ -148,78 +148,9 @@ defmodule NookDesktop.JarvisHost.Supervisor do
       {H.SourceManager, config},
       {H.EditorRelay, config},
       H.Session,
-      {H.Activity, config},
-      {H.ActivityLab, config}
-    ]
-
-    Supervisor.init(children, strategy: :rest_for_one, max_restarts: 3, max_seconds: 30)
-  end
-
-  # Directly constructed historical test fixtures only; installed startup
-  # always uses the current-format profile above.
-  def init(config) do
-    children = [
-      {Jarvis.Diagnostics, []},
-      {H.ProfileOwner, config},
-      {H.Registry, config},
-      %{id: Jarvis, start: {__MODULE__, :start_runtime, [config]}},
-      {DynamicSupervisor, strategy: :one_for_one, name: H.SourceSupervisor},
-      {H.SourceManager, config},
-      {H.EditorRelay, config},
-      {H.Checkout, config},
-      H.Session,
       {H.Activity, config}
     ]
 
     Supervisor.init(children, strategy: :rest_for_one, max_restarts: 3, max_seconds: 30)
-  end
-
-  def start_runtime(config) do
-    with {:ok, pid} <-
-           Jarvis.start_link(
-             name: NookDesktop.Jarvis,
-             profile: "desktop",
-             wall_clock: Map.get(config, :wall_clock, fn -> System.system_time(:millisecond) end),
-             sources: ["desktop", "checkout"],
-             checkout_source: "checkout",
-             projects: H.Registry.startup_ids(),
-             store: {Jarvis.Store.SQLite, config.path},
-             executor: {H.Scanner, H.Registry},
-             routes: H.routes(config),
-             source_ttl_ms: 15_000
-           ) do
-      case recover_forgets(pid, H.Registry.pending_forgets()) do
-        :ok ->
-          apply_checkout_pause(pid)
-          {:ok, pid}
-
-        _ ->
-          GenServer.stop(pid, :normal)
-          {:error, :pending_forget_recovery_failed}
-      end
-    end
-  end
-
-  defp recover_forgets(_, []), do: :ok
-
-  defp recover_forgets(pid, ids) do
-    with :ok <- Jarvis.pause(pid),
-         :ok <-
-           recover_projects(ids, pid),
-         do: Jarvis.resume(pid)
-  end
-
-  defp apply_checkout_pause(pid) do
-    if H.Registry.checkout_policy().paused, do: Jarvis.pause(pid)
-  end
-
-  defp recover_projects(ids, pid) do
-    Enum.reduce_while(ids, :ok, fn id, :ok ->
-      with :ok <- Jarvis.forget_project(pid, id), :ok <- H.Registry.remove(id) do
-        {:cont, :ok}
-      else
-        _ -> {:halt, {:error, :forget_recovery_failed}}
-      end
-    end)
   end
 end

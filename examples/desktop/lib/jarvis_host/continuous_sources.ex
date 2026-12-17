@@ -1,0 +1,39 @@
+defmodule NookDesktop.JarvisHost.ContinuousSources do
+  @moduledoc "Opt-in current-profile streams; no model-initiated capture or root selection."
+  alias NookDesktop.JarvisHost, as: H
+
+  @native %{
+    "uia" => {"desktop", "native-content", "uia", "desktop", "desktop", "desktop.content"},
+    "vision" => {"desktop", "native-vision", "frame", "desktop", "desktop", "desktop.visual"},
+    "audio" => {"desktop", "native-audio", "audio", "audio", "audio", "audio.chunks"}
+  }
+
+  def enrollment(selections) when is_list(selections) and length(selections) <= 7 do
+    Enum.reduce(selections, {[], %{}, %{}}, fn selection, {ds, gs, ss} ->
+      {key, adapter, locator, representation, source} = selection!(selection)
+      false = Map.has_key?(gs, key)
+      # Only capture, retain, display, extract are enrolled here. Interpretation,
+      # answering and projection remain separately selected source purposes.
+      descriptor = H.JournalProfile.descriptor(key, adapter, locator, representation,
+        ~w(capture retain owner_display extract))
+      spec = %{scope: elem(key, 0), locator: locator, representation: representation,
+        wire: 65_536, decoded: 131_072, items: 4}
+      grant = %{capture: spec, retain: true, owner_display: true, extract: true}
+      {ds ++ [descriptor], Map.put(gs, key, grant), Map.put(ss, key, source)}
+    end)
+  end
+
+  defp selection!(%{"kind" => "wsl", "id" => id, "binding" => binding} = s)
+      when map_size(s) == 3 do
+    true = H.Wire.id?(id) and H.Wire.id?(binding)
+    {{"desktop", id, "guest"}, "workspace", id, "workspace.events",
+      %{adapter: H.ContinuousSource, selection: s}}
+  end
+
+  defp selection!(%{"kind" => kind, "target" => target} = s) when map_size(s) == 2 do
+    true = H.Wire.id?(target)
+    {scope, source, stream, adapter, locator, rep} = Map.fetch!(@native, kind)
+    {{scope, source, stream}, adapter, locator, rep,
+      %{adapter: H.ContinuousSource, selection: s}}
+  end
+end

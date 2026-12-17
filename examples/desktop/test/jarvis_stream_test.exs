@@ -43,31 +43,3 @@ defmodule NookDesktop.JarvisStreamTest do
   end
 end
 
-defmodule NookDesktop.JarvisBridgeTest do
-  use ExUnit.Case, async: true
-  alias NookDesktop.JarvisBridge, as: Bridge
-
-  test "serialized owner, pause epoch and reconnect maintain bounded history" do
-    server = start_supervised!({Jarvis, sources: ["desktop"], projects: ["work"]})
-    bridge = start_supervised!({Bridge, server: server, project: "work"})
-    assert :ok = Bridge.open(bridge)
-
-    assert {:ok, %{state: "active", brief: "none", commentary: ""}} =
-             Bridge.sample(bridge, 1, "active")
-
-    assert {:error, :not_owner} =
-             Task.await(Task.async(fn -> Bridge.sample(bridge, 1, "active") end))
-
-    assert {:ok, %{state: "paused"}} = Bridge.sample(bridge, 2, "paused")
-
-    assert {:ok, [%{"project_id" => "work", "reason" => "disconnect"}]} =
-             Jarvis.activity_history(server, "work")
-
-    assert {:ok, %{state: "active"}} = Bridge.sample(bridge, 3, "active")
-    assert {:ok, %{state: "idle"}} = Bridge.sample(bridge, 3, "idle")
-    assert :ok = Bridge.close(bridge)
-    assert {:error, :not_owner} = Bridge.sample(bridge, 3, "active")
-    assert :ok = Bridge.open(bridge)
-    assert {:ok, %{state: "paused"}} = Bridge.sample(bridge, 0, "paused")
-  end
-end

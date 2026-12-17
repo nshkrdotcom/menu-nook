@@ -193,7 +193,6 @@ defmodule NookDesktop.DashboardLive do
         <div class="identity">
           <span class="brand">Menu Nook</span>
           <h1>Desktop capture</h1>
-          <a :if={@paired} href="/activity-lab">Activity Lab</a>
         </div>
         <p class="runtime" aria-label="BEAM runtime">
           <span>PID <b>{@runtime.pid}</b></span>

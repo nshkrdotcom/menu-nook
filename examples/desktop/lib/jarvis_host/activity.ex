@@ -5,16 +5,8 @@ defmodule NookDesktop.JarvisHost.Activity do
   @impl true
   defdelegate format_status(status), to: Jarvis.Diagnostics, as: :redact_status
   alias NookDesktop.JarvisHost, as: H
-  @server NookDesktop.Jarvis
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
-  def pin(id), do: GenServer.call(__MODULE__, {:pin, id}, 10_000)
-  def model(name), do: GenServer.call(__MODULE__, {:model, name}, 10_000)
-  def automatic(value), do: GenServer.call(__MODULE__, {:automatic, value}, 10_000)
-
-  def note(project, text), do: GenServer.call(__MODULE__, {:note, project, text}, 10_000)
-  def review(project, note), do: GenServer.call(__MODULE__, {:review, project, note}, 10_000)
-  def world(project), do: GenServer.call(__MODULE__, {:world, project}, 10_000)
   def status, do: GenServer.call(__MODULE__, :status, 10_000)
   def pause, do: GenServer.call(__MODULE__, :pause, 10_000)
   def resume, do: GenServer.call(__MODULE__, :resume, 10_000)
@@ -29,22 +21,6 @@ defmodule NookDesktop.JarvisHost.Activity do
       :ok = File.write(Path.join(config.dir, "wire.key"), key)
     end
 
-    current = Map.get(config, :journal_format) == 1
-
-    prefs =
-      if current,
-        do: %{pin: nil, model: config.model, auto_review: false},
-        else: H.Registry.preferences()
-
-    routes =
-      if current,
-        do:
-          if(config.context_route,
-            do: [Jarvis.Cognition.Route.public(config.context_route)],
-            else: []
-          ),
-        else: Jarvis.snapshot(@server).routes |> Enum.filter(&(&1["mode"] == "local"))
-
     Process.send_after(self(), :poll, 0)
 
     {:ok,
@@ -55,26 +31,14 @@ defmodule NookDesktop.JarvisHost.Activity do
        wire_seq: 0,
        gate: nil,
        frame: nil,
-       pin: prefs.pin,
-       model: prefs.model,
-       auto_review: prefs.auto_review,
-       routes: routes,
-       note: nil,
-       last_review: nil,
-       card_revision: nil,
-       native_card_live: false,
-       last_card: nil,
-       host_paused: if(current, do: false, else: H.Registry.checkout_policy().paused),
+       host_paused: false,
        transport_paused: not is_nil(config.helper),
-       live: false,
-       background_route: nil,
-       background_error: nil,
-       work_status: :independent_checkout
+       live: false
      }}
   end
 
   @impl true
-  def handle_call(:status, _, %{config: %{journal_format: 1}} = s) do
+  def handle_call(:status, _, s) do
     health =
       if s.gate,
         do: Jarvis.gate_health(s.gate),
@@ -100,7 +64,7 @@ defmodule NookDesktop.JarvisHost.Activity do
      }, s}
   end
 
-  def handle_call(:pause, _, %{config: %{journal_format: 1}} = s) do
+  def handle_call(:pause, _, s) do
     s = stop_control(s)
     H.Session.invalidate_previews()
 
@@ -108,124 +72,11 @@ defmodule NookDesktop.JarvisHost.Activity do
      %{s | host_paused: true, transport_paused: true}}
   end
 
-  def handle_call(:resume, _, %{config: %{journal_format: 1}} = s),
+  def handle_call(:resume, _, s),
     do: {:reply, :ok, %{s | host_paused: false}}
 
-  def handle_call(_, _, %{config: %{journal_format: 1}} = s),
+  def handle_call(_, _, s),
     do: {:reply, {:error, :unsupported_command}, s}
-
-  def handle_call(:status, _, s) do
-    status =
-      Map.take(s, [
-        :pin,
-        :model,
-        :routes,
-        :auto_review,
-        :live,
-        :host_paused,
-        :transport_paused,
-        :native_card_live,
-        :background_route,
-        :background_error,
-        :work_status
-      ])
-
-    checkout = H.Checkout.status()
-
-    status =
-      Map.merge(status, %{
-        persistence_pending: persistence_pending?(s),
-        background_route: checkout.route,
-        host_paused: checkout.paused,
-        work_status: checkout.results,
-        work_grant: nil,
-        foreground_application:
-          if(armed?(s), do: s.frame && Map.get(s.frame, :application), else: nil)
-      })
-
-    {:reply, status, s}
-  end
-
-  def handle_call({:world, project}, _, s) do
-    {:reply, world(s, project), s}
-  end
-
-  def handle_call({:pin, id}, _, s) do
-    if is_nil(id) or id in H.Registry.ids() do
-      change_preferences(s, %{pin: id}, id != s.pin)
-    else
-      {:reply, {:error, :unknown_project}, s}
-    end
-  end
-
-  def handle_call({:model, model}, _, s) do
-    if is_nil(model) or Enum.any?(s.routes, &(&1["model"] == model)) do
-      change_preferences(s, %{model: model}, model != s.model)
-    else
-      {:reply, {:error, :unknown_local_model}, s}
-    end
-  end
-
-  def handle_call({:automatic, auto}, _, s) when is_boolean(auto),
-    do: change_preferences(s, %{auto_review: auto}, auto != s.auto_review)
-
-  def handle_call({:note, project, text}, _, s) do
-    if armed?(s) and s.pin == project and is_binary(text) and String.valid?(text) and
-         byte_size(text) <= 1024 and not String.contains?(text, <<0>>) do
-      {:reply, :ok, %{s | note: if(String.trim(text) == "", do: nil, else: text)}}
-    else
-      {:reply, {:error, :note_requires_armed_pin}, s}
-    end
-  end
-
-  def handle_call({:review, project, note}, _, s) do
-    if armed?(s) and project == s.pin do
-      result = Jarvis.review(@server, project, route(s), :manual, note)
-      {:reply, result, s}
-    else
-      {:reply, {:error, :review_requires_armed_pin}, s}
-    end
-  end
-
-  def handle_call(:pause, _, s) do
-    s = stop_control(s)
-    result = H.Checkout.pause()
-    H.Session.invalidate_previews()
-
-    result =
-      if result == :ok and persistence_pending?(s),
-        do: {:error, :persistence_pending},
-        else: result
-
-    {:reply, result, %{disconnect(s) | host_paused: true, transport_paused: true}}
-  end
-
-  def handle_call(:resume, _, s) do
-    result = H.Checkout.resume()
-    {:reply, result, %{disconnect(s) | host_paused: result != :ok}}
-  end
-
-  def handle_call(_, _, s), do: {:reply, {:error, :invalid_request}, s}
-
-  defp change_preferences(s, change, invalidate?) do
-    prefs = Map.merge(Map.take(s, [:pin, :model, :auto_review]), change)
-
-    case H.Checkout.preferences(prefs) do
-      :ok ->
-        s =
-          if invalidate? do
-            H.Session.invalidate_previews()
-            disconnect(s)
-          else
-            s
-          end
-
-        {:reply, :ok, Map.merge(s, prefs)}
-
-      error ->
-        {:reply, error, s}
-    end
-  end
 
   @impl true
   def handle_info(:poll, %{gate: nil} = s) do
@@ -241,11 +92,6 @@ defmodule NookDesktop.JarvisHost.Activity do
 
   def handle_info(:poll, s) do
     started = now()
-
-    s =
-      if Map.get(s.config, :journal_format) == 1,
-        do: s,
-        else: %{s | host_paused: H.Registry.checkout_policy().paused}
 
     next = if s.config.helper || Map.has_key?(s.config, :exchange), do: poll(s), else: s
     Process.send_after(self(), :poll, max(0, 250 - (now() - started)))
@@ -308,11 +154,7 @@ defmodule NookDesktop.JarvisHost.Activity do
       })
 
       :ok = H.Session.observe(frame, s.gate)
-      next = %{s | frame: frame, live: true, transport_paused: frame.state != :armed}
-
-      if armed?(next) and Map.get(s.config, :journal_format) != 1,
-        do: publish_card(next),
-        else: disconnect(next)
+      %{s | frame: frame, live: true, transport_paused: frame.state != :armed}
     else
       _ -> lost(s)
     end
@@ -353,75 +195,11 @@ defmodule NookDesktop.JarvisHost.Activity do
     Jarvis.native_state(s.gate, :stop)
     H.SourceManager.observe(nil, s.gate)
     H.Session.observe(nil, s.gate)
-    %{disconnect(s) | frame: nil, live: false, transport_paused: true}
+    %{s | frame: nil, live: false, transport_paused: true}
   end
 
   defp persistence_pending?(%{gate: nil}), do: false
   defp persistence_pending?(s), do: Jarvis.gate_health(s.gate).persistence_pending
 
-  defp armed?(s),
-    do:
-      s.live and not s.host_paused and not s.transport_paused and
-        Jarvis.gate_health(s.gate).phase == :armed
-
-  defp route(s), do: Enum.find_value(s.routes, fn r -> if r["model"] == s.model, do: r["id"] end)
-
-  defp world(s, project) do
-    if not s.host_paused and is_binary(project),
-      do: H.World.frame(@server, project),
-      else: {:error, :world_unavailable}
-  end
-
-  defp publish_card(s) do
-    if s.last_card && now() - s.last_card < 750, do: s, else: send_card(s)
-  end
-
-  defp send_card(s) do
-    projection =
-      case s.pin && Jarvis.review_card(@server, s.pin) do
-        {:ok, card} -> card
-        _ -> %{}
-      end
-
-    label = s.pin && Map.get(H.Registry.projects(), s.pin)
-
-    view =
-      case world(s, s.pin) do
-        {:ok, value} -> value
-        _ -> %{}
-      end
-
-    card = H.Card.snapshot(s.pin, label && Path.basename(label), projection, true, view)
-    seq = s.wire_seq + 1
-    challenge = H.id()
-    request = H.Wire.review_request(s.key, s.session, seq, s.frame, challenge, card)
-    s = %{s | wire_seq: seq}
-
-    with true <- armed?(s),
-         {:ok, raw} <- exchange(s, request),
-         :ok <-
-           H.Wire.review_response(s.key, s.session, seq, s.frame, challenge, card.revision, raw) do
-      %{s | last_card: now(), card_revision: card.revision, native_card_live: true}
-    else
-      _ -> lost(s)
-    end
-  end
-
-  defp disconnect(s) do
-    %{
-      s
-      | last_card: nil,
-        note: nil,
-        last_review: nil,
-        card_revision: nil,
-        native_card_live: false
-    }
-  end
-
-  defp arm_permitted?(frame, s) do
-    frame.state != :arming or
-      (not s.host_paused and
-         (Map.get(s.config, :journal_format) == 1 or
-            Jarvis.snapshot(@server).mode == :running))
-  end
+  defp arm_permitted?(frame, s), do: frame.state != :arming or not s.host_paused
 end

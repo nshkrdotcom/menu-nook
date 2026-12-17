@@ -1,12 +1,12 @@
-# Current-format Activity Lab qualification. The historical checkout smoke
-# does not apply to this profile format. No install or installed-profile writes.
+# Current-format continuous work qualification scaffold.
+# No install or installed-profile writes. Full real-provider gates remain TODO.
 [CmdletBinding()]
 param([string]$JarvisRoot = (Join-Path $HOME 'projects\jarvis'))
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $jarvis = (Resolve-Path -LiteralPath $JarvisRoot).Path
 $names = @('Path','MIX_HOME','MIX_ENV','MIX_TARGET','NOOK_TEST_HELPER',
-    'NOOK_QA_ACTIVITY_MODEL','NOOK_QA_ACTIVITY_DIGEST')
+    'NOOK_QA_CONTEXT_MODEL','NOOK_QA_CONTEXT_DIGEST')
 $saved = @{}
 foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name,'Process') }
 function Check-Exit([string]$Operation) {
@@ -55,8 +55,8 @@ try {
     } else { $mix = (Get-Command mix.bat -ErrorAction Stop).Source }
     $env:MIX_TARGET = 'host'
     $env:MIX_ENV = 'test'
-    $env:NOOK_QA_ACTIVITY_MODEL = $model
-    $env:NOOK_QA_ACTIVITY_DIGEST = $digest
+    $env:NOOK_QA_CONTEXT_MODEL = $model
+    $env:NOOK_QA_CONTEXT_DIGEST = $digest
     & (Join-Path $root 'build.ps1') | Out-Host
     & (Join-Path $root 'tests\jarvis_focus_check.ps1')
     $env:NOOK_TEST_HELPER = Join-Path $root 'out\menu-nook.exe'
@@ -68,9 +68,9 @@ try {
         Check-Exit 'Locked desktop dependencies'
         & $mix compile --warnings-as-errors
         Check-Exit 'Strict host compilation'
-        & $mix test test/jarvis_profile_creation_test.exs --only activity_lab_qualification --warnings-as-errors
-        Check-Exit 'Current-format Activity Lab local-model fixture'
-        Write-Host 'PASS: current-format experimental local-model qualification (disposable profile)'
+        & $mix test test/jarvis_continuous_work_test.exs --include sprint --warnings-as-errors
+        Check-Exit 'Continuous work integration fixtures'
+        Write-Host 'PASS: continuous work integration fixtures (disposable profile; not installed model qualification)'
         $env:MIX_ENV = 'prod'
         & $mix deps.get --check-locked
         Check-Exit 'Production dependencies'

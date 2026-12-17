@@ -44,7 +44,7 @@ defmodule NookDesktop.DashboardEndpoint do
   defp require_loopback_host(%{host: "localhost", method: method} = conn, _opts)
        when method in ["GET", "HEAD"] do
     port = config(:url)[:port]
-    path = if conn.request_path in ["/jarvis", "/activity-lab"], do: conn.request_path, else: "/"
+    path = if conn.request_path in ["/jarvis"], do: conn.request_path, else: "/"
 
     conn
     |> put_resp_header("location", "http://127.0.0.1:#{port}#{path}")

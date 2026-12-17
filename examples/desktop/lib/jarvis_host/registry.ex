@@ -261,7 +261,7 @@ defmodule NookDesktop.JarvisHost.Registry do
   end
 
   defp policy_owner?(caller, config) do
-    GenServer.whereis(Map.get(config, :checkout_owner, H.Checkout)) == caller
+    GenServer.whereis(Map.get(config, :checkout_owner, H.SourceManager)) == caller
   end
 
   defp read_checkout_policy(s) do

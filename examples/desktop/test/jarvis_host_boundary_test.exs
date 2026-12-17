@@ -398,23 +398,5 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     assert html =~ "<pre>&lt;x&gt;</pre>"
   end
 
-  test "civil time requires an explicit offset and resolves exact UTC" do
-    assert {:error, _} =
-             Console.reminder("project", %{"due" => "2030-11-03T01:30:00", "label" => "review"})
 
-    assert {:ok, a} =
-             Console.reminder("project", %{
-               "due" => "2030-11-03T01:30:00-04:00",
-               "label" => "review"
-             })
-
-    assert {:ok, b} =
-             Console.reminder("project", %{
-               "due" => "2030-11-03T01:30:00-05:00",
-               "label" => "review"
-             })
-
-    assert b["due_at_ms"] - a["due_at_ms"] == 3_600_000
-    assert a["timezone"] == "UTC-04:00"
-  end
 end
