@@ -227,7 +227,7 @@ done:
 static BOOL profile_check(const WCHAR *dir)
 {
     WCHAR path[MAX_PATH], full[MAX_PATH];
-    const WCHAR *files[] = {L"profile.json", L"wire.key", L"jarvis.sqlite3", L"jarvis.sqlite3-wal",
+    const WCHAR *files[] = {L"profile.json", L"guest-collection.json", L"guest-collection.paused", L"guest-collection.epoch", L"wire.key", L"jarvis.sqlite3", L"jarvis.sqlite3-wal",
         L"jarvis.sqlite3-shm", L"jarvis.sqlite3-journal", L"projects.sqlite3", L"projects.sqlite3-wal", L"projects.sqlite3-shm", L"projects.sqlite3-journal", L"journal.sqlite3", L"journal.sqlite3-wal", L"journal.sqlite3-shm", L"journal.sqlite3-journal", L"journal-profile.json", L"identity.key", L"backup.json", L"settings.json", L"locators.json"};
     if (!ordinary_path(dir, TRUE, path) || !private_acl(path)) return FALSE;
     for (unsigned i = 0; i < ARRAYSIZE(files); ++i) {

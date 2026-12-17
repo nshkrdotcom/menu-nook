@@ -18,6 +18,26 @@ defmodule NookDesktop.JarvisHost.ContinuousSource do
   end
 
   def init(
+        %{selection: %{"kind" => "ubuntu-files", "target" => %{"watch" => true}} = selection,
+          config: config} = source, key, cursor
+      ) do
+    module =
+      case H.GuestFiles.mode(selection, config) do
+        :independent -> H.GuestFiles
+        :legacy -> H.WorkstationFiles
+        :unavailable -> nil
+      end
+
+    with true <- not is_nil(module),
+         {:ok, producer} <- module.init(selection, config) do
+      init_local(Map.put(source, :producer, {module, producer}), key, cursor)
+    else
+      false -> {:error, :unavailable}
+      error -> error
+    end
+  end
+
+  def init(
         %{
           selection: %{"kind" => kind, "target" => %{"environment" => env}} = selection,
           config: config

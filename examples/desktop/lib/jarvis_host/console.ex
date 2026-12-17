@@ -797,38 +797,90 @@ defmodule NookDesktop.JarvisHost.Console do
     ]
   end
 
-  defp enrolled_sources(status) do
+  defp enrolled_sources(status, session) do
+    counts =
+      case H.Session.collection(session.token, "desktop") do
+        {:ok, values} -> values
+        _ -> %{}
+      end
+
+    desktop = H.DesktopTrace.snapshot()
+    recorder = desktop[:replay] || desktop["replay"] || %{}
+    flags = desktop[:configured] || desktop["configured"] || %{}
+    native_state = if is_integer(desktop[:sample_age_ms]) and desktop[:sample_age_ms] <= 2_000,
+      do: recorder[:state] || recorder["state"] || :unavailable, else: :stale_or_unavailable
+
     rows =
       H.SourceManager.targets()
       |> Enum.sort()
       |> Enum.map(fn {{_, _, kind} = key, t} ->
-        path =
-          Enum.join(
-            Enum.reject(
-              [t["distribution"], t["root"] || t["origin"] || t["application"]],
-              &is_nil/1
-            ),
-            " "
-          )
+        path = Enum.join(Enum.reject([t["distribution"], t["root"] || t["origin"] || t["application"]], &is_nil/1), " ")
+        worker = Map.get(status.sources, key, :closed)
+        row = counts[key]
 
-        [
-          "<tr><td>",
-          e(kind),
-          if(t["watch"], do: " (changes)", else: ""),
-          "</td><td>",
-          e(path),
-          "</td><td>",
-          e(Map.get(status.sources, key, :closed)),
-          "</td></tr>"
-        ]
+        ["<tr><td>", e(kind), "<br><small>", e(collection_scope(kind, t)), "</small></td><td>",
+         e(path), "</td><td>", e(worker), guest_health(status.guest_health[key]), "</td>",
+         collection_counts(row), "</tr>"]
       end)
 
     [
-      "<h2>Enrolled sources</h2><table><tr><th>Source</th><th>Scope</th><th>Worker</th></tr>",
-      rows,
-      "</table>"
+      "<h2>Collection &amp; coverage</h2>",
+      "<p>Desktop recorder: <strong>", e(native_state),
+      "</strong>. Native committed observations: ", e(recorder[:committed] || recorder["committed"] || "unavailable"),
+      "; known lost: ", e(recorder[:known_lost] || recorder["known_lost"] || "unavailable"),
+      "; queued bytes: ", e(recorder[:queued_bytes] || recorder["queued_bytes"] || "unavailable"),
+      ". These are separate native replay counters, not Journal originals.</p>",
+      "<p>Desktop retention: ", e(Map.get(flags, :retain, Map.get(flags, "retain", :unknown))),
+      " · Interpretation: ", e(Map.get(flags, :interpret, Map.get(flags, "interpret", :unknown))),
+      " · Memory: ", e(Map.get(flags, :memory, Map.get(flags, "memory", :unknown))), "</p>",
+      "<p>Retained counts exclude forgotten, expired and derived material; permanent/pinned originals only. Recent means committed in the last 15 minutes. A quiet source is not necessarily broken. Gap rows are not lost-event counts.</p>",
+      "<table><tr><th>Source / mechanism</th><th>Authorized scope</th><th>Worker / guest health</th>",
+      "<th>Retained</th><th>Last 15 min</th><th>Last committed / observed (UTC)</th><th>Payload bytes</th><th>Gap reasons</th></tr>",
+      rows, "</table>",
+      "<p>Independent WSL inventory continues while the Windows provider is stopped, provided Ubuntu is running and the exact owner opt-in remains valid. Maintenance pause stops guest acquisition too. Snapshot reconciliation does not capture every transient event or file content.</p>"
     ]
   end
+
+  defp collection_counts(nil), do: "<td colspan='5'>Not available under current read authority</td>"
+
+  defp collection_counts(row) do
+    reasons = row.gaps |> Enum.sort() |> Enum.map_join(", ", fn {reason, count} -> "#{reason}: #{count}" end)
+    ["<td>", e(row.total), "</td><td>", e(row.recent), "</td><td>", e(collection_time(row.last_recorded_us)),
+     "<br><small>Observed: ", e(collection_time(row.last_occurred_us)), "</small></td><td>", e(row.bytes), "</td><td>", e(if(reasons == "", do: "None recorded", else: reasons)), "</td>"]
+  end
+
+  defp collection_time(nil), do: "Never"
+  defp collection_time(us) do
+    case DateTime.from_unix(us, :microsecond) do
+      {:ok, at} -> Calendar.strftime(at, "%Y-%m-%d %H:%M:%S")
+      _ -> "Unavailable"
+    end
+  end
+
+  defp guest_health(nil), do: []
+  defp guest_health(%{state: "unavailable"}), do: "<br>Guest collector unavailable"
+  defp guest_health(health) do
+    age = if health.last_scan_us, do: System.system_time(:microsecond) - health.last_scan_us
+    state = cond do
+      System.system_time(:millisecond) - health.sampled_ms > 15_000 -> "stale health sample"
+      is_nil(age) or age < 0 or age > 90_000_000 -> "stale scan"
+      true -> health.state
+    end
+    ["<br>Guest: ", e(state), " · ", e(health.inventory), " files · ", e(health.pending),
+     " pending · scan ", e(collection_time(health.last_scan_us)), " UTC",
+     if(health.issue, do: [" · ", e(health.issue)], else: [])]
+  end
+
+  defp collection_scope("ubuntu-files", %{"collection_mode" => :independent}), do: "Independent durable metadata inventory"
+  defp collection_scope("ubuntu-files", %{"collection_mode" => :unavailable}), do: "Guest consent unavailable"
+  defp collection_scope("ubuntu-files", %{"watch" => true}), do: "Windows-managed Linux notifications"
+  defp collection_scope(kind, _) when kind in ~w(ubuntu-files windows-files), do: "Bounded metadata inventory"
+  defp collection_scope("file-revisions", _), do: "Selected text revisions (16 KiB maximum)"
+  defp collection_scope("git", _), do: "Branch / HEAD / dirty status"
+  defp collection_scope(kind, _) when kind in ~w(powershell bash runs agents gh), do: "Explicit instrumented publisher only"
+  defp collection_scope(kind, _) when kind in ~w(chrome-navigation chrome-interaction chrome-document), do: "Explicit armed tab and origin"
+  defp collection_scope(kind, _) when kind in ~w(notepad explorer), do: "Selected window occurrence"
+  defp collection_scope(_, _), do: "Selected integration"
 
   defp render_retained(conn, session, notice) do
     status = H.Activity.status()
@@ -848,7 +900,7 @@ defmodule NookDesktop.JarvisHost.Console do
       ),
       ordinary_form(session, nil, "timeline", "", "Recent activity"),
       ordinary_form(session, nil, "corpus", "", "Inspect retained originals"),
-      enrolled_sources(status),
+      enrolled_sources(status, session),
       "<details><summary>Storage and maintenance</summary><p>",
       e(intake_summary(status)),
       "</p>",

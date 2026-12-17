@@ -1,0 +1,191 @@
+"""Linux fixture tests; no installed profile, systemd service, or personal files."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import time
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import guest_collector as collector
+
+
+class GuestCollectorTest(unittest.TestCase):
+    def setUp(self):
+        # safe_root deliberately refuses /tmp and whole-home selection.
+        home = Path.home()
+        if home.parts[1:2] != ("home",):
+            home = Path("/home/oai")
+        self.temp = tempfile.TemporaryDirectory(prefix="jarvis-guest-test-", dir=home)
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.root = self.base / "files"
+        self.root.mkdir()
+        self.spool = collector.private_dir(self.base / "spool")
+        self.profile = self.base / "profile"
+        self.profile.mkdir()
+        self.selection = {"kind": "ubuntu-files", "id": "a" * 32, "binding": "b" * 32,
+                          "target": {"environment": "wsl", "distribution": "fixture", "root": str(self.root), "watch": True}}
+        raw = collector.encode({"continuous_sources": [self.selection]}).encode()
+        (self.profile / "profile.json").write_bytes(raw)
+        (self.profile / "guest-collection.json").write_text(collector.encode({"version": 1, "profile_sha256": hashlib.sha256(raw).hexdigest(), "sources": [self.selection]}))
+        (self.profile / "guest-collection.epoch").write_text("1" * 32)
+        self.auth = collector.Authority(self.profile, "fixture")
+        self.db = collector.connect(self.spool, self.selection, create=True)
+        self.addCleanup(lambda: self.db.close())
+
+    def scan(self, restarted=False):
+        return collector.reconcile(self.db, collector.inventory(self.root), lambda: self.auth.permits(self.selection), restarted)
+
+    def drain(self):
+        events = []
+        while True:
+            page = collector.read_batch(self.db, 4)
+            if page["state"] == "idle":
+                return events
+            events.extend(page["events"])
+            collector.acknowledge(self.db, page["generation"], page["through"])
+
+    def test_durable_initial_inventory_and_exact_replay(self):
+        (self.root / "a.txt").write_text("fixture only")
+        self.assertTrue(self.scan(True))
+        first = collector.read_batch(self.db, 4)
+        self.assertEqual([e.get("gap") for e in first["events"][:2]], ["source_restart", "checkpoint"])
+        self.assertEqual(first["events"][2]["operation"], "reconcile")
+        self.assertNotIn("fixture only", collector.encode(first))
+        # More arrivals do not expand an already issued prefix. Closing and
+        # reopening the DB simulates a collector/transport process restart.
+        (self.root / "b.txt").write_text("new")
+        self.assertTrue(self.scan())
+        self.db.close()
+        self.db = collector.connect(self.spool, self.selection)
+        replay = collector.read_batch(self.db, 4)
+        self.assertEqual(first["events"], replay["events"])
+        self.assertEqual(first["through"], replay["through"])
+        with self.assertRaises(ValueError):
+            collector.acknowledge(self.db, first["generation"], first["through"] + 1)
+        with self.assertRaises(ValueError):
+            collector.acknowledge(self.db, "f" * 32, first["through"])
+        collector.acknowledge(self.db, first["generation"], first["through"])
+        collector.acknowledge(self.db, first["generation"], first["through"])
+        self.assertEqual([e["path"] for e in self.drain()], ["b.txt"])
+
+    def test_snapshot_rename_remove_modify_and_exclusions(self):
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        (self.root / ".gitignore").write_text("ignored/\n*.tmp\n")
+        (self.root / "ignored").mkdir()
+        (self.root / "ignored" / "noise.txt").write_text("ignored")
+        (self.root / "a.tmp").write_text("ignored")
+        (self.root / ".env").write_text("secret")
+        (self.root / "credential.txt").write_text("secret")
+        (self.root / "outside").symlink_to(self.profile, target_is_directory=True)
+        (self.root / "a.txt").write_text("before")
+        (self.root / "b.txt").write_text("before")
+        (self.root / "c.txt").write_text("before")
+        self.assertTrue(self.scan())
+        self.assertEqual({e["path"] for e in self.drain() if "path" in e}, {"a.txt", "b.txt", "c.txt"})
+        (self.root / "a.txt").rename(self.root / "renamed.txt")
+        (self.root / "b.txt").unlink()
+        (self.root / "c.txt").write_text("after, different length")
+        self.assertTrue(self.scan())
+        events = self.drain()
+        self.assertEqual({(e["operation"], e["path"]) for e in events}, {("rename", "renamed.txt"), ("remove", "b.txt"), ("modify", "c.txt")})
+        self.assertEqual(next(e for e in events if e["operation"] == "rename")["previous_path"], "a.txt")
+
+    def test_pause_fence_and_changed_profile_fail_closed(self):
+        (self.root / "a.txt").write_text("before")
+        self.assertTrue(self.scan())
+        self.drain()
+        epoch = self.auth.epoch()
+        (self.profile / "guest-collection.paused").write_text("paused")
+        (self.root / "a.txt").write_text("changed")
+        self.assertFalse(self.scan())
+        self.assertEqual(self.drain(), [])
+        (self.profile / "guest-collection.epoch").write_text("2" * 32)
+        (self.profile / "guest-collection.paused").unlink()
+        self.assertFalse(self.auth.permits(self.selection, epoch))
+        self.assertTrue(self.scan(True))
+        self.assertEqual([e.get("operation") for e in self.drain() if "operation" in e], ["modify"])
+        (self.profile / "profile.json").write_text("{}")
+        self.assertFalse(self.auth.permits(self.selection))
+
+    def test_capacity_never_replaces_baseline_until_recovery(self):
+        (self.root / "a.txt").write_text("before")
+        self.assertTrue(self.scan())
+        (self.root / "a.txt").unlink()
+        (self.root / "b.txt").write_text("after")
+        with patch.object(collector, "MAX_PENDING", 3):
+            self.assertFalse(self.scan())
+        self.assertEqual(self.db.execute("SELECT path FROM inventory").fetchall(), [("a.txt",)])
+        self.assertIn({"gap": "overflow"}, self.drain())
+        self.assertTrue(self.scan())
+        self.assertIn({"gap": "checkpoint"}, self.drain())
+        self.assertEqual(self.db.execute("SELECT path FROM inventory").fetchall(), [("b.txt",)])
+
+    def test_incomplete_scan_preserves_baseline_and_scope(self):
+        (self.root / "a.txt").write_text("before")
+        self.assertTrue(self.scan())
+        self.drain()
+        with patch.object(collector, "MAX_FILES", 0):
+            with self.assertRaises(OverflowError):
+                collector.inventory(self.root)
+        collector.issue(self.db, "incomplete", lambda: True)
+        self.assertEqual(self.db.execute("SELECT path FROM inventory").fetchall(), [("a.txt",)])
+        self.assertEqual(self.drain(), [{"gap": "incomplete"}])
+        wrong = json.loads(json.dumps(self.selection))
+        wrong["target"]["root"] = str(self.base / "other")
+        with self.assertRaises(ValueError):
+            collector.connect(self.spool, wrong)
+        self.assertFalse(self.auth.permits(wrong))
+
+    def test_daemon_acquires_without_a_reader(self):
+        # No read/ack requests are issued while the independent process scans.
+        # HOME is an isolated fixture; no installed service is affected.
+        env = dict(os.environ, HOME=str(self.base))
+        args = [sys.executable, str(Path(collector.__file__).resolve()), "--profile",
+                str(self.profile), "--distro", "fixture"]
+        daemon = subprocess.Popen(args + ["run"], env=env, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL)
+        try:
+            path = self.base / ".local/state/jarvis-guest" / (self.selection["id"] + ".sqlite3")
+            def wait_for(predicate):
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    if daemon.poll() is not None:
+                        self.fail("collector exited")
+                    if path.exists():
+                        try:
+                            with sqlite3.connect(path, timeout=1) as db:
+                                if predicate(db):
+                                    return
+                        except sqlite3.OperationalError:
+                            pass
+                    time.sleep(0.1)
+                self.fail("independent scan did not settle")
+            wait_for(lambda db: db.execute("SELECT started FROM identity").fetchone() == (1,))
+            (self.root / "offline.txt").write_text("fixture only")
+            wait_for(lambda db: db.execute("SELECT path FROM inventory WHERE path='offline.txt'").fetchone())
+        finally:
+            daemon.terminate()
+            daemon.wait(timeout=5)
+        page = json.loads(subprocess.check_output(args + ["read", self.selection["id"],
+                         self.selection["binding"], str(self.root)], env=env))
+        self.assertIn("offline.txt", [e.get("path") for e in page["events"]])
+        self.assertEqual(page["health"]["acknowledged"], 0)
+
+    def test_ack_revocation_rolls_back(self):
+        (self.root / "a.txt").write_text("fixture")
+        self.assertTrue(self.scan())
+        page = collector.read_batch(self.db, 4)
+        checks = iter((True, False))
+        with self.assertRaises(ValueError):
+            collector.acknowledge(self.db, page["generation"], page["through"], lambda: next(checks))
+        self.assertEqual(page["events"], collector.read_batch(self.db, 4)["events"])
+
+
+if __name__ == "__main__":
+    unittest.main()

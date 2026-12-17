@@ -147,6 +147,48 @@ defmodule NookDesktop.JarvisWorkstationTest do
            )
   end
 
+  @tag :tmp_dir
+  test "guest inventory batch admits and replays exact evidence with a coverage gap", %{tmp_dir: dir} do
+    key = {"desktop", @id, "ubuntu-files"}
+    selection = %{
+      "kind" => "ubuntu-files", "id" => @id, "binding" => @env,
+      "target" => %{"environment" => "wsl", "distribution" => "fixture",
+                    "root" => "/home/fixture/project", "watch" => true}
+    }
+    {[descriptor], grants, _} = H.ContinuousSources.enrollment(%{}, [selection])
+    spec = grants[key].capture
+    p = Map.merge(descriptor, %{
+      profile: "p", store: "s", guard: "g", revision: 1,
+      digest: :crypto.strong_rand_bytes(32), secret: :crypto.strong_rand_bytes(32),
+      limits: Jarvis.Contracts.ProfileLimits.defaults(),
+      available_bytes: fn -> {:ok, 4_294_967_296} end, db: nil
+    })
+    path = Path.join(dir, "guest.db")
+    assert :ok = Database.create(path, p)
+    on_exit(fn -> assert :ok = Database.seal(path) end)
+    db = start_supervised!(%{id: Database, type: :supervisor, start: {Database, :open, [path]}})
+    assert {:ok, p} = Journal.boot(%{p | db: db})
+    assert {:ok, _} = Journal.arm(p)
+    assert {:ok, cursor} = Journal.handoff(p)
+    raw = %{"id" => String.duplicate("d", 32), "file_id" => "1-2", "path" => "a.txt",
+            "operation" => "reconcile", "size" => 10, "occurred_us" => 20}
+    state = %{selection: selection}
+    assert {:error, :invalid_page} = H.GuestFiles.normalize([%{raw | "path" => "../escape"}], state, @env)
+    assert {:error, :invalid_page} = H.GuestFiles.normalize([%{raw | "path" => "secret.txt"}], state, @env)
+    assert {:ok, events} = H.GuestFiles.normalize([%{"gap" => "checkpoint"}, raw], state, @env)
+    assert {:ok, bytes} = H.WorkstationPage.encode_many(key, spec, cursor, events, "source_utc")
+    assert {:ok, page} = H.RetainedPage.decode(bytes, key, spec)
+    assert page.last == page.first + 1
+    deadline = System.monotonic_time(:millisecond) + 5_000
+    recorded = System.system_time(:microsecond)
+    assert {:ok, receipt} = Journal.admit(p, cursor.generation, page.first, page.previous,
+                                        page.following, page.items, recorded, deadline)
+    assert {:ok, ^receipt} = Journal.admit(p, cursor.generation, page.first, page.previous,
+                                         page.following, page.items, recorded + 1, deadline)
+    assert {:ok, counts} = Journal.Query.collection(p, "desktop", grants)
+    assert %{total: 1, recent: 1, gaps: %{"checkpoint" => 1}} = counts[key]
+  end
+
   test "a different source binding and unsigned or stale signed response cannot be admitted" do
     {_, grants, _} = enrolled()
     spec = grants[@key].capture

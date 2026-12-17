@@ -44,6 +44,15 @@ defmodule NookDesktop.JarvisHost.WorkstationSource do
 
   defp acquire(s, cursor, spec) do
     case s.module.next(s.producer) do
+      {:batch, events, token, producer} when s.module == H.GuestFiles ->
+        with true <- Enum.all?(events, &bound?(&1, s.selection)),
+             {:ok, bytes} <- H.WorkstationSpool.seal_batch(s, cursor, spec, events, token) do
+          {:ok, bytes, %{s | producer: producer}}
+        else
+          false -> {:error, :binding_mismatch}
+          error -> error
+        end
+
       {:ok, event, producer} ->
         with true <- bound?(event, s.selection),
              {:ok, bytes} <- H.WorkstationSpool.seal(s, cursor, spec, event) do

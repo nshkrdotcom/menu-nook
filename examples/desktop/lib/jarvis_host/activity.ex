@@ -31,7 +31,7 @@ defmodule NookDesktop.JarvisHost.Activity do
        wire_seq: 0,
        gate: nil,
        frame: nil,
-       host_paused: false,
+       host_paused: H.GuestFiles.paused?(config),
        transport_paused: not is_nil(config.helper),
        live: false
      }}
@@ -60,20 +60,32 @@ defmodule NookDesktop.JarvisHost.Activity do
        transport_paused: s.transport_paused,
        host_paused: s.host_paused,
        live: s.live,
-       sources: H.SourceManager.status()
+       sources: H.SourceManager.status(),
+       guest_health: H.SourceManager.guest_health()
      }, s}
   end
 
   def handle_call(:pause, _, s) do
+    guest = H.GuestFiles.pause(s.config)
     s = stop_control(s)
     H.Session.invalidate_previews()
 
-    {:reply, if(persistence_pending?(s), do: {:error, :persistence_pending}, else: :ok),
-     %{s | host_paused: true, transport_paused: true}}
+    result =
+      cond do
+        guest != :ok -> {:error, :guest_pause_failed}
+        persistence_pending?(s) -> {:error, :persistence_pending}
+        true -> :ok
+      end
+
+    {:reply, result, %{s | host_paused: true, transport_paused: true}}
   end
 
-  def handle_call(:resume, _, s),
-    do: {:reply, :ok, %{s | host_paused: false}}
+  def handle_call(:resume, _, s) do
+    case H.GuestFiles.resume(s.config) do
+      :ok -> {:reply, :ok, %{s | host_paused: false}}
+      error -> {:reply, error, s}
+    end
+  end
 
   def handle_call(_, _, s),
     do: {:reply, {:error, :unsupported_command}, s}

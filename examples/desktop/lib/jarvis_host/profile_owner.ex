@@ -325,10 +325,11 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
 
   defp clock_closed?(s),
     do:
-      match?(
-        %{phase: :closed, persistence_pending: false, storage_busy: false},
-        Jarvis.gate_health(s.gate)
-      )
+      (not H.GuestFiles.configured?(s.config) or H.GuestFiles.paused?(s.config)) and
+        match?(
+          %{phase: :closed, persistence_pending: false, storage_busy: false},
+          Jarvis.gate_health(s.gate)
+        )
 
   defp read_guard(%{lock: nil}), do: {:error, :clock_uncertain}
 

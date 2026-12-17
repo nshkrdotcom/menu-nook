@@ -523,37 +523,100 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     end
 
     @tag :live
-    test "an unavailable pinned model leaves the Windows episode visible and pending" do
+    test "a retained Windows episode settles by rule despite an unavailable pinned model" do
       config = retained_config(identity: {"qwen3:14b", String.duplicate("0", 64)})
       {_host, session} = start_paired_host(config)
       view = fn -> H.Session.working(session.token, "desktop") end
 
       await_host(
         fn ->
-          match?({:ok, %{units: %{"pending" => %{observations: 4, failed: 4}}}}, view.())
+          match?(
+            {:ok,
+             %{
+               measured: %{"fields" => %{"role" => "queue_ack"}},
+               measured_through: cut,
+               interpreted_through: cut,
+               units: %{"processed" => %{observations: 4, failed: 0}},
+               tasks: [%{}]
+             }},
+            view.()
+          )
         end,
         400
       )
 
-      assert {:ok,
-              %{
-                measured: %{"fields" => %{"role" => "queue_ack"}},
-                interpreted_through: 0,
-                tasks: []
-              }} = view.()
+      assert {:ok, %{tasks: [%{id: task}]}} = view.()
+      assert %{guidance: :check_queue, claims: [%{excerpts: queued}, %{excerpts: retry}]} =
+               resume_task(session, task)
+
+      assert Enum.map(queued, &JSON.decode!(&1.bytes)["role"]) == ~w(invoke queue_ack)
+      assert Enum.map(retry, &JSON.decode!(&1.bytes)["role"]) == ~w(invoke blocker invoke)
+
+      events = H.Trace.snapshot(1024)["events"]
+
+      assert accepted =
+               Enum.find(events, fn row ->
+                 row["event"] == "interpretation_finished" and row["retained"] == true and
+                   row["task_revisions"] == 1
+               end)
+
+      refute Enum.any?(events, fn row ->
+               row["trace"] == accepted["trace"] and row["event"] == "inference_finished"
+             end)
 
       start_console()
       page = console_page(session)
       assert page =~ "Control reported queued"
+      assert page =~ "4 observations interpreted"
+      refute page =~ "last interpretation attempt failed"
+      assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
+    end
+
+    @tag :live
+    test "an unavailable pinned model leaves semantic editor evidence visible and pending" do
+      editor = %{"id" => H.id(), "uri" => "file:///synthetic/model-unavailable.txt"}
+
+      config =
+        retained_config(
+          identity: {"qwen3:14b", String.duplicate("0", 64)},
+          editors: [{editor, ["interpret"]}]
+        )
+
+      {_host, session} = start_paired_host(config, :editor)
+      note = "Reconcile the atlasbatch export before retrying."
+      send_editor_note(config, editor, note)
+      view = fn -> H.Session.working(session.token, "desktop") end
+
+      await_host(
+        fn ->
+          match?(
+            {:ok,
+             %{
+               measured: %{"kind" => "editor.change"},
+               interpreted_through: 0,
+               tasks: [],
+               units: %{"pending" => %{observations: 1, failed: 1}}
+             }},
+            view.()
+          )
+        end,
+        400
+      )
+
+      assert {:ok, %{entries: [%{bytes: ^note}]}} =
+               H.Session.answer(session.token, "desktop", "atlasbatch")
 
       assert Enum.any?(
-               H.Trace.snapshot()["events"],
+               H.Trace.snapshot(1024)["events"],
                &(&1["event"] == "inference_finished" and
                    &1["reason"] == "model_identity_unavailable")
              )
 
-      assert page =~ "4 observations pending interpretation"
-      assert page =~ "last interpretation attempt failed for 4"
+      start_console()
+      page = console_page(session)
+      assert page =~ "editor.change"
+      assert page =~ "1 observation pending interpretation"
+      assert page =~ "last interpretation attempt failed for 1 observation"
       assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
     end
 
@@ -1286,7 +1349,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
         snapshot
         |> Map.get("events", [])
         |> Enum.filter(
-          &(&1["event"] in ~w(work_attempt discovery_progress inference_finished interpretation_started activity_lab))
+          &(&1["event"] in ~w(work_attempt discovery_progress inference_finished interpretation_started interpretation_finished worker_exception worker_failed activity_lab))
         )
         |> Enum.take(-100)
 

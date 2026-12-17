@@ -46,6 +46,9 @@ defmodule NookDesktop.JarvisHost.Session do
   def semantic_answer(token, scope, question),
     do: GenServer.call(__MODULE__, {:view, token, {:semantic_answer, scope, question}}, 15_000)
 
+  def collection(token, scope),
+    do: GenServer.call(__MODULE__, {:view, token, {:collection, scope}}, 15_000)
+
   def working(token, scope),
     do: GenServer.call(__MODULE__, {:view, token, {:working, scope}}, 15_000)
 
@@ -349,6 +352,8 @@ defmodule NookDesktop.JarvisHost.Session do
   defp view_request(:activity, _actor, _nonce) do
     :current_activity
   end
+
+  defp view_request({:collection, scope}, _actor, _nonce), do: {:collection, scope}
 
   defp view_request({:working, scope}, _actor, _nonce) do
     {:current_work, scope}
