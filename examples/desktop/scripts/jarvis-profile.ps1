@@ -24,12 +24,12 @@ function Read-JarvisSelections([string]$Path) {
 
 $profileData = @{
     git = $Git
-    model = $(if ($Model) { $Model })
+    model = $(if ($Model) { $Model } else { $null })
     journal_format = 1
     retain_desktop_activity = [bool]$RetainDesktopActivity
     auto_review = [bool]$AutoReview
     structured_review = [bool]$StructuredReview
-    context_model_digest = $(if ($ContextModelDigest) { $ContextModelDigest })
+    context_model_digest = $(if ($ContextModelDigest) { $ContextModelDigest } else { $null })
     hindsight = $Hindsight
     editors = @(Read-JarvisSelections $Editors)
     exports = @(Read-JarvisSelections $Exports)
