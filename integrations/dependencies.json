@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "policy": "No automatic installation. Verify upstream license, version and checksum, then commit generated lockfiles.",
+  "candidates": [
+    {
+      "name": "notify",
+      "upstream": "https://github.com/notify-rs/notify",
+      "version": "8.2.0",
+      "purpose": "filesystem probe",
+      "status": "manifest-pinned; generate Cargo.lock and qualify"
+    },
+    {
+      "name": "serde_json",
+      "upstream": "https://github.com/serde-rs/json",
+      "version": "1.0.140",
+      "purpose": "probe JSON",
+      "status": "manifest-pinned; generate Cargo.lock"
+    },
+    {
+      "name": "file_system",
+      "upstream": "https://github.com/falood/file_system",
+      "purpose": "filesystem comparison",
+      "status": "not selected or installed"
+    },
+    {
+      "name": "rrweb",
+      "upstream": "https://github.com/rrweb-io/rrweb",
+      "purpose": "synthetic browser fixture comparison",
+      "status": "not installed"
+    },
+    {
+      "name": "bash-preexec",
+      "upstream": "https://github.com/rcaloras/bash-preexec",
+      "purpose": "shell hook comparison",
+      "status": "not installed"
+    },
+    {
+      "name": "Atuin",
+      "upstream": "https://github.com/atuinsh/atuin",
+      "purpose": "approved local history comparison",
+      "status": "not installed"
+    },
+    {
+      "name": "CASS",
+      "upstream": "https://github.com/Dicklesworthstone/coding_agent_session_search",
+      "purpose": "approved historical import comparison",
+      "status": "not installed"
+    }
+  ],
+  "system": [
+    "Win32 and Windows SDK COM/UIA",
+    "Windows PowerShell 5.1",
+    "Chrome MV3",
+    "Ubuntu Bash",
+    "existing Git and optional gh"
+  ],
+  "qualification": [
+    "Playwright/Chrome for Testing",
+    "FlaUI/Accessibility Insights",
+    "ActivityWatch metadata baseline"
+  ]
+}

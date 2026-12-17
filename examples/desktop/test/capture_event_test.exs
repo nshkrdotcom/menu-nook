@@ -31,27 +31,12 @@ defmodule NookDesktop.CaptureEventTest do
     refute row.detail =~ "private"
   end
 
-  test "legacy keys without a modifier mask remain plain" do
-    assert [%{key: "P", mods: 0, detail: "P down · scan 0x19"}] =
-             CaptureEvent.normalize(Map.put(@key, "a", ?P))
-  end
-
-  test "preserves the mask while displaying modifiers in chord order" do
-    assert [%{key: "P", mods: 3, direction: "up", detail: "Ctrl+Shift+P up · scan 0x19"}] =
-             CaptureEvent.normalize(Map.merge(@key, %{"a" => ?P, "d" => 3, "f" => 1}))
-  end
-
-  test "does not prefix a modifier key with its own modifier family" do
-    for {key, name, mask} <- [
-          {16, "Shift", 1},
-          {163, "Right Ctrl", 2},
-          {18, "Alt", 4},
-          {92, "Right Win", 8}
-        ] do
-      assert [%{mods: ^mask, detail: detail}] =
-               CaptureEvent.normalize(Map.merge(@key, %{"a" => key, "d" => mask}))
-
-      assert detail == "#{name} down · scan 0x19"
-    end
+  test "key records expose only coarse activity, never raw codes or chords" do
+    raw = Map.merge(@key, %{"a" => 2, "b" => 25, "d" => 3, "f" => 1})
+    assert [%{key_class: "navigation", direction: "up", detail: "navigation up"} = row] =
+      CaptureEvent.normalize(raw)
+    refute Map.has_key?(row, :key)
+    refute Map.has_key?(row, :mods)
+    assert [%{key_class: "activity"}] = CaptureEvent.normalize(Map.put(raw, "a", 65))
   end
 end

@@ -1,4 +1,5 @@
 #include "capture.h"
+#include "jarvis_workstation.h"
 #include "replay.h"
 #include "clipboard.h"
 #include <stdint.h>
@@ -275,9 +276,12 @@ static void handle_raw_input(LPARAM lparam)
     const RAWINPUT *ri = (const RAWINPUT *)buf;
     if (ri->header.dwType == RIM_TYPEKEYBOARD) {
         const RAWKEYBOARD *kb = &ri->data.keyboard;
-        uint16_t flags = (uint16_t)(kb->Flags & 0xFFFF);
-        push_event(EV_KEY, flags, (int32_t)kb->VKey, (int32_t)kb->MakeCode,
-            (int32_t)kb->Message, capture_modifiers(kb));
+        int32_t modifiers = capture_modifiers(kb);
+        uint16_t flags = (uint16_t)(kb->Flags & RI_KEY_BREAK);
+        WsiKeyClass key_class = jarvis_workstation_key_class(kb->VKey,
+            (modifiers & (KEY_MOD_CTRL | KEY_MOD_ALT | KEY_MOD_WIN)) != 0);
+        /* Raw VK/make codes and exact modifier chords never enter the ring. */
+        push_event(EV_KEY, flags, (int32_t)key_class, 0, 0, 0);
     } else if (ri->header.dwType == RIM_TYPEMOUSE) {
         const RAWMOUSE *m = &ri->data.mouse;
         replay_mouse(m, ri->header.hDevice, (DWORD)GetMessageTime());
@@ -429,14 +433,6 @@ static const WCHAR *exe_basename(const WCHAR *path)
     return last;
 }
 
-static void format_key_name(int32_t vk, int32_t scancode, WCHAR *out, size_t cap)
-{
-    LONG lp = (scancode & 0xFF) << 16;
-    if (GetKeyNameTextW(lp, out, (int)cap) > 0)
-        return;
-    StringCchPrintfW(out, cap, L"VK_%02X", vk & 0xFF);
-}
-
 static void update_inspector_view(void)
 {
     if (!g_inspect_hwnd || !IsWindow(g_inspect_hwnd))
@@ -470,11 +466,11 @@ static void update_inspector_view(void)
 
         WCHAR line[320];
         if (ev->type == EV_KEY) {
-            WCHAR kname[32];
-            format_key_name(ev->a, ev->b, kname, ARRAYSIZE(kname));
-            const WCHAR *dir = (ev->flags & RI_KEY_BREAK) ? L"UP  " : L"DOWN";
-            StringCchPrintfW(line, ARRAYSIZE(line), L"#%-6llu KEY   %s %-10s (vk=0x%02X sc=0x%02X)  [%s]\r\n",
-                (unsigned long long)ev->seq, dir, kname, ev->a & 0xFF, ev->b & 0xFF, app);
+            const WCHAR *names[] = {L"activity", L"edit", L"navigation", L"shortcut"};
+            const WCHAR *name = ev->a >= 0 && ev->a < (int32_t)ARRAYSIZE(names) ? names[ev->a] : names[0];
+            const WCHAR *dir = (ev->flags & RI_KEY_BREAK) ? L"UP" : L"DOWN";
+            StringCchPrintfW(line, ARRAYSIZE(line), L"#%-6llu KEY %s %s [%s]\r\n",
+                (unsigned long long)ev->seq, dir, name, app);
         } else if (ev->type == EV_MOUSE_BTN) {
             StringCchPrintfW(line, ARRAYSIZE(line), L"#%-6llu CLICK flags=0x%04X at (%d,%d)  [%s]\r\n",
                 (unsigned long long)ev->seq, ev->flags, ev->a, ev->b, app);

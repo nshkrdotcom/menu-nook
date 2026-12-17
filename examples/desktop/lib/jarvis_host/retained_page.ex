@@ -31,7 +31,8 @@ defmodule NookDesktop.JarvisHost.RetainedPage do
          following: following,
          items: rows,
          length: byte_size(bytes),
-         checksum: :erlang.crc32(bytes)
+         checksum: :erlang.crc32(bytes),
+         digest: :crypto.hash(:sha256, bytes)
        }}
     else
       _ -> {:error, :invalid_page}

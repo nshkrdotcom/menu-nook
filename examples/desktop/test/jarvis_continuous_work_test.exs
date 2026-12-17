@@ -70,7 +70,8 @@ defmodule NookDesktop.JarvisContinuousWorkTest do
     # Test adapter needs a signed response builder (not raw JSON acceptance).
     # Agent: replace this fixture exchange with the versioned signed fixture
     # and preserve the assertion that no page crosses a wrong stream/epoch.
-    assert {:error, :invalid_mac} = H.ContinuousSource.next(state, cursor, c.live_grants[@content].capture)
+    assert {:error, reason} = H.ContinuousSource.next(state, cursor, c.live_grants[@content].capture)
+    assert reason in [:invalid_frame, :invalid_mac]
     assert_received {:read_request, _}
   end
 

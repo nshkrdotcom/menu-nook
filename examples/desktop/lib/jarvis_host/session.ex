@@ -52,6 +52,9 @@ defmodule NookDesktop.JarvisHost.Session do
   def timeline(token, scope, request),
     do: GenServer.call(__MODULE__, {:view, token, {:timeline, scope, request}}, 15_000)
 
+  def corpus(token, scope, request),
+    do: GenServer.call(__MODULE__, {:view, token, {:corpus, scope, request}}, 15_000)
+
   def forget_preview(token, original),
     do: GenServer.call(__MODULE__, {:forget_preview, token, original}, 12_000)
 
@@ -351,8 +354,8 @@ defmodule NookDesktop.JarvisHost.Session do
     {:current_work, scope}
   end
 
-  defp view_request({:timeline, scope, request}, actor, _nonce) do
-    {:timeline, scope, Map.put(request, :actor, actor)}
+  defp view_request({kind, scope, request}, actor, _nonce) when kind in [:timeline, :corpus] do
+    {kind, scope, Map.put(request, :actor, actor)}
   end
 
   defp view_request({kind, scope, question}, actor, nonce)

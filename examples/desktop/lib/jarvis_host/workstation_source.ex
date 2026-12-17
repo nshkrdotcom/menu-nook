@@ -1,0 +1,55 @@
+defmodule NookDesktop.JarvisHost.WorkstationSource do
+  @moduledoc "Host-owned producer seam. SourceWorker remains the only journal writer."
+  alias NookDesktop.JarvisHost, as: H
+
+  # SourceManager may only supply this capability after verifying the protected
+  # target and producer identity. No module name or root comes from the wire.
+  def init(%{selection: %{"id" => id} = selection, boot: boot, epoch: epoch,
+      config: config, producer: {module, producer}}, {_, id, _} = key, _cursor)
+      when is_atom(module) and is_integer(epoch) do
+    if Regex.match?(~r/\A[0-9a-f]{32}\z/, id) do
+      {:ok, %{key: key, boot: boot, epoch: epoch, config: config, selection: selection,
+        module: module, producer: producer}}
+    else
+      {:error, :unavailable}
+    end
+  end
+  def init(_, _, _), do: {:error, :unavailable}
+
+  def next(s, cursor, spec) do
+    case H.WorkstationSpool.read(s, cursor, spec) do
+      {:ok, bytes} -> {:ok, bytes, s}
+      :empty -> acquire(s, cursor, spec)
+      error -> error
+    end
+  end
+
+  defp acquire(s, cursor, spec) do
+    case s.module.next(s.producer) do
+      {:ok, event, producer} ->
+        if bound?(event, s.selection) do
+          case H.WorkstationSpool.seal(s, cursor, spec, event) do
+            {:ok, bytes} -> {:ok, bytes, %{s | producer: producer}}
+            error -> error
+          end
+        else
+          {:error, :binding_mismatch}
+        end
+      {:idle, producer} -> {:idle, %{s | producer: producer}}
+      other -> other
+    end
+  end
+
+  def ack(s, page) do
+    case H.WorkstationSpool.ack(s, page) do
+      :ok -> {:ok, s}
+      error -> error
+    end
+  end
+
+  defp bound?(%{"gap" => _}, _), do: true
+  defp bound?(%{"fields" => %{"binding" => id, "environment" => binding} = f},
+      %{"id" => id, "binding" => binding, "kind" => kind}),
+    do: kind not in ~w(powershell bash) or f["shell"] == kind
+  defp bound?(_, _), do: false
+end

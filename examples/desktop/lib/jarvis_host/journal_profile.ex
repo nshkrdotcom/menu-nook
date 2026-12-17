@@ -40,7 +40,7 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
       )
 
     {continuous_descriptors, continuous_grants, continuous_sources} =
-      H.ContinuousSources.enrollment(Map.get(settings, "continuous_sources", []))
+      H.ContinuousSources.enrollment(config, Map.get(settings, "continuous_sources", []))
 
     true = MapSet.disjoint?(MapSet.new(Map.keys(continuous_grants)),
       MapSet.new(Map.keys(grants) ++ Map.keys(editor_grants)))
@@ -97,7 +97,7 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
   # The protected settings select purpose grants independently of service routes.
   # An enrolled service never adds permission to any source descriptor.
   def source_purposes(descriptors, grants, selections)
-      when is_list(selections) and length(selections) <= 22 do
+      when is_list(selections) and length(selections) <= 48 do
     selected =
       Enum.reduce(selections, %{}, fn
         %{"stream" => [scope, source, stream], "purposes" => purposes} = entry, acc ->
@@ -149,6 +149,9 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
   defp allowed_purposes(_, %{capture: %{representation: r}}) when r in ~w(desktop.content desktop.visual workspace.events audio.chunks),
     do: ~w(interpret project saved_read answer)
 
+  defp allowed_purposes(_, %{capture: %{representation: rep}}),
+    do: if(Jarvis.Core.Workstation.representation?(rep),
+      do: ~w(interpret project saved_read answer), else: ~w(interpret project saved_read))
   defp allowed_purposes(_, _), do: ~w(interpret project saved_read)
 
   defp memory_route(_config, nil), do: nil

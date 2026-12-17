@@ -1,0 +1,49 @@
+defmodule NookDesktop.JarvisHost.WorkstationPage do
+  @moduledoc "Turn one permitted normalized observation into an existing retained page."
+  alias NookDesktop.JarvisHost.RetainedPage
+  alias Jarvis.Core.{SourceItem, Workstation}
+
+  # Host calls only after SourceWorker redeemed credit. No filesystem paths,
+  # command execution or authority selection are derived from an event body.
+  def encode(key, spec, cursor, event) do
+    with %{generation: _, next_seq: seq, checkpoint: previous} <- cursor,
+         true <- is_integer(seq) and seq > 0,
+         {:ok, row} <- row(spec, seq, event),
+         following = :crypto.hash(:sha256, JSON.encode!([Tuple.to_list(key), seq, row])),
+         bytes = JSON.encode!(%{"version" => 1, "stream" => Tuple.to_list(key), "first" => seq,
+           "last" => seq, "previous" => if(previous, do: Base.encode64(previous)),
+           "following" => Base.encode64(following), "items" => [row]}),
+         {:ok, %{items: [item]}} <- RetainedPage.decode(bytes, key, spec),
+         true <- valid_item?(item, spec) do
+      {:ok, bytes}
+    else
+      _ -> {:error, :invalid_page}
+    end
+  rescue
+    _ -> {:error, :invalid_page}
+  end
+
+  defp row(_, _, %{"gap" => reason} = event) when map_size(event) == 1 and
+      reason in ~w(overflow source_restart unavailable withheld paused locked suspended unattributed incomplete checkpoint),
+    do: {:ok, %{"gap" => reason, "count" => nil, "start_us" => nil, "end_us" => nil}}
+
+  defp row(%{representation: rep, locator: locator}, seq,
+      %{"id" => id, "occurred_us" => time, "fields" => fields, "text" => text} = event)
+      when map_size(event) == 4 and is_binary(id) and is_integer(time) and time >= 0 and is_map(fields) do
+    if Regex.match?(~r/\A[0-9a-f]{32}\z/, id) and Workstation.representation?(rep) and
+        fields["binding"] == locator and (is_nil(text) or (is_binary(text) and byte_size(text) <= 16_384)) do
+      parts = if is_nil(text), do: [], else: [%{"key" => "text", "media" => "text/plain",
+        "fidelity" => "source_text", "bytes" => Base.encode64(text), "extent" => nil}]
+      {:ok, %{"kind" => rep, "key" => id, "revision" => "1",
+        "resource" => Workstation.resource_id(locator, fields), "representation" => rep,
+        "occurred_us" => time, "time_basis" => "observed_by_host", "uncertainty_us" => 1_000_000,
+        "origins" => [[fields["session"], seq, seq, nil, time, time + 1]], "fields" => fields, "parts" => parts}}
+    else
+      {:error, :invalid_event}
+    end
+  end
+  defp row(_, _, _), do: {:error, :invalid_event}
+
+  defp valid_item?(%Jarvis.Contracts.EvidenceIdentity.Gap{}, _), do: true
+  defp valid_item?(item, spec), do: SourceItem.valid?(item, Map.put(spec, :adapter, "workstation"))
+end

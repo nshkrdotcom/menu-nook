@@ -6,6 +6,7 @@ param(
     [string]$Editors,
     [string]$Exports,
     [string]$SourcePurposes,
+    [string]$ContinuousSources,
     [switch]$RetainDesktopActivity,
     [string]$ContextModelDigest,
     [hashtable]$Hindsight,
@@ -33,6 +34,7 @@ $profileData = @{
     editors = @(Read-JarvisSelections $Editors)
     exports = @(Read-JarvisSelections $Exports)
     source_purposes = @(Read-JarvisSelections $SourcePurposes)
+    continuous_sources = @(Read-JarvisSelections $ContinuousSources)
 }
 $json = ConvertTo-Json -InputObject $profileData -Compress -Depth 8
 if ([Text.Encoding]::UTF8.GetByteCount($json) -gt 65536) { throw 'Profile exceeds the host limit.' }

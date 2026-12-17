@@ -1485,6 +1485,10 @@ static BOOL private_target(const WCHAR *dir, const WCHAR *selector, WCHAR path[M
         if (FAILED(StringCchPrintfW(candidate, MAX_PATH, L"%s\\delivery", root)) ||
             !ordinary_path(candidate, TRUE, folder) || !private_acl(folder)) return FALSE;
         return SUCCEEDED(StringCchPrintfW(path, MAX_PATH, L"%s\\editor-%s.page", folder, selector + 7));
+    } else if (wcslen(selector) == 44 && !wcsncmp(selector, L"workstation-", 12) && wcsspn(selector + 12, L"0123456789abcdef") == 32) {
+        if (FAILED(StringCchPrintfW(candidate, MAX_PATH, L"%s\\delivery", root)) ||
+            !ordinary_path(candidate, TRUE, folder) || !private_acl(folder)) return FALSE;
+        return SUCCEEDED(StringCchPrintfW(path, MAX_PATH, L"%s\\workstation-%s.page", folder, selector + 12));
     } else if (wcslen(selector) == 39 && !wcsncmp(selector, L"export-", 7) && wcsspn(selector + 7, L"0123456789abcdef") == 32) {
         if (FAILED(StringCchPrintfW(candidate, MAX_PATH, L"%s\\imports", root)) ||
             !ordinary_path(candidate, TRUE, folder) || !private_acl(folder)) return FALSE;
