@@ -419,7 +419,11 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
       start_console()
       page = console_page(session)
-      assert page =~ "Observing this desktop"
+      assert page =~ "What Jarvis is doing"
+      assert page =~ "Windows desktop"
+      assert page =~ "Review saved evidence"
+      assert page =~ "<details class='technical'><summary>Experimental work review and questions</summary>"
+      assert page =~ "Technical collection diagnostics"
       assert page =~ "Ask Jarvis"
       refute page =~ "Pairing code"
       assert "+" = native_command(host, "switch")

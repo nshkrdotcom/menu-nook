@@ -355,14 +355,17 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp action_response({:timeline, timeline}, conn, session, _token, _project) do
     respond(conn, 200, [
-      "<h1>Recent authorized timeline</h1><p>Cut ",
-      e(timeline.cut),
-      " · omitted ",
-      e(timeline.omitted),
-      "</p>",
+      "<h2>Recent activity</h2><p>Retained records from the last seven days, newest observation first. These labels describe the recorded evidence, not inferred actions or intent.</p>",
+      if(timeline.entries == [], do: "<p>No visible records on this page.</p>", else: []),
+      "<ol class='activity-list'>",
       Enum.map(timeline.entries, fn row ->
-        ["<p>", e(row.id), " · ", e(row.kind), " · ", e(row.occurred_us), " µs</p>"]
+        ["<li><strong>", e(H.CollectionOverview.event_label(row.kind)), "</strong>",
+         "<span class='muted'>Observed ", e(collection_time(row.occurred_us)), " UTC</span>",
+         "<details><summary>Record details</summary><p>Saved ", e(collection_time(row.recorded_us)),
+         " UTC &middot; ", e(row.origin), "</p><p>", e(row.kind), " &middot; ID ", e(row.id), "</p></details></li>"]
       end),
+      "</ol><details class='technical'><summary>Timeline diagnostics</summary><p>Journal cut ",
+      e(timeline.cut), " &middot; omitted from this page ", e(timeline.omitted), "</p></details>",
       if(timeline.next,
         do:
           ordinary_form(
@@ -797,7 +800,7 @@ defmodule NookDesktop.JarvisHost.Console do
     ]
   end
 
-  defp enrolled_sources(status, session) do
+  defp collection_views(status, session, review) do
     counts =
       case H.Session.collection(session.token, "desktop") do
         {:ok, values} -> values
@@ -810,8 +813,10 @@ defmodule NookDesktop.JarvisHost.Console do
     native_state = if is_integer(desktop[:sample_age_ms]) and desktop[:sample_age_ms] <= 2_000,
       do: recorder[:state] || recorder["state"] || :unavailable, else: :stale_or_unavailable
 
+    targets = H.SourceManager.targets()
+
     rows =
-      H.SourceManager.targets()
+      targets
       |> Enum.sort()
       |> Enum.map(fn {{_, _, kind} = key, t} ->
         path = Enum.join(Enum.reject([t["distribution"], t["root"] || t["origin"] || t["application"]], &is_nil/1), " ")
@@ -823,8 +828,8 @@ defmodule NookDesktop.JarvisHost.Console do
          collection_counts(row), "</tr>"]
       end)
 
-    [
-      "<h2>Collection &amp; coverage</h2>",
+    details = [
+      "<details class='technical' id='collection-diagnostics'><summary>Technical collection diagnostics</summary>",
       "<p>Desktop recorder: <strong>", e(native_state),
       "</strong>. Native committed observations: ", e(recorder[:committed] || recorder["committed"] || "unavailable"),
       "; known lost: ", e(recorder[:known_lost] || recorder["known_lost"] || "unavailable"),
@@ -834,11 +839,13 @@ defmodule NookDesktop.JarvisHost.Console do
       " · Interpretation: ", e(Map.get(flags, :interpret, Map.get(flags, "interpret", :unknown))),
       " · Memory: ", e(Map.get(flags, :memory, Map.get(flags, "memory", :unknown))), "</p>",
       "<p>Retained counts exclude forgotten, expired and derived material; permanent/pinned originals only. Recent means committed in the last 15 minutes. A quiet source is not necessarily broken. Gap rows are not lost-event counts.</p>",
-      "<table><tr><th>Source / mechanism</th><th>Authorized scope</th><th>Worker / guest health</th>",
+      "<div class='table-scroll'><table><tr><th>Source / mechanism</th><th>Authorized scope</th><th>Worker / guest health</th>",
       "<th>Retained</th><th>Last 15 min</th><th>Last committed / observed (UTC)</th><th>Payload bytes</th><th>Gap reasons</th></tr>",
-      rows, "</table>",
-      "<p>Independent WSL inventory continues while the Windows provider is stopped, provided Ubuntu is running and the exact owner opt-in remains valid. Maintenance pause stops guest acquisition too. Snapshot reconciliation does not capture every transient event or file content.</p>"
+      rows, "</table></div>",
+      "<p>Independent WSL inventory continues while the Windows provider is stopped, provided Ubuntu is running and the exact owner opt-in remains valid. Maintenance pause stops guest acquisition too. Snapshot reconciliation does not capture every transient event or file content.</p></details>"
     ]
+
+    {H.CollectionOverview.render(status, targets, counts, desktop, System.system_time(:millisecond), review), details}
   end
 
   defp collection_counts(nil), do: "<td colspan='5'>Not available under current read authority</td>"
@@ -886,23 +893,32 @@ defmodule NookDesktop.JarvisHost.Console do
   defp render_retained(conn, session, notice) do
     status = H.Activity.status()
 
-    body = [
-      if(status.phase == :armed, do: "<p>Observing this desktop</p>", else: []),
-      if(notice != "", do: ["<p>", e(notice), "</p>"], else: []),
-      if(status.phase == :armed,
-        do: live_summary(session),
+    review = [
+      "<section class='overview-card review-card'><h2>Review saved evidence</h2>",
+      "<p>Browse recorded observations or search saved text. Results cover only your authorized sources, not your complete work history.</p>",
+      if(status.host_paused,
+        do: "<p>Finish maintenance to return to ordinary evidence review.</p>",
         else: [
-          if(status.host_paused,
-            do: "<p>Maintenance in progress</p>",
-            else: "<p>Connecting to desktop activity…</p>"
-          ),
-          working_summary(session)
+          ordinary_form(session, nil, "exact_answer", input("question", "Search saved evidence", 1024), "Find evidence"),
+          ordinary_form(session, nil, "timeline", "", "Recent activity"),
+          ordinary_form(session, nil, "corpus", "", "Inspect retained originals")
         ]
       ),
-      ordinary_form(session, nil, "timeline", "", "Recent activity"),
-      ordinary_form(session, nil, "corpus", "", "Inspect retained originals"),
-      enrolled_sources(status, session),
-      "<details><summary>Storage and maintenance</summary><p>",
+      "</section>"
+    ]
+
+    {overview, diagnostics} = collection_views(status, session, review)
+
+    body = [
+      if(notice != "", do: ["<p class='notice'>", e(notice), "</p>"], else: []),
+      overview,
+      "<details class='technical'><summary>Experimental work review and questions</summary>",
+      if(status.phase == :armed, do: live_summary(session), else: working_summary(session)),
+      "</details>",
+      diagnostics,
+      "<details class='technical maintenance' id='maintenance'",
+      if(status.host_paused, do: " open", else: ""),
+      "><summary>Storage and maintenance</summary><p>",
       e(intake_summary(status)),
       "</p>",
       if(status.host_paused,
@@ -910,7 +926,7 @@ defmodule NookDesktop.JarvisHost.Console do
         else: ordinary_form(session, nil, "pause", "", "Stop for maintenance")
       ),
       if(status.host_paused, do: maintenance_forms(session), else: []),
-      "</details><p><a href='/jarvis'>Refresh</a></p>"
+      "</details>"
     ]
 
     conn =
@@ -1125,13 +1141,6 @@ defmodule NookDesktop.JarvisHost.Console do
               "</details>"
             ]
           end),
-          ordinary_form(
-            session,
-            nil,
-            "exact_answer",
-            input("question", "Find original evidence", 1024),
-            "Find evidence"
-          ),
           if view.memory_enabled do
             ordinary_form(
               session,

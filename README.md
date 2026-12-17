@@ -256,9 +256,14 @@ The [historical activity protocol](protocol/jarvis-activity-v1.md) describes a s
 
 The installed provider uses a protected journal profile. The profile owner
 starts the source manager, editor relay, owner session and native activity
-worker. The console at `/jarvis` shows retained evidence, processing coverage
-and inferred tasks according to the selected purposes. A task review can
-be bounded by admission cut and effective time. See the
+worker. The console at `/jarvis` opens on an owner-facing collection
+summary: recording status, enabled interpretation and memory, saved evidence,
+selected scopes and guest inventory progress. Source details, technical
+collection diagnostics, and experimental task review are expandable. Search
+and recent activity use the existing authorized evidence reads; the activity
+list labels recorded evidence and does not infer intent. Storage and maintenance
+remain available from Manage recording. A task review can be bounded by
+admission cut and effective time. See the
 [Desktop guide](examples/desktop/README.md#reviewing-retained-tasks).
 
 Install from the verified Windows pair with `./scripts/install.ps1 -Demo -Start`.
