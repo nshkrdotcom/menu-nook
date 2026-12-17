@@ -11,10 +11,13 @@ $sources=@{navigation=$Navigation}
 if ($Interaction) {$sources.interaction=$Interaction}
 if ($Document) {$sources.document=$Document}
 $config=@{extension=$origin;profile=(Resolve-Path $ProfileDirectory).ProviderPath;sources=$sources}
-$manifest=Get-Content (Join-Path $PSScriptRoot 'manifest.example.json') -Raw | ConvertFrom-Json
-$manifest.path=$exe
-$manifest.allowed_origins=@($origin)
-$manifest.description='Jarvis owner-selected tab'
+$manifest=@{
+    name='com.menunook.jarvis_workstation'
+    description='Jarvis owner-selected tab'
+    type='stdio'
+    path=$exe
+    allowed_origins=@($origin)
+}
 $utf8=[Text.UTF8Encoding]::new($false)
 [IO.File]::WriteAllText("$exe.json",($config|ConvertTo-Json),$utf8)
 [IO.File]::WriteAllText("$exe.manifest.json",($manifest|ConvertTo-Json),$utf8)

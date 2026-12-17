@@ -1,9 +1,0 @@
-{
-  "name": "com.menunook.jarvis_workstation",
-  "description": "Local Jarvis approved observation bridge (not installed by scaffold)",
-  "path": "REPLACE_WITH_VERIFIED_ABSOLUTE_EXECUTABLE",
-  "type": "stdio",
-  "allowed_origins": [
-    "chrome-extension://REPLACE_WITH_PINNED_EXTENSION_ID/"
-  ]
-}

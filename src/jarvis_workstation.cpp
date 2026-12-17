@@ -19,13 +19,11 @@ WsiKeyClass jarvis_workstation_key_class(UINT vk, BOOL shortcut) {
     }
 }
 static BOOL explorer(HWND selected, DWORD process, unsigned *matching_views, IWebBrowser2 **view) {
-    if (!selected || !matching_views || !process || !IsWindow(selected)) return FALSE;
+    if (!selected || !view || !matching_views || !process || !IsWindow(selected)) return FALSE;
     *matching_views = 0;
     DWORD actual = 0;
     GetWindowThreadProcessId(selected, &actual);
     if (actual != process) return FALSE;
-    HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    if (FAILED(init) && init != RPC_E_CHANGED_MODE) return FALSE;
     BOOL ok = FALSE;
     {
         ComPtr<IShellWindows> windows;
@@ -40,20 +38,15 @@ static BOOL explorer(HWND selected, DWORD process, unsigned *matching_views, IWe
                 if (SUCCEEDED(windows->Item(index, &dispatch)) && dispatch && SUCCEEDED(dispatch.As(&browser)) &&
                     SUCCEEDED(browser->get_HWND(&hwnd)) && reinterpret_cast<HWND>(hwnd) == selected)
                 {
-                    if (view && !*matching_views) *view = browser.Detach();
+                    if (!*matching_views) *view = browser.Detach();
                     ++*matching_views;
                 }
             }
             ok = TRUE;
         }
     }
-    if (SUCCEEDED(init)) CoUninitialize();
     return ok;
 }
-BOOL jarvis_explorer_probe(HWND selected, DWORD process, unsigned *matching_views) {
-    return explorer(selected, process, matching_views, nullptr);
-}
-
 namespace {
 bool writeBytes(const void *data, DWORD length) {
     DWORD written = 0;
