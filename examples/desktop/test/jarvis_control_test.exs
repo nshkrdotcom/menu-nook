@@ -439,7 +439,7 @@ defmodule NookDesktop.JarvisControlTest do
   @tag :live
   @tag :workstation_live
   @tag :tmp_dir
-  test "registered file source delivers an exact authorized text revision", %{tmp_dir: dir} do
+  test "file worker", %{tmp_dir: dir} do
     profile = Path.join(Path.expand(dir), "store")
     root = Path.join(Path.expand(dir), "project")
     File.mkdir!(root)
@@ -465,7 +465,20 @@ defmodule NookDesktop.JarvisControlTest do
       "target" => %{"environment" => "windows", "root" => root}
     }
 
-    {[d], grants, sources} = H.ContinuousSources.enrollment(config, [selection])
+    runs = %{selection | "kind" => "runs", "id" => H.id()}
+    site = "https://example.org"
+
+    nav = %{
+      selection
+      | "kind" => "chrome-navigation",
+        "id" => H.id(),
+        "target" => %{"origin" => site, "environment" => "windows"}
+    }
+
+    {[d | extra], grants, sources} =
+      H.ContinuousSources.enrollment(config, [selection, runs, nav])
+
+    d = Map.put(d, :additional_streams, extra)
 
     selected =
       JSON.encode!(%{
@@ -539,6 +552,73 @@ defmodule NookDesktop.JarvisControlTest do
     assert [%{bytes_base64: b64}] = Enum.filter(original.parts, &(&1.key == "text"))
     assert Base.decode64!(b64) == "selected original"
     assert {:error, _} = H.Session.corpus(H.id(), "desktop", request)
+    publisher = Path.join(Path.dirname(config.helper), "jarvis-publisher.exe")
+    File.write!(Path.join(root, "demo.js"), "require('node:test')('works', () => {});")
+
+    script = """
+    $ErrorActionPreference='Stop'
+    $WarningPreference='Stop'
+    Import-Module $env:NOOK_RECORDER_MODULE
+    Start-JarvisPublisher -Publisher $env:TEST_PUBLISHER -ProfileDirectory $env:TEST_PROFILE -Source '#{runs["id"]}'
+    Invoke-JarvisObserved -Tool node -ArgumentList @('--test','demo.js')
+    exit $LASTEXITCODE
+    """
+
+    assert {_, 0} =
+             System.cmd(
+               "powershell.exe",
+               ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+               cd: root,
+               env: [{"TEST_PUBLISHER", publisher}, {"TEST_PROFILE", profile}],
+               stderr_to_stdout: true
+             )
+
+    exe = Path.join(profile, "publisher.exe")
+    File.cp!(publisher, exe)
+    extension = "chrome-extension://" <> String.duplicate("a", 32) <> "/"
+
+    File.write!(
+      exe <> ".json",
+      JSON.encode!(%{profile: profile, extension: extension, sources: %{navigation: nav["id"]}})
+    )
+
+    port = Port.open({:spawn_executable, exe}, [:binary, :hide, :exit_status, args: [extension]])
+
+    submit = fn msg ->
+      bytes = JSON.encode!(msg)
+      Port.command(port, <<byte_size(bytes)::little-32, bytes::binary>>)
+    end
+
+    submit.(%{type: "request-enrollment", origin: site, tab: "1"})
+    assert_receive {^port, {:data, <<size::little-32, first::binary>>}}, 5000
+
+    rest =
+      if byte_size(first) < size do
+        assert_receive {^port, {:data, chunk}}, 2000
+        chunk
+      else
+        ""
+      end
+
+    assert %{"type" => "approved"} = JSON.decode!(first <> rest)
+
+    submit.(%{
+      type: "navigation",
+      tab: "1",
+      document: H.id(),
+      operation: "activate",
+      url: site <> "/demo"
+    })
+
+    assert Enum.any?(1..60, fn _ ->
+             Process.sleep(50)
+             {:ok, %{records: rows}} = read.()
+
+             Enum.count(rows, &(&1.representation == "runner.events")) == 2 and
+               Enum.any?(rows, &(&1.representation == "browser.navigation"))
+           end)
+
+    Port.close(port)
     assert H.Activity.pause() in [:ok, {:error, :persistence_pending}]
     File.write!(Path.join(root, "note.txt"), "after withdrawal")
     assert H.SourceManager.status()[d.stream] == :closed

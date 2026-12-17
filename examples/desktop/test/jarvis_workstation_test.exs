@@ -183,7 +183,7 @@ defmodule NookDesktop.JarvisWorkstationTest do
   @tag :tmp_dir
   @tag :live
   @tag :workstation_live
-  test "recursive inventory reports overflow, reconciles and follows a real rename", %{
+  test "rename after overflow", %{
     tmp_dir: dir
   } do
     root = Path.expand(dir)
@@ -231,7 +231,7 @@ defmodule NookDesktop.JarvisWorkstationTest do
   @tag :live
   @tag :workstation_live
   @tag :tmp_dir
-  test "selected Windows files and Git return actual revisions and no protected entries", %{
+  test "scoped files", %{
     tmp_dir: dir
   } do
     root = Path.expand(dir)
@@ -272,7 +272,7 @@ defmodule NookDesktop.JarvisWorkstationTest do
   @tag :live
   @tag :workstation_live
   @tag :tmp_dir
-  test "Git ticket commit and lost ACK replay", %{tmp_dir: dir} do
+  test "Git replay", %{tmp_dir: dir} do
     root = Path.expand(dir)
     profile = Path.join(root, "private")
     File.mkdir!(profile)

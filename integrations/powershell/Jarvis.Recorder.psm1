@@ -37,7 +37,6 @@ function Invoke-JarvisObserved {
 function Publish-JarvisReport {
     param([string]$Publisher,[string]$ProfileDirectory,[string]$Source,[string]$Session,[hashtable]$Data)
     if ($PWD.Provider.Name -ne 'FileSystem') { throw 'Select the enrolled workspace' }
-    $OutputEncoding = [Text.UTF8Encoding]::new($false)
     $packet = @{session=$Session;scope=$PWD.ProviderPath;data=$Data} | ConvertTo-Json -Compress -Depth 4
     $OutputEncoding = [Text.UTF8Encoding]::new($false)
     $packet | & $Publisher publish $ProfileDirectory $Source
