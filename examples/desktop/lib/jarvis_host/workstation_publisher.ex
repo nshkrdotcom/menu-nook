@@ -57,8 +57,8 @@ defmodule NookDesktop.JarvisHost.WorkstationPublisher do
            JSON.decode(body),
          true <- map_size(report) == 3 and H.Wire.id?(session) and is_map(data),
          %{"kind" => kind, "target" => target} <- s.selection,
-         true <- scoped?(target, scope),
-         target = event_target(target, scope),
+         true <- scoped?(kind, target, scope),
+         target = event_target(kind, target, scope),
          {:ok, fields, text} <- fields(kind, data, target),
          resource =
            Workstation.digest(
@@ -80,24 +80,54 @@ defmodule NookDesktop.JarvisHost.WorkstationPublisher do
     end
   end
 
-  defp event_target(%{"environment" => "wsl"} = target, [_, cwd]), do: %{target | "root" => cwd}
-  defp event_target(target, _), do: target
+  defp event_target(_, %{"environment" => "wsl"} = target, [_, cwd]), do: %{target | "root" => cwd}
+  defp event_target("powershell", target, cwd), do: %{target | "root" => cwd}
+  defp event_target(_, target, _), do: target
 
-  defp scoped?(%{"environment" => "wsl", "distribution" => distro, "root" => root}, [distro, cwd])
+  defp scoped?(_, %{"environment" => "wsl", "distribution" => distro, "root" => root}, [distro, cwd])
        when is_binary(cwd) do
     (cwd == root or String.starts_with?(cwd, root <> "/")) and
       byte_size(cwd) <= 1024 and not String.contains?(cwd, [<<0>>, "//"]) and
       not Enum.any?(String.split(cwd, "/"), &(&1 in [".", ".."]))
   end
 
-  defp scoped?(%{"environment" => "wsl"}, _), do: false
+  defp scoped?(_, %{"environment" => "wsl"}, _), do: false
 
-  defp scoped?(%{"environment" => "windows", "root" => root}, scope) when is_binary(scope) do
+  defp scoped?("powershell", %{"environment" => "windows", "root" => root}, scope),
+    do: powershell_scope?(root, scope)
+
+  defp scoped?(_, %{"environment" => "windows", "root" => root}, scope) when is_binary(scope) do
     Path.type(scope) == :absolute and Path.expand(root) == Path.expand(scope)
   end
 
-  defp scoped?(%{"origin" => origin}, scope), do: origin == scope
-  defp scoped?(_, _), do: false
+  defp scoped?(_, %{"origin" => origin}, scope), do: origin == scope
+  defp scoped?(_, _, _), do: false
+
+  # Case-insensitive Windows containment with component boundaries. Reject
+  # ambiguous paths before comparison (no relative paths, dot segments,
+  # alternate data streams, UNC/device paths, or trailing dots/spaces).
+  @doc false
+  def powershell_scope?(root, cwd) do
+    with {:ok, parent} <- windows_components(root),
+         {:ok, child} <- windows_components(cwd) do
+      Enum.take(child, length(parent)) == parent
+    else
+      _ -> false
+    end
+  end
+
+  defp windows_components(path) when is_binary(path) and byte_size(path) in 4..1024 do
+    normalized = String.replace(path, "\\", "/")
+    with true <- Regex.match?(~r/\A[A-Za-z]:\/[^:]+\z/, normalized),
+         false <- Regex.match?(~r/[\x00-\x1f\x7f]/, normalized),
+         [drive | parts] <- String.split(normalized, "/"),
+         true <- Enum.all?(parts, &(&1 not in ["", ".", ".."] and not String.ends_with?(&1, [".", " "]))) do
+      {:ok, Enum.map([drive | parts], &String.downcase/1)}
+    else
+      _ -> :error
+    end
+  end
+  defp windows_components(_), do: :error
 
   def discard(%{client: client}) when not is_nil(client), do: :gen_tcp.close(client)
   def discard(_), do: :ok

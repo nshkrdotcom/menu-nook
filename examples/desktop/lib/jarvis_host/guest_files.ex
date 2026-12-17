@@ -6,34 +6,22 @@ defmodule NookDesktop.JarvisHost.GuestFiles do
   @pause "guest-collection.paused"
   @epoch "guest-collection.epoch"
 
-  # No new capture grant: opt-in must name the exact protected selection.
+  # The independent collector is the only Linux metadata acquisition path.
+  # Missing or different consent must fail closed; never fall back to a watcher.
   def mode(selection, %{dir: dir}) do
     path = Path.join(dir, @consent)
 
-    case File.lstat(path) do
-      {:error, :enoent} ->
-        :legacy
-
-      {:ok, %{type: :regular, size: size}} when size in 1..65_536 ->
-        with {:ok, data} <- File.read(path),
-             true <- byte_size(data) <= 65_536,
-             {:ok, %{"version" => 1, "sources" => sources}} when is_list(sources) <-
-               JSON.decode(data) do
-          cond do
-            selection in sources -> :independent
-            Enum.any?(sources, &(is_map(&1) and &1["id"] == selection["id"])) -> :unavailable
-            true -> :legacy
-          end
-        else
-          _ -> :unavailable
-        end
-
-      _ ->
-        :unavailable
+    with {:ok, %{type: :regular, size: size}} when size in 1..65_536 <- File.lstat(path),
+         {:ok, data} when byte_size(data) <= 65_536 <- File.read(path),
+         {:ok, %{"version" => 1, "sources" => sources}} when is_list(sources) <- JSON.decode(data),
+         true <- selection in sources do
+      :independent
+    else
+      _ -> :unavailable
     end
   end
 
-  def mode(_, _), do: :legacy
+  def mode(_, _), do: :unavailable
 
   def configured?(%{dir: dir}), do: not H.PrivateFiles.absent?(Path.join(dir, @consent))
   def configured?(_), do: false
@@ -72,8 +60,9 @@ defmodule NookDesktop.JarvisHost.GuestFiles do
 
   def resume(_), do: :ok
 
-  def init(%{"kind" => "ubuntu-files", "target" => %{"watch" => true}} = selection, config) do
-    with true <- H.WorkstationTarget.valid?("ubuntu-files", selection["target"]),
+  def init(%{"kind" => "ubuntu-files"} = selection, config) do
+    with :independent <- mode(selection, config),
+         true <- H.WorkstationTarget.valid?("ubuntu-files", selection["target"]),
          {:ok, path} <- guest_path(config.dir) do
       {:ok, %{selection: selection, profile: path}}
     else

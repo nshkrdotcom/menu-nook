@@ -7,7 +7,7 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
     {"Bash", ~w(bash),
      "Opted-in development tools only. No full shell history, arguments or output."},
     {"PowerShell", ~w(powershell),
-     "Instrumented tool executions only. No full PowerShell history, arguments or output."},
+     "Opted-in development tools in PowerShell 5.1 or 7. No full shell history, arguments or output."},
     {"Chrome", ~w(chrome-navigation chrome-interaction chrome-document),
      "Only selected, armed Chrome tabs and approved sites. Not your full browsing history."},
     {"Documents and Explorer", ~w(notepad explorer file-revisions),
@@ -153,7 +153,7 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
     do: {"Guest authorization unavailable", "attention", false}
 
   defp guest_state(_, %{"collection_mode" => mode}, _, _) when mode != :independent,
-    do: {"Windows-managed source; no independent status", "neutral", false}
+    do: {"Guest authorization unavailable", "attention", false}
 
   defp guest_state(_, _, %{state: state, sampled_ms: sampled} = health, now)
        when state in ["ready", "degraded"] and is_integer(sampled) and sampled <= now and

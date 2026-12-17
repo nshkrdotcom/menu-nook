@@ -73,8 +73,8 @@ defmodule NookDesktop.JarvisHost.SourceManager do
       for {key, %{selection: %{"target" => target} = selection} = source} <- s.sources,
           is_map(target),
           into: %{},
-          do: {key, Map.put(Map.take(target, ~w(distribution root origin application watch)), "collection_mode",
-            if(selection["kind"] == "ubuntu-files" and target["watch"],
+          do: {key, Map.put(Map.take(target, ~w(distribution root origin application)), "collection_mode",
+            if(selection["kind"] == "ubuntu-files",
               do: H.GuestFiles.mode(selection, source.config), else: :host))}
 
     {:reply, targets, s}

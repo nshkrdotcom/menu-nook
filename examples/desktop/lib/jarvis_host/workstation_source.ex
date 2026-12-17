@@ -43,7 +43,16 @@ defmodule NookDesktop.JarvisHost.WorkstationSource do
   end
 
   defp acquire(s, cursor, spec) do
-    case s.module.next(s.producer) do
+    case next_observations(s) do
+      {:local_batch, events, producer} when s.module == H.WorkstationFiles ->
+        with true <- Enum.all?(events, &bound?(&1, s.selection)),
+             {:ok, bytes} <- H.WorkstationSpool.seal_local_batch(s, cursor, spec, events) do
+          {:ok, bytes, %{s | producer: producer}}
+        else
+          false -> {:error, :binding_mismatch}
+          error -> error
+        end
+
       {:batch, events, token, producer} when s.module == H.GuestFiles ->
         with true <- Enum.all?(events, &bound?(&1, s.selection)),
              {:ok, bytes} <- H.WorkstationSpool.seal_batch(s, cursor, spec, events, token) do
@@ -69,6 +78,11 @@ defmodule NookDesktop.JarvisHost.WorkstationSource do
         other
     end
   end
+
+  defp next_observations(%{module: H.WorkstationFiles, selection: %{"kind" => "windows-files"}} = s),
+    do: H.WorkstationFiles.next_batch(s.producer)
+
+  defp next_observations(s), do: s.module.next(s.producer)
 
   defp rejected(module, producer, error) do
     if module == H.WorkstationPublisher, do: H.WorkstationPublisher.discard(producer)

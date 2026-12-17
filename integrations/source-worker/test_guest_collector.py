@@ -31,7 +31,7 @@ class GuestCollectorTest(unittest.TestCase):
         self.profile = self.base / "profile"
         self.profile.mkdir()
         self.selection = {"kind": "ubuntu-files", "id": "a" * 32, "binding": "b" * 32,
-                          "target": {"environment": "wsl", "distribution": "fixture", "root": str(self.root), "watch": True}}
+                          "target": {"environment": "wsl", "distribution": "fixture", "root": str(self.root)}}
         raw = collector.encode({"continuous_sources": [self.selection]}).encode()
         (self.profile / "profile.json").write_bytes(raw)
         (self.profile / "guest-collection.json").write_text(collector.encode({"version": 1, "profile_sha256": hashlib.sha256(raw).hexdigest(), "sources": [self.selection]}))

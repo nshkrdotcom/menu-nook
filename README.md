@@ -316,13 +316,23 @@ unclassified.
 
 ### Model and permissions
 
-The installer uses `scripts/desktop-purposes.json` for a new journal.
-Both desktop streams allow local interpretation with the qualified
-`qwen3:14b` digest in `scripts/install.ps1`. The retained stream also
-allows indexing, answering and saved review. The model must already be
-installed in local Ollama. A missing or changed model leaves interpretation
-pending. The installer never downloads a model or requests cloud inference.
-Custom test profiles can use the lower-level `scripts/enable-jarvis.ps1`.
+Fresh profiles record authorized desktop observations with no model or memory
+configured. The owner can select current workstation sources at provisioning.
+`./scripts/provision-jarvis-workstation.ps1` installs a signed pair with real
+project roots, explicit filesystem and shell metadata grants and independent
+WSL acquisition. `-ResetRecorder` discards the old recorder profile, Journal,
+native replay and guest spool; it does not migrate data. It leaves project files
+and signing credentials alone. Finish maintenance in Jarvis to resume recording.
+Windows metadata is paged (200,000 eligible files per scan); named build,
+secret-like and linked paths are excluded. Filesystem reconciliation is not a
+complete event audit and does not retain contents. Use
+`./scripts/enable-jarvis-powershell-tools.ps1` in the owner shell to observe
+ordinary supported native tool names within the selected projects. It does not
+record arguments or output, and leaves existing aliases/functions alone.
+Use `./scripts/enable-jarvis-shell-tools.ps1 -Distribution ubuntu26-dev` to print
+current Bash activation instructions. No startup files are modified implicitly.
+The installer never downloads a model or requests cloud inference.
+Custom profiles can use the lower-level `scripts/enable-jarvis.ps1`.
 
 The profile encoder runs before provisioning.
 Test serialization without touching the installation from the repository root

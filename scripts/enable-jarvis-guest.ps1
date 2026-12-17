@@ -10,9 +10,9 @@ $epoch = Join-Path $dir 'guest-collection.epoch'
 $raw = [IO.File]::ReadAllText($profile) | ConvertFrom-Json
 $sources = @($raw.continuous_sources | Where-Object {
     $_.kind -ceq 'ubuntu-files' -and $_.target.environment -ceq 'wsl' -and
-    $_.target.distribution -ceq $Distribution -and $_.target.watch -eq $true
+    $_.target.distribution -ceq $Distribution
 })
-if (!$sources.Count) { throw 'No existing enrolled WSL notification roots in this distribution' }
+if (!$sources.Count) { throw 'No existing enrolled WSL metadata roots in this distribution' }
 if (Test-Path -LiteralPath $consent) { throw 'Existing guest consent; do not overwrite or change enrolled roots implicitly' }
 if ((Test-Path -LiteralPath $pause) -or (Test-Path -LiteralPath $epoch)) { throw 'Existing guest control state; reconcile before provisioning' }
 $hash = (Get-FileHash -LiteralPath $profile -Algorithm SHA256).Hash.ToLowerInvariant()

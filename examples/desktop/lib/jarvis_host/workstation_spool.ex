@@ -33,6 +33,11 @@ defmodule NookDesktop.JarvisHost.WorkstationSpool do
          do: publish(s, bytes, nil)
   end
 
+  def seal_local_batch(s, cursor, spec, events) do
+    with {:ok, bytes} <- H.WorkstationPage.encode_many(s.key, spec, cursor, events, "observed_by_host"),
+         do: publish(s, bytes, nil)
+  end
+
   def seal_batch(s, cursor, spec, events, token) do
     with true <- H.GuestFiles.token?(token),
          {:ok, bytes} <- H.WorkstationPage.encode_many(s.key, spec, cursor, events, "source_utc") do

@@ -1,4 +1,4 @@
-param([switch]$Start, [switch]$Demo, [switch]$Generic)
+param([switch]$Start, [switch]$Demo, [switch]$Generic, [string]$ContinuousSources, [string]$GuestDistribution)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -9,6 +9,8 @@ if ($Generic -and !$Demo) { throw 'Use -Generic with -Demo.' }
 $paired = $Demo -and !$Generic
 $profileDir = Join-Path $env:LOCALAPPDATA 'Menu Nook\Jarvis'
 $fresh = $paired -and !(Test-Path -LiteralPath $profileDir)
+if (($ContinuousSources -or $GuestDistribution) -and !$fresh) { throw 'Source selection requires a fresh profile.' }
+if ($GuestDistribution -and !$ContinuousSources) { throw 'Select guest sources explicitly.' }
 if ($fresh -and (Test-Path -LiteralPath "$profileDir.guard")) { throw 'A journal guard exists without its profile.' }
 if ($Demo) {
     $output = if ($Generic) { Join-Path $root 'out' } else { Get-NookPairedRelease $root }
@@ -67,12 +69,12 @@ if ($fresh) {
     $options = @{
         Git = (Get-Command git.exe -ErrorAction Stop).Source
         RetainDesktopActivity = $true
-        SourcePurposes = Join-Path $PSScriptRoot 'desktop-purposes.json'
-        Model = 'qwen3:14b'
-        ContextModelDigest = '6e23a45274aa3419b5d322185219cd5220a182bb78ff1aa6bd97040229fbaf97'
-        StructuredReviewQualified = $true
+        ContinuousSources = $ContinuousSources
     }
     & (Join-Path $PSScriptRoot 'enable-jarvis.ps1') @options
+    if ($GuestDistribution) {
+        & (Join-Path $PSScriptRoot 'enable-jarvis-guest.ps1') -Distribution $GuestDistribution
+    }
 }
 
 if ($Demo) {

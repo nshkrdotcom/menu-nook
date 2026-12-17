@@ -84,8 +84,8 @@ def scope_valid(s):
     return (isinstance(s, dict) and set(s) == {"kind", "id", "binding", "target"} and
             s["kind"] == "ubuntu-files" and isinstance(s["id"], str) and HEX.fullmatch(s["id"]) and
             isinstance(s["binding"], str) and BINDING.fullmatch(s["binding"]) and
-            isinstance(s["target"], dict) and set(s["target"]) == {"environment", "distribution", "root", "watch"} and
-            s["target"]["environment"] == "wsl" and s["target"]["watch"] is True and
+            isinstance(s["target"], dict) and set(s["target"]) == {"environment", "distribution", "root"} and
+            s["target"]["environment"] == "wsl" and
             isinstance(s["target"]["distribution"], str) and
             isinstance(s["target"]["root"], str))
 

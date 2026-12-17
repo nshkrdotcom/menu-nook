@@ -153,7 +153,7 @@ defmodule NookDesktop.JarvisWorkstationTest do
     selection = %{
       "kind" => "ubuntu-files", "id" => @id, "binding" => @env,
       "target" => %{"environment" => "wsl", "distribution" => "fixture",
-                    "root" => "/home/fixture/project", "watch" => true}
+                    "root" => "/home/fixture/project"}
     }
     {[descriptor], grants, _} = H.ContinuousSources.enrollment(%{}, [selection])
     spec = grants[key].capture
@@ -206,7 +206,7 @@ defmodule NookDesktop.JarvisWorkstationTest do
     selection = %{
       "kind" => "ubuntu-files", "id" => @id, "binding" => String.duplicate("e", 64),
       "target" => %{"environment" => "wsl", "distribution" => "fixture",
-                    "root" => "/home/fixture/project", "watch" => true}
+                    "root" => "/home/fixture/project"}
     }
     {_, grants, _} = H.ContinuousSources.enrollment(%{}, [selection])
     spec = grants[key].capture
@@ -287,52 +287,108 @@ defmodule NookDesktop.JarvisWorkstationTest do
     assert Map.keys(fields) |> Enum.sort() == ~w(branch dirty head)
   end
 
+  test "Windows project grants match descendants but reject siblings and ambiguous paths" do
+    root = "C:/Users/Home/projects"
+    assert H.WorkstationPublisher.powershell_scope?(root, "c:/users/home/projects")
+    assert H.WorkstationPublisher.powershell_scope?(root, "C:/Users/Home/projects/repo/src")
+    for path <- ["C:/Users/Home/projects-other", "C:/Users/Home/projects/../private",
+                 "C:/Users/Home/projects/repo:stream", "C:/Users/Home/projects/foo.",
+                 "C:/Users/Home/projects//repo", "D:/Users/Home/projects", "repo"] do
+      refute H.WorkstationPublisher.powershell_scope?(root, path)
+    end
+  end
+
+  test "paged metadata crosses 512 files; only a completed scan emits removals" do
+    selection = %{"kind" => "windows-files", "id" => @id, "binding" => @env,
+      "target" => %{"root" => "C:/fixture", "environment" => "windows"}}
+    {:ok, initial} = H.WorkstationFiles.init(selection, %{helper: "C:/fixture/menu-nook.exe"})
+    {:ok, %{"gap" => "source_restart"}, initial} = H.WorkstationFiles.next(initial)
+    {[_], grants, _} = H.ContinuousSources.enrollment([selection])
+    key = {"desktop", @id, "windows-files"}
+    cursor = %{generation: 1, next_seq: 1, checkpoint: nil}
+    assert grants[key].capture.items == 32
+
+    spec = grants[key].capture
+    {state, cursor} =
+      1..1025
+      |> Enum.chunk_every(32)
+      |> Enum.reduce({initial, cursor}, fn page, {state, cursor} ->
+        rows = Enum.map(page, fn n -> ["dir/#{n}.txt", "file-#{n}", "stamp", nil] end)
+        {:idle, state} = H.WorkstationFiles.accept_metadata(state, rows, false)
+        # Native rows and Journal observations have independent byte budgets.
+        # Drain every local batch before accepting another native page.
+        {events, state, cursor} = drain_metadata_batches(state, key, spec, cursor, [])
+        assert Enum.map(events, & &1["fields"]["path"]) == Enum.map(rows, &hd/1)
+        assert Enum.all?(events, &(&1["fields"]["operation"] == "reconcile"))
+        {state, cursor}
+      end)
+
+    assert map_size(state.previous) == 1025
+    assert cursor.next_seq == 1026
+    # A duplicate page is a coverage gap, not proof of absence.
+    {:idle, failed} = H.WorkstationFiles.accept_metadata(state, [["dir/1.txt", "file-1", "stamp", nil]], false)
+    assert failed.pending == [%{"gap" => "incomplete"}]
+    assert map_size(failed.previous) == 1025
+    {[%{"gap" => "incomplete"}], failed, cursor} =
+      drain_metadata_batches(failed, key, spec, cursor, [])
+
+    {:idle, complete} = H.WorkstationFiles.accept_metadata(failed, [["renamed.txt", "file-1", "stamp", nil]], true)
+    {[renamed], complete, cursor} = drain_metadata_batches(complete, key, spec, cursor, [])
+    assert renamed["fields"]["operation"] == "rename"
+    assert renamed["fields"]["previous_path"] == "dir/1.txt"
+    {:idle, complete} = H.WorkstationFiles.next(complete)
+    assert map_size(complete.previous) == 1
+    assert length(complete.pending) + length(complete.removals) == 1024
+
+    {removed, complete, cursor} =
+      Enum.reduce(1..32, {[], complete, cursor}, fn _, {removed, state, cursor} ->
+        assert length(state.pending) in 1..32
+        {events, state, cursor} = drain_metadata_batches(state, key, spec, cursor, [])
+        assert Enum.all?(events, &(&1["fields"]["operation"] == "remove"))
+        paths = Enum.map(events, & &1["fields"]["path"])
+        state =
+          if state.removals != [] do
+            {:idle, next} = H.WorkstationFiles.next(state)
+            next
+          else
+            state
+          end
+        {paths ++ removed, state, cursor}
+      end)
+
+    assert Enum.sort(removed) == Enum.sort(Enum.map(2..1025, &"dir/#{&1}.txt"))
+    assert complete.pending == []
+    assert complete.removals == []
+    assert cursor.next_seq == 2052
+  end
+
+  defp drain_metadata_batches(%{pending: []} = state, _key, _spec, cursor, acc),
+    do: {Enum.reverse(acc), state, cursor}
+
+  defp drain_metadata_batches(state, key, spec, cursor, acc) do
+    {:local_batch, events, next} = H.WorkstationFiles.next_batch(state)
+    assert length(events) in 1..32
+    assert length(next.pending) == length(state.pending) - length(events)
+    assert Enum.sum(Enum.map(events, &byte_size(JSON.encode!(&1)))) <= 12_288
+    assert {:ok, bytes} = H.WorkstationPage.encode_many(key, spec, cursor, events, "observed_by_host")
+    assert {:ok, page} = H.RetainedPage.decode(bytes, key, spec)
+    assert page.first == cursor.next_seq
+    assert page.last == cursor.next_seq + length(events) - 1
+    assert page.previous == cursor.checkpoint
+    assert length(page.items) == length(events)
+    advanced = %{cursor | next_seq: page.last + 1, checkpoint: page.following}
+    drain_metadata_batches(next, key, spec, advanced, Enum.reverse(events, acc))
+  end
+
   @tag :tmp_dir
-  @tag :live
-  @tag :workstation_live
-  test "rename after overflow", %{
-    tmp_dir: dir
-  } do
-    root = Path.expand(dir)
-    nested = Path.join(root, "nested")
-    File.mkdir!(nested)
-    File.write!(Path.join(nested, "before.txt"), "original")
-
-    extra =
-      for n <- 1..512 do
-        name = Path.join(nested, Integer.to_string(n))
-        File.write!(name, "")
-        name
-      end
-
-    selection = %{
-      "kind" => "windows-files",
-      "id" => @id,
-      "binding" => @env,
-      "target" => %{"root" => root, "environment" => "windows"}
-    }
-
-    {:ok, s} =
-      H.WorkstationFiles.init(selection, %{helper: System.fetch_env!("NOOK_TEST_HELPER")})
-
-    {:ok, %{"gap" => "source_restart"}, s} = H.WorkstationFiles.next(s)
-    assert {:ok, %{"gap" => "overflow"}, s} = H.WorkstationFiles.next(s)
-    Enum.each(extra, &File.rm!/1)
-
-    assert {:ok, %{"fields" => %{"operation" => "reconcile", "resource" => id}}, s} =
-             H.WorkstationFiles.next(%{s | due: nil})
-
-    File.rename!(Path.join(nested, "before.txt"), Path.join(nested, "after.txt"))
-
-    assert {:ok,
-            %{
-              "fields" => %{
-                "operation" => "rename",
-                "previous_path" => "nested/before.txt",
-                "path" => "nested/after.txt",
-                "resource" => ^id
-              }
-            }, _} = H.WorkstationFiles.next(%{s | due: nil})
+  test "Linux metadata requires exact independent collector consent", %{tmp_dir: dir} do
+    selection = %{"kind" => "ubuntu-files", "id" => @id, "binding" => @env,
+      "target" => %{"root" => "/home/fixture/project", "environment" => "wsl", "distribution" => "fixture"}}
+    assert H.GuestFiles.mode(selection, %{dir: dir}) == :unavailable
+    refute H.WorkstationTarget.valid?("ubuntu-files", Map.put(selection["target"], "watch", true))
+    File.write!(Path.join(dir, "guest-collection.json"), JSON.encode!(%{"version" => 1, "sources" => [selection]}))
+    assert H.GuestFiles.mode(selection, %{dir: dir}) == :independent
+    assert H.GuestFiles.mode(put_in(selection["target"]["root"], "/home/fixture/other"), %{dir: dir}) == :unavailable
   end
 
   @tag :live
@@ -364,7 +420,19 @@ defmodule NookDesktop.JarvisWorkstationTest do
       source = Map.merge(sources[key], %{boot: @env, epoch: 1})
       assert {:ok, %{local: state}} = H.ContinuousSource.init(source, key, cursor)
       assert {:ok, %{"gap" => "source_restart"}, producer} = state.module.next(state.producer)
-      assert {:ok, %{"fields" => fields} = event, producer} = state.module.next(producer)
+      {event, producer} =
+        if kind == "windows-files" do
+          Enum.reduce_while(1..30, producer, fn _, p ->
+            case state.module.next(p) do
+              {:idle, p} -> {:cont, p}
+              {:ok, event, p} -> {:halt, {event, p}}
+            end
+          end)
+        else
+          {:ok, event, p} = state.module.next(producer)
+          {event, p}
+        end
+      assert %{"fields" => fields} = event
       assert {:ok, _} = H.WorkstationPage.encode(key, grants[key].capture, cursor, event)
 
       if kind == "git",

@@ -76,12 +76,15 @@ profile out of Git and delivery archives.
 
 Windows Startup launches the tray. The tray brings up the packaged host
 and retries after provider loss. An unlocked desktop starts observation
-automatically, including after unlock. Fresh profiles use the local
-`qwen3:14b` model and native event selections in
-`scripts/desktop-purposes.json`. The installed journal requires no checkout,
-project pin, model picker or separate account.
+automatically, including after unlock. Fresh profiles are acquisition-only
+unless the owner explicitly configures model and source purposes. Project
+sources are selected at provisioning; independent WSL collection is explicitly
+armed after maintenance. The installed journal requires no model or separate
+account.
 
-Locking the desktop or losing the connection stops observation. After unlock the host uses new window identities. The installer expects the configured model digest in local Ollama. If the model is missing, interpretation stays pending. The installer does not download it or switch to a cloud service.
+Locking the desktop or losing the connection stops desktop observation.
+Independent WSL acquisition continues while its exact grant remains active.
+The installer does not download models or switch to a cloud service.
 
 For replay retention, deletion and inspection, read the [Activity Lab guide](../../README.md#paired-activity-lab-experiment). For the disposable local model check, use `./scripts/qualify-jarvis-product.ps1` from the repository root.
 

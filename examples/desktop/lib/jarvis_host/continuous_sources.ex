@@ -31,7 +31,7 @@ defmodule NookDesktop.JarvisHost.ContinuousSources do
         representation: representation,
         wire: 65_536,
         decoded: 131_072,
-        items: if(selection["kind"] == "ubuntu-files" and selection["target"]["watch"] == true, do: 32, else: 4)
+        items: if(selection["kind"] in ~w(ubuntu-files windows-files), do: 32, else: 4)
       }
 
       grant = %{capture: spec, retain: true, owner_display: true, extract: true}
