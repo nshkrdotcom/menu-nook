@@ -1,32 +1,27 @@
 defmodule NookDesktop.JarvisHost.Card do
   @moduledoc "Versioned, bounded plain-text presentation; not an action or a display receipt."
 
-  alias NookDesktop.JarvisHost.World
+  defp latest(view) do
+    rows = Map.get(view, "interpretations", [])
+
+    accepted =
+      Enum.find(rows, fn row ->
+        row["status"] == "accepted" and is_nil(row["correction"]) and
+          is_binary(get_in(row, ["result", "summary", "text"])) and
+          is_list(get_in(row, ["result", "summary", "evidence_ids"])) and
+          get_in(row, ["context", "purpose"]) != "interpret_work"
+      end)
+
+    %{latest: List.first(rows), accepted: accepted}
+  end
 
   def snapshot(project, label, card, recording?, world \\ %{}) do
-    %{latest: latest, accepted: accepted} = World.latest(world)
+    %{latest: latest, accepted: accepted} = latest(world)
 
     state =
       card_status(recording?, card, latest, accepted)
 
-    semantic = NookDesktop.JarvisHost.Product.records(world)
-
-    body =
-      cond do
-        not recording? ->
-          ""
-
-        semantic != [] ->
-          Enum.map_join(semantic, "\n\n", fn row ->
-            "Recent work (local interpretation):\n" <>
-              row["result"]["summary"]["text"] <>
-              "\n" <>
-              NookDesktop.JarvisHost.Product.coverage(row)
-          end)
-
-        true ->
-          world_text(world) <> text(card)
-      end
+    body = if recording?, do: world_text(world) <> text(card), else: ""
 
     data = %{
       project: project,
@@ -45,7 +40,7 @@ defmodule NookDesktop.JarvisHost.Card do
   end
 
   def world_text(view) do
-    %{latest: latest, accepted: accepted} = World.latest(view)
+    %{latest: latest, accepted: accepted} = latest(view)
 
     if latest do
       heading =

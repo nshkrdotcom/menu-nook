@@ -116,6 +116,9 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
   defp schedule({:empty, %{spec: %{locator: :foreground}} = next}),
     do: later(next, :read, 250, :idle)
 
+  defp schedule({:idle, %{source: %{adapter: H.ContinuousSource}} = next}),
+    do: later(next, :read, 250, :idle)
+
   defp schedule({:idle, next}), do: later(next, :read, 10, :idle)
   defp schedule({:empty, next}), do: later(next, :read, 100, :idle)
 
@@ -128,7 +131,19 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
   defp schedule({{:error, :capacity}, next}), do: later(next, :read, 1000, :capacity)
 
   defp schedule({{:error, reason}, next})
-       when reason in [:busy, :timeout, :unavailable, :ack_pending, :transport_failed, :rejected_frame, :invalid_frame, :invalid_mac, :binding_mismatch, :decode_failed, :invalid_page],
+       when reason in [
+              :busy,
+              :timeout,
+              :unavailable,
+              :ack_pending,
+              :transport_failed,
+              :rejected_frame,
+              :invalid_frame,
+              :invalid_mac,
+              :binding_mismatch,
+              :decode_failed,
+              :invalid_page
+            ],
        do: later(next, :read, 250, :busy)
 
   defp schedule({_, s}) do

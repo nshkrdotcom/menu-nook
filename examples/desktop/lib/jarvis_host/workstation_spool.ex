@@ -8,23 +8,33 @@ defmodule NookDesktop.JarvisHost.WorkstationSpool do
       if H.PrivateFiles.absent?(path) do
         :empty
       else
-        with {:ok, sealed} <- H.PrivateFiles.read(s.config, s.config.dir, selector(s)),
-             {:ok, %{"version" => 1, "boot" => boot, "epoch" => epoch, "page" => encoded}} <- JSON.decode(sealed),
-             {:ok, bytes} <- Base.decode64(encoded),
-             {:ok, page} <- H.RetainedPage.decode(bytes, s.key, spec),
-             true <- (boot == s.boot and epoch == s.epoch) or page.last < cursor.next_seq do
-          {:ok, bytes}
-        else
-          _ -> {:error, :unavailable}
-        end
+        pending(s, cursor, spec)
       end
+    end
+  end
+
+  defp pending(s, cursor, spec) do
+    with {:ok, sealed} <- H.PrivateFiles.read(s.config, s.config.dir, selector(s)),
+         {:ok, %{"version" => 2, "scope" => scope, "page" => encoded}} <- JSON.decode(sealed),
+         {:ok, bytes} <- Base.decode64(encoded),
+         {:ok, page} <- H.RetainedPage.decode(bytes, s.key, spec),
+         true <-
+           scope == scope_digest(s) and page.first <= cursor.next_seq and
+             page.last >= cursor.next_seq - 1 do
+      {:ok, bytes}
+    else
+      _ -> {:error, :unavailable}
     end
   end
 
   def seal(s, cursor, spec, event) do
     with {:ok, bytes} <- H.WorkstationPage.encode(s.key, spec, cursor, event),
-         sealed = JSON.encode!(%{"version" => 1, "boot" => s.boot, "epoch" => s.epoch,
-           "page" => Base.encode64(bytes)}),
+         sealed =
+           JSON.encode!(%{
+             "version" => 2,
+             "scope" => scope_digest(s),
+             "page" => Base.encode64(bytes)
+           }),
          true <- byte_size(sealed) <= @max,
          :ok <- H.PrivateFiles.write(s.config, s.config.dir, selector(s), sealed) do
       {:ok, bytes}
@@ -35,8 +45,9 @@ defmodule NookDesktop.JarvisHost.WorkstationSpool do
 
   def ack(s, page) do
     with {:ok, sealed} <- H.PrivateFiles.read(s.config, s.config.dir, selector(s)),
-         {:ok, %{"version" => 1, "page" => encoded}} <- JSON.decode(sealed),
+         {:ok, %{"version" => 2, "scope" => scope, "page" => encoded}} <- JSON.decode(sealed),
          {:ok, bytes} <- Base.decode64(encoded),
+         true <- scope == scope_digest(s),
          true <- :crypto.hash_equals(:crypto.hash(:sha256, bytes), page.digest),
          {:ok, path} <- H.PrivateFiles.path(s.config.dir, selector(s)),
          :ok <- File.rm(path) do
@@ -45,6 +56,9 @@ defmodule NookDesktop.JarvisHost.WorkstationSpool do
       _ -> {:error, :ack_pending}
     end
   end
+
+  defp scope_digest(s),
+    do: Jarvis.Core.Workstation.digest(:erlang.term_to_binary(s.selection, [:deterministic]))
 
   defp selector(%{key: {_, id, _}}), do: "workstation-" <> id
 end

@@ -9,24 +9,55 @@ defmodule NookDesktop.JarvisWorkstationTest do
   @secret String.duplicate("c", 64)
 
   defp enrolled do
-    H.ContinuousSources.enrollment(%{}, [%{"kind" => "notepad", "id" => @id, "binding" => @env,
-      "target" => %{"application" => "notepad.exe", "environment" => "windows"}}])
+    H.ContinuousSources.enrollment(%{}, [
+      %{
+        "kind" => "notepad",
+        "id" => @id,
+        "binding" => @env,
+        "target" => %{"application" => "notepad.exe", "environment" => "windows"}
+      }
+    ])
   end
 
   defp event do
-    %{"id" => String.duplicate("d", 32), "occurred_us" => 20, "text" => "fixture unsaved revision",
-      "fields" => %{"binding" => @id, "environment" => @env, "session" => "session-1",
-        "resource" => "doc-1", "mechanism" => "uia-text", "coverage" => "complete",
-        "operation" => "revision", "window" => "window-1", "document" => "doc-1", "revision" => "r1"}}
+    %{
+      "id" => String.duplicate("d", 32),
+      "occurred_us" => 20,
+      "text" => "fixture unsaved revision",
+      "fields" => %{
+        "binding" => @id,
+        "environment" => @env,
+        "session" => "session-1",
+        "resource" => "doc-1",
+        "mechanism" => "uia-text",
+        "coverage" => "complete",
+        "operation" => "revision",
+        "window" => "window-1",
+        "document" => "doc-1",
+        "revision" => "r1"
+      }
+    }
   end
 
   @tag :tmp_dir
-  test "signed page crosses decoder and real journal; lost acknowledgement replays same original", %{tmp_dir: dir} do
+  test "signed page crosses decoder and real journal; lost acknowledgement replays same original",
+       %{tmp_dir: dir} do
     {[descriptor], grants, sources} = enrolled()
     spec = grants[@key].capture
-    p = Map.merge(descriptor, %{profile: "p", store: "s", guard: "g", revision: 1,
-      digest: :crypto.strong_rand_bytes(32), secret: :crypto.strong_rand_bytes(32),
-      limits: Jarvis.Contracts.ProfileLimits.defaults(), available_bytes: fn -> {:ok, 4_294_967_296} end, db: nil})
+
+    p =
+      Map.merge(descriptor, %{
+        profile: "p",
+        store: "s",
+        guard: "g",
+        revision: 1,
+        digest: :crypto.strong_rand_bytes(32),
+        secret: :crypto.strong_rand_bytes(32),
+        limits: Jarvis.Contracts.ProfileLimits.defaults(),
+        available_bytes: fn -> {:ok, 4_294_967_296} end,
+        db: nil
+      })
+
     path = Path.join(dir, "journal.db")
     assert :ok = Database.create(path, p)
     on_exit(fn -> assert :ok = Database.seal(path) end)
@@ -38,34 +69,82 @@ defmodule NookDesktop.JarvisWorkstationTest do
     assert {:ok, page} = H.RetainedPage.decode(bytes, @key, spec)
     assert {:ok, count} = Agent.start_link(fn -> 0 end)
     parent = self()
+
     exchange = fn key, request ->
       [body, proof] = :binary.split(request, "\n")
       assert H.Wire.mac(key, body) == proof
       ["JWS1", "H", binding, payload] = JSON.decode!(body)
+
       case List.last(binding) do
-        "read" -> {:ok, H.ContinuousSource.signed_response(key, binding, "page", bytes)}
+        "read" ->
+          {:ok, H.ContinuousSource.signed_response(key, binding, "page", bytes)}
+
         "ack" ->
           assert payload["digest"] == Base.encode16(page.digest, case: :lower)
           send(parent, :ack_attempt)
+
           if Agent.get_and_update(count, &{&1, &1 + 1}) == 0,
-            do: {:error, :timeout}, else: {:ok, H.ContinuousSource.signed_response(key, binding, "committed")}
+            do: {:error, :timeout},
+            else: {:ok, H.ContinuousSource.signed_response(key, binding, "committed")}
       end
     end
-    source = Map.merge(sources[@key], %{boot: @id, epoch: 1, transport: %{key: @secret, session: @env, exchange: exchange}})
+
+    source =
+      Map.merge(sources[@key], %{
+        boot: @id,
+        epoch: 1,
+        transport: %{key: @secret, session: @env, exchange: exchange}
+      })
+
     assert {:ok, state} = H.ContinuousSource.init(source, @key, cursor)
     assert {:ok, ^bytes, state} = H.ContinuousSource.next(state, cursor, spec)
     refute_received :ack_attempt
     deadline = System.monotonic_time(:millisecond) + 5_000
-    assert {:ok, %{dispositions: [%{artifact: original}], next_seq: 2} = receipt} = Journal.admit(p, cursor.generation, page.first, page.previous, page.following, page.items, 21, deadline)
+
+    assert {:ok, %{dispositions: [%{artifact: original}], next_seq: 2} = receipt} =
+             Journal.admit(
+               p,
+               cursor.generation,
+               page.first,
+               page.previous,
+               page.following,
+               page.items,
+               21,
+               deadline
+             )
+
     assert {:ok, _advanced} = Jarvis.Contracts.RetainedReceipt.advance(receipt, page, cursor)
     assert {:error, :ack_pending} = H.ContinuousSource.ack(state, page)
     assert_received :ack_attempt
     assert {:ok, ^bytes, state} = H.ContinuousSource.next(state, cursor, spec)
-    assert {:ok, %{dispositions: [%{artifact: ^original}], next_seq: 2}} = Journal.admit(p, cursor.generation, page.first, page.previous, page.following, page.items, 22, deadline)
+
+    assert {:ok, %{dispositions: [%{artifact: ^original}], next_seq: 2}} =
+             Journal.admit(
+               p,
+               cursor.generation,
+               page.first,
+               page.previous,
+               page.following,
+               page.items,
+               22,
+               deadline
+             )
+
     assert {:ok, _} = H.ContinuousSource.ack(state, page)
     assert_received :ack_attempt
-    assert {:ok, %{records: [%{id: ^original, parts: parts}]}} = Journal.Corpus.page(p, "desktop", grants, %{from_us: 0, until_us: 100, cursor: nil, actor: @secret})
-    assert Enum.any?(parts, &(&1.key == "text" and Base.decode64!(&1.bytes_base64) == event()["text"]))
+
+    assert {:ok, %{records: [%{id: ^original, parts: parts}]}} =
+             Journal.Corpus.page(p, "desktop", grants, %{
+               from_us: 0,
+               until_us: 100,
+               cursor: nil,
+               actor: @secret
+             })
+
+    assert Enum.any?(
+             parts,
+             &(&1.key == "text" and Base.decode64!(&1.bytes_base64) == event()["text"])
+           )
   end
 
   test "a different source binding and unsigned or stale signed response cannot be admitted" do
@@ -73,7 +152,15 @@ defmodule NookDesktop.JarvisWorkstationTest do
     spec = grants[@key].capture
     cursor = %{generation: 1, next_seq: 1, checkpoint: nil}
     assert {:ok, _} = H.WorkstationPage.encode(@key, spec, cursor, event())
-    assert {:error, :invalid_page} = H.WorkstationPage.encode(@key, spec, cursor, put_in(event(), ["fields", "binding"], "other"))
+
+    assert {:error, :invalid_page} =
+             H.WorkstationPage.encode(
+               @key,
+               spec,
+               cursor,
+               put_in(event(), ["fields", "binding"], "other")
+             )
+
     binding = [@env, @id, 1, Tuple.to_list(@key), "nonce", "read"]
     raw = H.ContinuousSource.signed_response(@secret, binding, "empty")
     assert {:ok, "empty", ""} = H.ContinuousSource.response(@secret, binding, raw)
@@ -82,8 +169,163 @@ defmodule NookDesktop.JarvisWorkstationTest do
   end
 
   test "git porcelain probe retains state, not filenames" do
-    status = "# branch.oid " <> String.duplicate("a", 40) <> <<0>> <> "# branch.head main" <> <<0>> <> "1 fixture path" <> <<0>>
-    assert {:ok, %{"head" => _, "branch" => "main", "dirty" => true} = fields} = H.WorkstationGit.parse_status(status)
+    status =
+      "# branch.oid " <>
+        String.duplicate("a", 40) <>
+        <<0>> <> "# branch.head main" <> <<0>> <> "1 fixture path" <> <<0>>
+
+    assert {:ok, %{"head" => _, "branch" => "main", "dirty" => true} = fields} =
+             H.WorkstationGit.parse_status(status)
+
     assert Map.keys(fields) |> Enum.sort() == ~w(branch dirty head)
+  end
+
+  @tag :tmp_dir
+  @tag :live
+  @tag :workstation_live
+  test "selected Windows files and Git return actual revisions and no protected entries", %{
+    tmp_dir: dir
+  } do
+    root = Path.expand(dir)
+    helper = System.fetch_env!("NOOK_TEST_HELPER")
+    git = System.find_executable("git")
+    {_, 0} = System.cmd(git, ["init", "-q", root])
+    File.write!(Path.join(root, "note.txt"), "exact original")
+    File.write!(Path.join(root, ".env"), "excluded")
+
+    for kind <- ~w(git windows-files file-revisions) do
+      selection = %{
+        "kind" => kind,
+        "id" => @id,
+        "binding" => @env,
+        "target" => %{"environment" => "windows", "root" => root}
+      }
+
+      {[_], grants, sources} =
+        H.ContinuousSources.enrollment(%{helper: helper, git: git, dir: root}, [selection])
+
+      key = {"desktop", @id, kind}
+      cursor = %{generation: 1, next_seq: 1, checkpoint: nil}
+      source = Map.merge(sources[key], %{boot: @env, epoch: 1})
+      assert {:ok, %{local: state}} = H.ContinuousSource.init(source, key, cursor)
+      assert {:ok, %{"gap" => "source_restart"}, producer} = state.module.next(state.producer)
+      assert {:ok, %{"fields" => fields} = event, producer} = state.module.next(producer)
+      assert {:ok, _} = H.WorkstationPage.encode(key, grants[key].capture, cursor, event)
+
+      if kind == "git",
+        do: assert(fields["operation"] == "status"),
+        else: assert(fields["path"] == "note.txt")
+
+      if kind == "file-revisions", do: assert(event["text"] == "exact original")
+      assert {:idle, _} = state.module.next(producer)
+    end
+  end
+
+  @tag :live
+  @tag :workstation_live
+  @tag :tmp_dir
+  test "Git ticket commit and lost ACK replay", %{tmp_dir: dir} do
+    root = Path.expand(dir)
+    profile = Path.join(root, "private")
+    File.mkdir!(profile)
+
+    {_, 0} =
+      System.cmd("icacls", [
+        profile,
+        "/inheritance:r",
+        "/grant:r",
+        String.trim(elem(System.cmd("whoami", []), 0)) <> ":(OI)(CI)F"
+      ])
+
+    File.mkdir!(Path.join(profile, "delivery"))
+    git = System.find_executable("git")
+    {_, 0} = System.cmd(git, ["init", "-q", root])
+    config = %{helper: System.fetch_env!("NOOK_TEST_HELPER"), git: git, dir: profile}
+
+    selection = %{
+      "kind" => "git",
+      "id" => @id,
+      "binding" => @env,
+      "target" => %{"environment" => "windows", "root" => root}
+    }
+
+    {[d], grants, sources} = H.ContinuousSources.enrollment(config, [selection])
+    key = d.stream
+
+    p =
+      Map.merge(d, %{
+        profile: "p",
+        store: "s",
+        guard: "g",
+        revision: 1,
+        digest: :crypto.strong_rand_bytes(32),
+        secret: :crypto.strong_rand_bytes(32),
+        limits: Jarvis.Contracts.ProfileLimits.defaults(),
+        available_bytes: fn -> {:ok, 4_294_967_296} end,
+        db: nil
+      })
+
+    path = Path.join(profile, "journal.db")
+    assert :ok = Database.create(path, p)
+    on_exit(fn -> assert :ok = Database.seal(path) end)
+    db = start_supervised!(%{id: Database, type: :supervisor, start: {Database, :open, [path]}})
+
+    [session, manager, native] =
+      for _ <- 1..3,
+          do: start_supervised!(Supervisor.child_spec({Agent, fn -> nil end}, id: make_ref()))
+
+    cap = :crypto.strong_rand_bytes(32)
+
+    gate =
+      start_supervised!(
+        {Jarvis.ProfileGate,
+         %{owner: self(), capability: cap, journal: %{p | db: db}, grants: grants}}
+      )
+
+    :ok = Jarvis.register_host(gate, cap, session, manager, native)
+    control = fn frame -> Agent.get(native, fn _ -> Jarvis.native_state(gate, frame) end) end
+    assert :confirm_arm = control.({:arming, @env, 1})
+    assert :ok = control.({:confirmed, @env, 1})
+    reader = self()
+
+    {:ok, token} =
+      Agent.get(manager, fn _ -> Jarvis.delegate_source(gate, reader, "desktop", @id, "git") end)
+
+    {:ok, lease, cursor} = Jarvis.open_source(gate, token)
+    source = Map.merge(sources[key], %{boot: @env, epoch: 1})
+    {:ok, state} = H.ContinuousSource.init(source, key, cursor)
+    spec = grants[key].capture
+
+    worker = %{
+      key: key,
+      gate: gate,
+      lease: lease,
+      manager: reader,
+      spec: spec,
+      cursor: cursor,
+      source: source,
+      adapter_state: state
+    }
+
+    assert {:noreply, %{cursor: %{next_seq: 2}} = w} = H.SourceWorker.handle_info(:read, worker)
+    {:ok, ticket} = Jarvis.reserve_page(gate, lease, spec)
+    :ok = Jarvis.begin_read(gate, ticket)
+    {:ok, bytes, _} = H.ContinuousSource.next(w.adapter_state, w.cursor, spec)
+    {:ok, page} = H.RetainedPage.decode(bytes, key, spec)
+    assert [%{fields: %{"operation" => "status"}}] = page.items
+
+    {:ok, receipt} =
+      Jarvis.admit(gate, ticket, page.first, page.previous, page.following, page.items)
+
+    :ok = Jarvis.release_page(gate, ticket)
+    {:ok, next} = Jarvis.Contracts.RetainedReceipt.advance(receipt, page, w.cursor)
+    {:ok, restarted} = H.ContinuousSource.init(%{source | epoch: 2}, key, next)
+
+    assert {:noreply, %{cursor: %{next_seq: 3}}} =
+             H.SourceWorker.handle_info(:read, %{w | adapter_state: restarted, cursor: next})
+
+    refute File.exists?(Path.join(profile, "delivery/workstation-" <> @id <> ".page"))
+    assert control.(:stop) in [:ok, {:error, :persistence_pending}]
+    assert {:stop, :normal, _} = H.SourceWorker.handle_info(:read, w)
   end
 end

@@ -84,7 +84,8 @@ defmodule NookDesktop.JarvisHost.Console do
   # Qualification polls the same work-result projection without opening or
   # rotating a browser session. Process presence is necessary, not sufficient:
   # the actual synchronous projection must also return successfully.
-  defp report_response(conn), do: respond(conn, 403, "<p>Open the local Jarvis console to review recorded work.</p>")
+  defp report_response(conn),
+    do: respond(conn, 403, "<p>Open the local Jarvis console to review recorded work.</p>")
 
   defp dispatch(%{method: "GET"} = conn) do
     if local_read?(conn) do
@@ -324,6 +325,38 @@ defmodule NookDesktop.JarvisHost.Console do
     ])
   end
 
+  defp action_response({:corpus, timeline}, conn, session, _token, _project) do
+    respond(conn, 200, [
+      "<h1>Retained originals (JSON Lines)</h1><p>Cut ",
+      e(timeline.cut),
+      " · omitted ",
+      e(timeline.omitted),
+      "</p>",
+      "<pre>",
+      e(Jarvis.Journal.Corpus.jsonl(timeline)),
+      "</pre>",
+      Enum.map(timeline.records, fn row ->
+        for %{key: "text", bytes_base64: data} <- row.parts do
+          ["<p>", e(row.id), "</p><pre>", e(Base.decode64!(data)), "</pre>"]
+        end
+      end),
+      if(timeline.next,
+        do:
+          ordinary_form(
+            session,
+            nil,
+            "corpus",
+            hidden("from_us", Integer.to_string(timeline.from_us)) <>
+              hidden("until_us", Integer.to_string(timeline.until_us)) <>
+              hidden("cursor", timeline.next),
+            "Next page"
+          ),
+        else: ""
+      ),
+      "<a href='/jarvis'>Back</a>"
+    ])
+  end
+
   defp action_response({:timeline, timeline}, conn, session, _token, _project) do
     respond(conn, 200, [
       "<h1>Recent authorized timeline</h1><p>Cut ",
@@ -531,7 +564,8 @@ defmodule NookDesktop.JarvisHost.Console do
   defp action("forget_confirm", _, %{"forget_id" => id}, token),
     do: H.Session.forget_confirm(token, id)
 
-  defp action("timeline", _, params, token) do
+  defp action(kind, _, params, token) when kind in ["timeline", "corpus"] do
+    read = if kind == "corpus", do: &H.Session.corpus/3, else: &H.Session.timeline/3
     now = System.system_time(:microsecond) + 1
 
     parsed =
@@ -549,8 +583,9 @@ defmodule NookDesktop.JarvisHost.Console do
 
     with {:ok, from, until, cursor} <- parsed,
          {:ok, timeline} <-
-           H.Session.timeline(token, "desktop", %{from_us: from, until_us: until, cursor: cursor}) do
-      {:timeline, Map.merge(timeline, %{from_us: from, until_us: until})}
+           read.(token, "desktop", %{from_us: from, until_us: until, cursor: cursor}) do
+      {if(kind == "corpus", do: :corpus, else: :timeline),
+       Map.merge(timeline, %{from_us: from, until_us: until})}
     else
       _ -> {:error, :invalid_cursor}
     end
@@ -697,7 +732,8 @@ defmodule NookDesktop.JarvisHost.Console do
     end
   end
 
-  defp render_page(conn, session, _previews, _project, notice), do: render_retained(fetch_query_params(conn), session, notice)
+  defp render_page(conn, session, _previews, _project, notice),
+    do: render_retained(fetch_query_params(conn), session, notice)
 
   defp budget_summary(nil), do: []
 
@@ -757,11 +793,15 @@ defmodule NookDesktop.JarvisHost.Console do
       if(status.phase == :armed,
         do: live_summary(session),
         else: [
-          if(status.host_paused, do: "<p>Maintenance in progress</p>", else: "<p>Connecting to desktop activity…</p>"),
+          if(status.host_paused,
+            do: "<p>Maintenance in progress</p>",
+            else: "<p>Connecting to desktop activity…</p>"
+          ),
           working_summary(session)
         ]
       ),
       ordinary_form(session, nil, "timeline", "", "Recent activity"),
+      ordinary_form(session, nil, "corpus", "", "Inspect retained originals"),
       "<details><summary>Storage and maintenance</summary><p>",
       e(intake_summary(status)),
       "</p>",
@@ -1174,10 +1214,6 @@ defmodule NookDesktop.JarvisHost.Console do
   defp input(name, label, max),
     do: "<label>#{e(label)} <input name=\"#{e(name)}\" maxlength=\"#{max}\" required></label>"
 
-  defp pre(value),
-    do:
-      "<pre>" <> e(inspect(value, limit: 200, printable_limit: 16_384, pretty: true)) <> "</pre>"
-
   defp e(value), do: Phoenix.HTML.html_escape(to_string(value)) |> Phoenix.HTML.safe_to_string()
 
   defp respond(%{private: %{jarvis_owner: token}} = conn, status, body) do
@@ -1203,7 +1239,7 @@ defmodule NookDesktop.JarvisHost.Console do
   end
 
   defp dispatch_action(params, project, token) do
-    if params["action"] in ~w(limits_review limits_confirm backups backup_create retire_preview retire_confirm restore_preview restore_confirm clock_preview clock_confirm exact_answer semantic_answer synthesize_answer search_editor correct_task link_resource select_memory resume_task pause resume forget_preview forget_confirm timeline),
+    if params["action"] in ~w(limits_review limits_confirm backups backup_create retire_preview retire_confirm restore_preview restore_confirm clock_preview clock_confirm exact_answer semantic_answer synthesize_answer search_editor correct_task link_resource select_memory resume_task pause resume forget_preview forget_confirm timeline corpus),
       do: action(params["action"], project, params, token),
       else: {:error, :unsupported_command}
   end

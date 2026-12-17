@@ -8,6 +8,7 @@ defmodule NookDesktop.JarvisHost.Process do
           :binary,
           :exit_status,
           :use_stdio,
+          :hide,
           :stderr_to_stdout,
           {:args, Enum.map(args, &String.to_charlist/1)},
           {:env, Keyword.get(opts, :env, [])}

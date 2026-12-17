@@ -4,16 +4,34 @@ defmodule NookDesktop.JarvisHost.WorkstationSource do
 
   # SourceManager may only supply this capability after verifying the protected
   # target and producer identity. No module name or root comes from the wire.
-  def init(%{selection: %{"id" => id} = selection, boot: boot, epoch: epoch,
-      config: config, producer: {module, producer}}, {_, id, _} = key, _cursor)
+  def init(
+        %{
+          selection: %{"id" => id} = selection,
+          boot: boot,
+          epoch: epoch,
+          config: config,
+          producer: {module, producer}
+        },
+        {_, id, _} = key,
+        _cursor
+      )
       when is_atom(module) and is_integer(epoch) do
     if Regex.match?(~r/\A[0-9a-f]{32}\z/, id) do
-      {:ok, %{key: key, boot: boot, epoch: epoch, config: config, selection: selection,
-        module: module, producer: producer}}
+      {:ok,
+       %{
+         key: key,
+         boot: boot,
+         epoch: epoch,
+         config: config,
+         selection: selection,
+         module: module,
+         producer: producer
+       }}
     else
       {:error, :unavailable}
     end
   end
+
   def init(_, _, _), do: {:error, :unavailable}
 
   def next(s, cursor, spec) do
@@ -27,16 +45,19 @@ defmodule NookDesktop.JarvisHost.WorkstationSource do
   defp acquire(s, cursor, spec) do
     case s.module.next(s.producer) do
       {:ok, event, producer} ->
-        if bound?(event, s.selection) do
-          case H.WorkstationSpool.seal(s, cursor, spec, event) do
-            {:ok, bytes} -> {:ok, bytes, %{s | producer: producer}}
-            error -> error
-          end
+        with true <- bound?(event, s.selection),
+             {:ok, bytes} <- H.WorkstationSpool.seal(s, cursor, spec, event) do
+          {:ok, bytes, %{s | producer: producer}}
         else
-          {:error, :binding_mismatch}
+          false -> {:error, :binding_mismatch}
+          error -> error
         end
-      {:idle, producer} -> {:idle, %{s | producer: producer}}
-      other -> other
+
+      {:idle, producer} ->
+        {:idle, %{s | producer: producer}}
+
+      other ->
+        other
     end
   end
 
@@ -48,8 +69,12 @@ defmodule NookDesktop.JarvisHost.WorkstationSource do
   end
 
   defp bound?(%{"gap" => _}, _), do: true
-  defp bound?(%{"fields" => %{"binding" => id, "environment" => binding} = f},
-      %{"id" => id, "binding" => binding, "kind" => kind}),
-    do: kind not in ~w(powershell bash) or f["shell"] == kind
+
+  defp bound?(
+         %{"fields" => %{"binding" => id, "environment" => binding} = f},
+         %{"id" => id, "binding" => binding, "kind" => kind}
+       ),
+       do: kind not in ~w(powershell bash) or f["shell"] == kind
+
   defp bound?(_, _), do: false
 end
