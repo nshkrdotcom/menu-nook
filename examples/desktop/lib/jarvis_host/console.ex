@@ -15,7 +15,7 @@ defmodule NookDesktop.JarvisHost.Console do
       conn.query_params["trace"] == "1" -> trace_response(conn)
       conn.query_params["report"] == "1" -> report_response(conn)
       Process.whereis(H.Session) && Process.whereis(H.ProfileOwner) -> dispatch(conn)
-      true -> reconnect(conn)
+      true -> startup_page(conn)
     end
   rescue
     _ ->
@@ -128,6 +128,25 @@ defmodule NookDesktop.JarvisHost.Console do
 
       {:error, :unavailable} ->
         reconnect(conn)
+    end
+  end
+
+  defp startup_page(conn) do
+    if local_read?(conn) do
+      case H.Availability.status() do
+        :recovery_required ->
+          conn
+          |> put_resp_header("refresh", "5; url=/jarvis")
+          |> respond(503, "<h2>Recording unavailable</h2><p>Jarvis could not open its private recording store. It is retrying. No recording is confirmed. If this persists, check the current installation.</p>")
+
+        :setup_required ->
+          respond(conn, 503, "<h2>Setup required</h2><p>Jarvis has no configured recording profile. Complete workstation setup first.</p>")
+
+        _ ->
+          reconnect(conn)
+      end
+    else
+      respond(conn, 403, "<p>Open Jarvis from Menu Nook.</p>")
     end
   end
 

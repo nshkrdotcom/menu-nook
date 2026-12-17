@@ -278,7 +278,7 @@ DWORD WINAPI control_ensure_dashboard(void *unused)
     USHORT dashboard = 0;
     WCHAR runtime[128];
     BOOL ready = load_enrollment(&config) &&
-        !start_dashboard(&config, &dashboard, runtime, ARRAYSIZE(runtime));
+        !start_dashboard(&config, &dashboard, runtime, ARRAYSIZE(runtime)) && dashboard != 0;
     SecureZeroMemory(config.token, sizeof(config.token));
     return ready ? 0 : 1;
 }

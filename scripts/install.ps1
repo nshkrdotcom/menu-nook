@@ -121,5 +121,8 @@ if ($paired) {
     if ($saved.TargetPath -ne $nook.Tray -or $saved.Arguments) { throw 'Menu Nook startup shortcut did not match.' }
 }
 
-if ($Start) { Start-NookTray $nook }
+if ($Start) {
+    Start-NookTray $nook
+    if ($paired) { Wait-NookJarvisReady $nook }
+}
 "Installed Menu Nook and Menu Nook Control at $($nook.Install)"

@@ -30,8 +30,18 @@ static BOOL open_when_ready;
 static void ensure_jarvis(HWND window)
 {
     if (dashboard_start && WaitForSingleObject(dashboard_start, 0) == WAIT_OBJECT_0) {
+        DWORD result = 1;
+        BOOL dashboard_ready = GetExitCodeThread(dashboard_start, &result) && result == 0;
         CloseHandle(dashboard_start);
         dashboard_start = NULL;
+        if (open_when_ready) {
+            open_when_ready = FALSE;
+            if (dashboard_ready || jarvis_native_connected())
+                jarvis_native_open(window);
+            else
+                MessageBoxW(window, L"Jarvis could not open its dashboard. Check Menu Nook Control and the current installation.",
+                    L"Jarvis", MB_OK | MB_ICONWARNING);
+        }
     }
     if (jarvis_native_connected()) {
         next_start = 0;
@@ -48,6 +58,7 @@ static void ensure_jarvis(HWND window)
 static void open_jarvis(HWND window)
 {
     open_when_ready = TRUE;
+    next_start = 0;
     ensure_jarvis(window);
 }
 

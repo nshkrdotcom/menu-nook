@@ -1142,7 +1142,9 @@ void jarvis_native_sample(UINT event)
 
 void jarvis_native_open(HWND window)
 {
-    (void)ShellExecuteW(window, L"open", CONSOLE, NULL, NULL, SW_SHOWNORMAL);
+    if ((INT_PTR)ShellExecuteW(window, L"open", CONSOLE, NULL, NULL, SW_SHOWNORMAL) <= 32)
+        MessageBoxW(window, L"Windows could not open the Jarvis page. Open http://127.0.0.1:47291/jarvis in your browser.",
+            L"Jarvis", MB_OK | MB_ICONWARNING);
 }
 
 static BOOL card_fresh_locked(void)

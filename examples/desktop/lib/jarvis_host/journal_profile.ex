@@ -5,6 +5,9 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
   alias NookDesktop.JarvisHost, as: H
   alias H.PrivateFiles, as: F
   @format 1
+  # The guest opt-in and maintenance fence are provisioned before first startup.
+  # They are current-format control files, not Journal identity or evidence.
+  @initial_files ~w(profile.json profile.lock wire.key hindsight.key settings delivery imports jobs backups guest-collection.json guest-collection.paused guest-collection.epoch)
 
   def configured(config, settings) do
     key = {"desktop", "native", "measured"}
@@ -307,7 +310,7 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
          {:ok, settings} <- File.ls(Path.join(c.dir, "settings")) do
       Enum.all?(entries, fn name ->
         name in (allowed ++
-                   ~w(profile.json profile.lock wire.key hindsight.key settings delivery imports jobs backups identity.key journal-profile.json))
+                   @initial_files ++ ~w(identity.key journal-profile.json))
       end) and
         Enum.all?(settings, &(&1 == digest <> ".json")) and valid_import_names?(c)
     else
@@ -397,11 +400,8 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
   end
 
   defp fresh?(c) do
-    allowed =
-      ~w(profile.json profile.lock wire.key hindsight.key settings delivery imports jobs backups)
-
     with {:ok, entries} <- File.ls(c.dir), {:ok, []} <- File.ls(c.guard_dir) do
-      Enum.all?(entries, &(&1 in allowed)) and
+      Enum.all?(entries, &(&1 in @initial_files)) and
         Enum.all?(~w(settings jobs), fn name ->
           File.ls(Path.join(c.dir, name)) == {:ok, []}
         end) and valid_import_names?(c)

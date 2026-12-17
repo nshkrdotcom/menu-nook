@@ -128,6 +128,61 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     assert :ok = Database.close(p.db)
   end
 
+  defp guest_fixture do
+    config = fixture()
+    selection = %{
+      "kind" => "ubuntu-files",
+      "id" => H.id(),
+      "binding" => H.id(),
+      "target" => %{"environment" => "wsl", "distribution" => "ubuntu-test", "root" => "/home/test/projects"}
+    }
+    settings = %{"continuous_sources" => [selection]}
+    bytes = JSON.encode!(settings)
+    consent = %{
+      "version" => 1,
+      "profile_sha256" => Base.encode16(:crypto.hash(:sha256, bytes), case: :lower),
+      "sources" => [selection]
+    }
+
+    for {name, contents} <- [
+          {"profile.json", bytes},
+          {"guest-collection.json", JSON.encode!(consent)},
+          {"guest-collection.paused", "paused"},
+          {"guest-collection.epoch", H.id()}
+        ] do
+      path = Path.join(config.dir, name)
+      File.write!(path, contents)
+      if is_nil(config.helper), do: File.chmod!(path, 0o600)
+    end
+
+    JournalProfile.configured(config, settings)
+  end
+
+  @tag @profile_tags
+  test "fresh guest provisioning creates the Journal while collection is paused" do
+    config = guest_fixture()
+    assert H.GuestFiles.paused?(config)
+    assert {:ok, opened} = JournalProfile.open(config)
+    assert :ok = Database.close(opened.db)
+    assert H.GuestFiles.paused?(config)
+    assert {:ok, reopened} = JournalProfile.open(config)
+    assert reopened.profile == opened.profile
+    assert :ok = Database.close(reopened.db)
+  end
+
+  @tag @profile_tags
+  test "fresh guest provisioning still rejects unrelated profile entries" do
+    config = guest_fixture()
+    unexpected = Path.join(config.dir, "unexpected.txt")
+    File.write!(unexpected, "fixture")
+    assert {:error, :recovery_required} = JournalProfile.open(config)
+    refute File.exists?(Path.join(config.guard_dir, "guard.json"))
+    refute File.exists?(Path.join(config.dir, "journal.sqlite3"))
+    File.rm!(unexpected)
+    assert {:ok, opened} = JournalProfile.open(config)
+    assert :ok = Database.close(opened.db)
+  end
+
   @tag @profile_tags
   test "profile reopen checks independent guard and immutable settings" do
     config = fixture()
@@ -1507,7 +1562,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
   @tag @profile_tags
   test "protected creation intent recovers before manifest publication" do
-    config = fixture()
+    config = guest_fixture()
     root = config.dir
     guard = config.guard_dir
     assert {:ok, p} = JournalProfile.open(config)
