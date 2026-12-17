@@ -329,7 +329,7 @@ the encoder and checks the resulting grants through the paired host.
 The live activity check requires a running local Ollama on loopback port
 11434 with `qwen3:14b` already present at the digest in
 `examples/desktop/test/test_helper.exs`. It makes no model downloads.
-The paired HTTP client uses the Mint entry from Jarvis. See Jarvis `docs/QUALIFICATION.md` for the coordinated lockfile update. Rebuild the dependency table with `./scripts/build-desktop.ps1 -Test -Dialyzer` when a lock changes.
+The paired HTTP client uses the Mint entry from Jarvis. Rebuild the dependency table with `./scripts/build-desktop.ps1 -Test -Dialyzer` when a lock changes.
 Run `./scripts/build-desktop.ps1 -Test`. Use the paired stage printed
 by the script. From its `examples/desktop` directory in the same build
 toolchain run the following in a fresh PowerShell process.
@@ -382,8 +382,7 @@ For the optional Hindsight comparison, use the same shell and stage, save
 `$stage = (Get-Location).Path` and change to the paired Jarvis root. Run
 `uv run --locked --script scripts/qualify_hindsight.py --desktop-stage $stage`.
 To keep output across an interrupted console, set `$log = (Resolve-Path '../../../').Path + '/paired-hindsight.log'` in the staged desktop directory before changing to Jarvis. Append `2>&1 | Tee-Object -FilePath $log` to the uv command. This overwrites only the ignored trial log under Menu Nook `out`.
-Jarvis `docs/QUALIFICATION.md` lists the locked service, disposable database,
-test-only key, cleanup and cache requirements. Keep port 8888 free.
+Use a disposable database and test-only key. Keep port 8888 free.
 After both memory segments are published the disposable server returns
 HTTP 503 for recall while the test searches for the editor note. The
 console must identify local search results and count both failed requests.
