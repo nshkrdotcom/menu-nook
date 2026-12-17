@@ -318,7 +318,7 @@ class GuestCollectorTest(unittest.TestCase):
         started = threading.Event()
         progressed = threading.Event()
         release = threading.Event()
-        def scan(_authority, _base, selection, _epoch, _restarted):
+        def scan(_authority, _base, selection, _epoch, _restarted, _watch):
             if selection == slow:
                 started.set()
                 if not release.wait(5):
@@ -333,6 +333,145 @@ class GuestCollectorTest(unittest.TestCase):
                 patch.object(collector, "scan_source", side_effect=scan):
             collector.run(self.auth, self.spool, stop=progressed.is_set)
         self.assertTrue(progressed.is_set())
+
+    def test_watch_hints_exclude_private_and_ignored_subtrees(self):
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        (self.root / ".gitignore").write_text("ignored/\n")
+        for name in ("keep", "ignored", "private"):
+            (self.root / name).mkdir()
+        watch = collector.DirectoryWatch()
+        self.addCleanup(watch.close)
+        self.assertGreaterEqual(watch.fd, 0)
+        collector.inventory(self.root, watch=watch)
+        self.assertEqual(watch.count, 2)  # root and keep, not ignored/private
+        (self.root / "private" / "hidden.txt").touch()
+        (self.root / "ignored" / "ignored.txt").touch()
+        (self.root / ".env").touch()
+        self.assertFalse(watch.changed())
+        (self.root / "keep" / "new.txt").touch()
+        self.assertTrue(watch.changed())
+        self.assertFalse(watch.changed())
+        (self.root / ".gitignore").write_text("ignored/\nkeep/\n")
+        self.assertTrue(watch.changed())
+
+    def test_watch_limit_and_notification_overflow_fall_back(self):
+        (self.root / "child").mkdir()
+        watch = collector.DirectoryWatch()
+        self.addCleanup(watch.close)
+        with patch.object(collector, "MAX_WATCH_DIRS", 1):
+            self.assertTrue(collector.scan_source(self.auth, self.spool, self.selection,
+                                                  self.auth.epoch(), True, watch))
+        self.assertEqual(watch.fd, -1)
+        self.assertFalse(watch.complete)
+        self.assertEqual(collector.status(self.db)["state"], "ready")
+        watch = collector.DirectoryWatch()
+        self.addCleanup(watch.close)
+        overflow = watch.HEADER.pack(-1, watch.OVERFLOW, 0, 0)
+        with patch.object(collector.os, "read", return_value=overflow):
+            self.assertTrue(watch.changed())
+        self.assertEqual(watch.fd, -1)
+
+    def test_scheduler_quiet_root_wakes_on_change_and_releases_on_pause(self):
+        # A long safety interval makes an observed change before its deadline
+        # evidence of a real inotify wake, not ordinary periodic polling.
+        stop = threading.Event()
+        scans = []
+        watches = []
+        failures = []
+        original = collector.scan_source
+
+        def scan(*args):
+            result = original(*args)
+            watches.append(args[-1])
+            scans.append(time.monotonic())
+            return result
+
+        def service():
+            try:
+                collector.run(self.auth, self.spool, stop=stop.is_set)
+            except BaseException as error:
+                failures.append(error)
+
+        def wait_for(predicate, timeout=6):
+            until = time.monotonic() + timeout
+            while time.monotonic() < until:
+                if predicate():
+                    return
+                if failures:
+                    raise failures[0]
+                time.sleep(0.05)
+            self.fail("watch scheduler condition not reached")
+
+        with patch.object(collector, "INTERVAL", 0.5), \
+                patch.object(collector, "QUIET_INTERVAL", 30), \
+                patch.object(collector, "scan_source", side_effect=scan):
+            thread = threading.Thread(target=service)
+            thread.start()
+            try:
+                wait_for(lambda: len(scans) == 1)
+                self.assertTrue(watches[0].complete)
+                time.sleep(1.0)
+                self.assertEqual(len(scans), 1)
+                (self.root / "wake.txt").touch()
+                wait_for(lambda: len(scans) >= 2)
+                self.assertEqual(self.db.execute("SELECT path FROM inventory").fetchall(), [("wake.txt",)])
+                self.assertLess(scans[1] - scans[0], 10)
+                (self.profile / "guest-collection.paused").touch()
+                wait_for(lambda: all(w.fd == -1 for w in watches))
+                before = len(scans)
+                (self.root / "paused.txt").touch()
+                time.sleep(1.0)
+                self.assertEqual(len(scans), before)
+                self.assertEqual(self.db.execute("SELECT path FROM inventory").fetchall(), [("wake.txt",)])
+                (self.profile / "guest-collection.epoch").write_text("2" * 32)
+                (self.profile / "guest-collection.paused").unlink()
+                wait_for(lambda: len(scans) > before)
+                self.assertEqual(self.db.execute("SELECT COUNT(*) FROM inventory").fetchone(), (2,))
+            finally:
+                stop.set()
+                thread.join(timeout=10)
+                self.assertFalse(thread.is_alive())
+        self.assertEqual(failures, [])
+        self.assertTrue(all(w.fd == -1 for w in watches))
+
+    def test_scheduler_reconciles_when_no_hint_arrives(self):
+        stop = threading.Event()
+        scans = []
+        original = collector.scan_source
+        def scan(*args):
+            result = original(*args)
+            scans.append(time.monotonic())
+            if len(scans) == 2:
+                stop.set()
+            return result
+        # Disable delivery of all wake hints to simulate missed notifications.
+        with patch.object(collector, "INTERVAL", 0.25), \
+                patch.object(collector, "QUIET_INTERVAL", 0.75), \
+                patch.object(collector.DirectoryWatch, "changed", return_value=False), \
+                patch.object(collector, "scan_source", side_effect=scan):
+            deadline = time.monotonic() + 6
+            collector.run(self.auth, self.spool, stop=lambda: stop.is_set() or time.monotonic() >= deadline)
+        self.assertEqual(len(scans), 2)
+        self.assertGreaterEqual(scans[1] - scans[0], 0.75)
+
+    def test_scheduler_uses_short_retry_when_watch_unavailable(self):
+        stop = threading.Event()
+        scans = []
+        original = collector.scan_source
+        def scan(*args):
+            result = original(*args)
+            scans.append(time.monotonic())
+            if len(scans) == 2:
+                stop.set()
+            return result
+        with patch.object(collector, "MAX_WATCH_DIRS", 0), \
+                patch.object(collector, "INTERVAL", 0.25), \
+                patch.object(collector, "QUIET_INTERVAL", 30), \
+                patch.object(collector, "scan_source", side_effect=scan):
+            deadline = time.monotonic() + 6
+            collector.run(self.auth, self.spool, stop=lambda: stop.is_set() or time.monotonic() >= deadline)
+        self.assertEqual(len(scans), 2)
+        self.assertLess(scans[1] - scans[0], 6)
 
     def test_ack_revocation_rolls_back(self):
         (self.root / "a.txt").write_text("fixture")

@@ -6,6 +6,7 @@ path. Snapshot differences are observations at scan time, not an audit of every
 filesystem operation. No file contents, links, command lines or environment data.
 """
 import argparse
+import ctypes
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -15,6 +16,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -25,7 +27,9 @@ MAX_FILES = 200_000
 MAX_PENDING = 50_000
 MAX_ENTRIES = 1_000_000
 MAX_SCAN_SECONDS = 120
-INTERVAL = 5
+INTERVAL = 5  # Minimum retry / dirty-root scan interval.
+QUIET_INTERVAL = 60  # Full reconciliation even without a notification.
+MAX_WATCH_DIRS = 32_768  # Per root; kernel exhaustion falls back to polling.
 MAX_READ_ITEMS = 32  # Existing retained-page contract, not a new Journal format.
 # ASCII JSON is an upper bound on the encoded path bytes. Leave room for
 # host evidence fields, origins and the base64 protected-page envelope.
@@ -215,7 +219,92 @@ def git_ignored(repo, children):
     return {repo / os.fsdecode(p) for p in result.stdout.split(b"\0") if p}
 
 
-def inventory(root, allowed=lambda: True):
+class DirectoryWatch:
+    """Linux inotify invalidation hints, never original evidence.
+
+    Watch only directories traversed by the authorized inventory. No event
+    names are stored, published or used to bypass the normal scope checks.
+    A partial watch set, lost notification or kernel limit cannot suppress
+    polling. A new watch set is built on every complete reconciliation.
+    """
+    HEADER = struct.Struct("=iIII")
+    OVERFLOW = 0x00004000
+    IGNORED = 0x00008000
+    SELF_CHANGE = 0x00000C00  # DELETE_SELF, MOVE_SELF
+    MASK = (0x00000002 | 0x00000004 | 0x00000008 | 0x00000040 |
+            0x00000080 | 0x00000100 | 0x00000200 | SELF_CHANGE |
+            0x01000000 | 0x02000000)  # ONLYDIR, DONT_FOLLOW
+
+    def __init__(self):
+        self.fd = -1
+        self.count = 0
+        self.complete = False
+        try:
+            libc = ctypes.CDLL(None, use_errno=True)
+            init = libc.inotify_init1
+            init.argtypes = [ctypes.c_int]
+            init.restype = ctypes.c_int
+            self._add = libc.inotify_add_watch
+            self._add.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+            self._add.restype = ctypes.c_int
+            self.fd = init(os.O_NONBLOCK | os.O_CLOEXEC)
+        except (AttributeError, OSError):
+            pass
+
+    def close(self):
+        if self.fd >= 0:
+            os.close(self.fd)
+            self.fd = -1
+        self.complete = False
+
+    def add(self, directory):
+        if self.fd < 0:
+            return
+        if (self.count >= MAX_WATCH_DIRS or
+                self._add(self.fd, os.fsencode(directory), self.MASK) < 0):
+            self.close()
+        else:
+            self.count += 1
+
+    def changed(self):
+        """Bounded, nonblocking invalidation; notification loss forces a scan."""
+        if self.fd < 0:
+            return True
+        dirty = False
+        for _ in range(4):
+            try:
+                data = os.read(self.fd, 65_536)
+            except BlockingIOError:
+                return dirty
+            except OSError:
+                self.close()
+                return True
+            if not data:
+                self.close()
+                return True
+            offset = 0
+            while offset + self.HEADER.size <= len(data):
+                _, mask, _, length = self.HEADER.unpack_from(data, offset)
+                offset += self.HEADER.size
+                if offset + length > len(data) or mask & (self.OVERFLOW | self.IGNORED | self.SELF_CHANGE):
+                    self.close()
+                    return True
+                name = os.fsdecode(data[offset:offset + length].split(b"\0", 1)[0])
+                offset += length
+                # Ignore noise in statically excluded names, except changes
+                # to Git ignore policy. Git-ignored names may still wake a scan.
+                if not name or not excluded(name) or name in (".gitignore", ".git"):
+                    dirty = True
+            if offset != len(data):
+                self.close()
+                return True
+            if dirty:
+                return True
+        # A burst beyond the bounded read budget must not defer reconciliation.
+        return True
+
+
+def inventory(root, allowed=lambda: True, watch=None):
     """Complete bounded traversal or exception. Never reconcile partial scans as removals."""
     root = safe_root(str(root))
     device = root.stat().st_dev
@@ -244,6 +333,8 @@ def inventory(root, allowed=lambda: True):
                 raise OSError("directory changed")
             if (directory / ".git").is_dir() and not (directory / ".git").is_symlink():
                 repo = directory
+            if watch is not None:
+                watch.add(directory)
             with os.scandir(directory) as entries:
                 for entry in entries:
                     visited += 1
@@ -462,7 +553,7 @@ def status(db):
             "last_scan_us": scan, "issue": issue_name, "acknowledged": ack, "generation": generation}
 
 
-def scan_source(authority, base, selection, epoch, restarted):
+def scan_source(authority, base, selection, epoch, restarted, watch=None):
     """One root, one writer, no shared SQLite connection across threads."""
     allowed = lambda: epoch is not None and authority.permits(selection, epoch)
     if not allowed():
@@ -486,9 +577,12 @@ def scan_source(authority, base, selection, epoch, restarted):
                     return allowed()
                 return True
 
-            rows = inventory(selection["target"]["root"], scan_allowed)
-            reconcile(db, rows, allowed, restarted)
-            return allowed()
+            rows = inventory(selection["target"]["root"], scan_allowed, watch)
+            complete = reconcile(db, rows, allowed, restarted)
+            authorized = allowed()
+            if watch is not None:
+                watch.complete = bool(complete and authorized and watch.fd >= 0)
+            return authorized
         except ScanLimit as error:
             issue(db, error.args[0], allowed)
         except (OSError, ValueError, OverflowError, subprocess.SubprocessError) as error:
@@ -502,36 +596,61 @@ def scan_source(authority, base, selection, epoch, restarted):
 
 def run(authority, base, stop=lambda: False):
     # One service per distro/user; bounded parallelism across distinct roots.
-    # An expensive or pressured root must not serialize the other inventories.
+    # Idle roots use inotify hints plus periodic full reconciliation. Pressure,
+    # incomplete scans and unavailable watches retain the short retry cadence.
     import fcntl
     lock = os.open(base / "collector.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    active = {}
+    watching = {}
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         seen = {}
         due = {}
-        active = {}
         with ThreadPoolExecutor(max_workers=SCAN_WORKERS) as pool:
             while not stop():
                 selections = authority.selections() or []
                 epoch = authority.epoch()
                 current = {s["id"]: s for s in selections} if epoch else {}
-                for key, (future, submitted_epoch) in list(active.items()):
-                    if future.done():
-                        del active[key]
-                        if future.result() and key in current and epoch == submitted_epoch:
-                            seen[key] = submitted_epoch
-                        due[key] = time.monotonic() + INTERVAL
-                seen = {k: v for k, v in seen.items() if k in current and v == epoch}
-                due = {k: v for k, v in due.items() if k in current}
                 tick = time.monotonic()
+                for key, (watch, selection, watched_epoch, earliest) in list(watching.items()):
+                    if current.get(key) != selection or epoch != watched_epoch:
+                        watch.close()
+                        del watching[key]
+                        due.pop(key, None)
+                    elif watch.changed():
+                        due[key] = min(due[key], max(tick, earliest))
+                for key, (future, selection, submitted_epoch, watch) in list(active.items()):
+                    if future.done():
+                        valid = (future.result() and current.get(key) == selection and
+                                 epoch == submitted_epoch)
+                        del active[key]
+                        if valid:
+                            seen[key] = (selection, submitted_epoch)
+                            if watch.complete:
+                                watching[key] = (watch, selection, epoch, tick + INTERVAL)
+                                due[key] = tick + QUIET_INTERVAL
+                                continue
+                        watch.close()
+                        due[key] = tick + INTERVAL
+                seen = {k: v for k, v in seen.items() if current.get(k) == v[0] and v[1] == epoch}
+                due = {k: v for k, v in due.items() if k in current}
                 candidates = sorted((k for k in current if k not in active and due.get(k, 0) <= tick),
                                     key=lambda k: due.get(k, 0))
                 for key in candidates[:SCAN_WORKERS - len(active)]:
                     selection = current[key]
-                    future = pool.submit(scan_source, authority, base, selection, epoch, seen.get(key) != epoch)
-                    active[key] = (future, epoch)
+                    if key in watching:
+                        watching.pop(key)[0].close()
+                    watch = DirectoryWatch()
+                    future = pool.submit(scan_source, authority, base, selection, epoch,
+                                         seen.get(key) != (selection, epoch), watch)
+                    active[key] = (future, selection, epoch, watch)
                 time.sleep(0.25)
     finally:
+        # Executor has joined active writers before descriptors are released.
+        for watch, *_ in watching.values():
+            watch.close()
+        for *_, watch in active.values():
+            watch.close()
         os.close(lock)
 
 
