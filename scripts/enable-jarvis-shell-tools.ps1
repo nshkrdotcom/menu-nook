@@ -1,20 +1,20 @@
-# Explicit per-shell activation. No profile edit, startup hook or new grant.
+# Explicit per-shell activation or resolution for an opted-in interactive startup hook.
 [CmdletBinding()]
 param([Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')][string]$Distribution,
-      [string]$QualificationRoot)
+      [string]$QualificationRoot, [switch]$StartupPaths)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 . (Join-Path $PSScriptRoot 'nook-lifecycle.ps1')
 $nook = New-NookContext $root
 Assert-NookActivation $nook
-if (!(Get-NookDemoView (Get-NookDemoEnrollment $nook))) {
+if (!$StartupPaths -and !(Get-NookDemoView (Get-NookDemoEnrollment $nook))) {
     throw 'Start the installed Jarvis provider before activation.'
 }
 $publisher = Join-Path $nook.Release 'bin\jarvis-publisher.exe'
 if (!(Test-Path -LiteralPath $publisher -PathType Leaf)) { throw 'Installed publisher unavailable.' }
 & (Join-Path $PSScriptRoot 'sign.ps1') -Path $publisher -VerifyOnly
 $profile = Join-Path $env:LOCALAPPDATA 'Menu Nook\Jarvis'
-if (Test-Path -LiteralPath (Join-Path $profile 'guest-collection.paused')) {
+if (!$StartupPaths -and (Test-Path -LiteralPath (Join-Path $profile 'guest-collection.paused'))) {
     throw 'Choose Finish maintenance in Jarvis before enabling shell tools.'
 }
 $config = Get-Content -LiteralPath (Join-Path $profile 'profile.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -33,6 +33,13 @@ function Quote-Bash([string]$Text) {
 }
 $linuxProfile = Convert-GuestPath $profile
 $linuxPublisher = Convert-GuestPath $publisher
+if ($StartupPaths) {
+    if ($QualificationRoot) { throw 'Startup resolution cannot run qualification.' }
+    $linuxProfile
+    $profile
+    $linuxPublisher
+    return
+}
 $linuxAdapter = Convert-GuestPath (Join-Path $root 'integrations\bash\jarvis-tools.bash')
 if ($QualificationRoot) {
     $selected = @($scopes | Where-Object { $_.target.root -ceq $QualificationRoot })

@@ -330,7 +330,16 @@ complete event audit and does not retain contents. Use
 ordinary supported native tool names within the selected projects. It does not
 record arguments or output, and leaves existing aliases/functions alone.
 Use `./scripts/enable-jarvis-shell-tools.ps1 -Distribution ubuntu26-dev` to print
-current Bash activation instructions. No startup files are modified implicitly.
+current Bash activation instructions. To opt in to ordinary interactive PowerShell
+5.1/7 and Ubuntu Bash startup, run `./scripts/set-jarvis-shell-startup.ps1`.
+This explicitly installs one owned block in each current-user console profile and
+Bash's interactive and selected login profiles. It does not change the execution
+policy or enroll sources. New shells verify and resolve the installed publisher;
+existing shells should be reopened after a paired release change. Noninteractive
+launches are excluded. `-Check` preflights without writing, and `-Disable` removes
+only the exact owned blocks. Linked or independently edited startup files fail
+closed. Close already-enabled shells or disable their wrappers separately.
+No startup files are modified by ordinary recorder installation.
 The installer never downloads a model or requests cloud inference.
 Custom profiles can use the lower-level `scripts/enable-jarvis.ps1`.
 
