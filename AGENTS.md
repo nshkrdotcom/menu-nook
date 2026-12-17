@@ -1,5 +1,14 @@
 # Menu Nook
 
+## Greenfield development
+
+Until the owner declares a stable data baseline, use fresh development profiles
+when formats or enrollment change. Earlier compatibility and migration instructions
+below do not apply to these profiles. Do not add legacy readers, migrations or
+dual write paths. Treat recorder trial data as disposable. Keep current-format
+restart, replay, authorization and recovery checks intact. Never delete source
+workspaces, signing credentials or unrelated user data during profile cleanup.
+
 Run the engineering checks below only for changes to code, tests, dependencies,
 build or runtime configuration, or release scripts. For documentation alone,
 check the diff, links and formatting.

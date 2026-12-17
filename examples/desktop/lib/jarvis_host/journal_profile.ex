@@ -486,7 +486,7 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
          {:ok, %{"limits" => limits} = snapshot} <- JSON.decode(bytes),
          true <-
            ProfileLimits.valid?(limits) and
-             Map.put_new(snapshot, "continuous_sources", []) == settings(c, profile, limits),
+             snapshot == settings(c, profile, limits),
          do: {:ok, limits}
   end
 
