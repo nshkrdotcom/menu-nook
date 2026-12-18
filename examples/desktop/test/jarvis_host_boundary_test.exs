@@ -2,6 +2,22 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
   use ExUnit.Case, async: true
 
 
+  test "collection binding revokes the browser session immediately" do
+    alias NookDesktop.JarvisHost, as: H
+    session = start_supervised!({H.Session, activity: self(), name: __MODULE__})
+    frame = %{boot: H.id(), epoch: 1, state: :armed}
+    assert :ok = H.Session.observe(session, frame, nil)
+    assert {:ok, first} = H.Session.open(session)
+    assert {:ok, ^first} = H.Session.get(session, first.token)
+    assert :ok = H.Session.observe(session, nil, nil)
+    assert {:error, :unauthenticated} = H.Session.get(session, first.token)
+    assert {:error, :unavailable} = H.Session.open(session)
+    assert :ok = H.Session.observe(session, %{frame | epoch: 2, state: :disarmed}, nil)
+    assert {:ok, second} = H.Session.open(session)
+    refute first.token == second.token
+    assert {:error, :unauthenticated} = H.Session.get(session, first.token)
+  end
+
   test "evidence coverage reports truncated search and omitted memory segments" do
     alias NookDesktop.JarvisHost.TaskReview
 

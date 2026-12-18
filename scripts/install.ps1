@@ -4,6 +4,29 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 . (Join-Path $PSScriptRoot 'nook-lifecycle.ps1')
 $nook = New-NookContext $root
+
+# A reachable public provider is not proof that the private Jarvis profile opened.
+function Wait-NookJarvisReady($Nook) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    $enrollment = Get-NookDemoEnrollment $Nook
+    do {
+        $view = Get-NookDemoView $enrollment
+        $url = Get-NookDashboardUrl $view
+        if ($url -eq 'http://127.0.0.1:47291/') {
+            try {
+                $reply = Invoke-WebRequest -Uri $url -UseBasicParsing `
+                    -TimeoutSec 5 -MaximumRedirection 1 -ErrorAction Stop
+                if ($reply.StatusCode -eq 200 -and $reply.BaseResponse.ResponseUri.AbsoluteUri -eq ($url + 'jarvis')) {
+                    Write-Host 'Dashboard root opened the ready Jarvis console.'
+                    return
+                }
+            } catch { }
+        }
+        Start-Sleep -Milliseconds 500
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw 'Jarvis private console did not become ready. Open http://127.0.0.1:47291/jarvis for startup status. Do not reset the recorder.'
+}
+
 $artifact = Join-Path $root 'out\menu-nook.exe'
 if ($Generic -and !$Demo) { throw 'Use -Generic with -Demo.' }
 $paired = $Demo -and !$Generic
@@ -87,7 +110,7 @@ if ($Demo) {
     [void](Start-NookDemo $nook @{ Port = [int]$port; Token = $token })
     $iexScript = Join-Path $root 'scripts\desktop-iex.ps1'
     @{
-        instance='desktop-example'; name='Desktop Lab (Elixir)'; port=$port
+        instance='desktop-example'; name=$(if ($paired) { 'Jarvis' } else { 'Desktop Lab (Elixir)' }); port=$port
         token=$token; desktop_context='1'; desktop_hotkey='1'
         release_root=$nook.Release
         stream='1'

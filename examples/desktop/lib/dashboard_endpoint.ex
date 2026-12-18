@@ -28,12 +28,13 @@ defmodule NookDesktop.DashboardEndpoint do
   plug(Plug.Static,
     at: "/assets",
     from: :nook_desktop,
-    only: ~w(dashboard.css dashboard.js jarvis.css)
+    only: ~w(dashboard.css)
   )
 
   plug(Plug.Session, @session)
 
   if Mix.target() == :host do
+    plug(Plug.Static, at: "/assets", from: :nook_desktop, only: ~w(jarvis.css))
     plug(NookDesktop.JarvisHost.NativeProcessIngress)
     plug(NookDesktop.JarvisHost.Console)
   end
@@ -45,10 +46,8 @@ defmodule NookDesktop.DashboardEndpoint do
   defp require_loopback_host(%{host: "localhost", method: method} = conn, _opts)
        when method in ["GET", "HEAD"] do
     port = config(:url)[:port]
-    path = if conn.request_path in ["/jarvis"], do: conn.request_path, else: "/"
-
     conn
-    |> put_resp_header("location", "http://127.0.0.1:#{port}#{path}")
+    |> put_resp_header("location", "http://127.0.0.1:#{port}/")
     |> send_resp(307, "")
     |> halt()
   end

@@ -25,7 +25,9 @@ requests elevation separately. `-Test` runs paired ExUnit tests without live
 collector installation. See [signing](docs/windows-signing.md).
 
 The generic provider endpoint defaults to `127.0.0.1:43127`; the owner console
-is `http://127.0.0.1:47291/jarvis`. The paired provider supervises collection
+is `http://127.0.0.1:47291/jarvis`. Open **Jarvis** > **Open LiveView Dashboard...**
+in the tray or Control's **Open dashboard** to go directly there. The paired
+provider supervises collection
 independently of tray lifetime. The signed `profile-security.exe` utility
 provides ACL checks, exclusive lock and atomic private file operations; it
 contains no acquisition code. No second BEAM runtime in WSL.

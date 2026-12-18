@@ -19,6 +19,11 @@ foreach ($relative in 'sdk\provider','examples\desktop') {
         }
     }
 }
+if ($Generic) {
+    Remove-Item -LiteralPath "$desktop\lib\jarvis_host", "$desktop\lib\jarvis_host.ex", `
+        "$desktop\lib\jarvis_config.ex", "$desktop\priv\static\jarvis.css" -Recurse -Force
+    Get-ChildItem -LiteralPath "$desktop\test" -Filter 'jarvis_*_test.exs' -File | Remove-Item -Force
+}
 if (!$Generic) {
     $package = Join-Path $desktop 'vendor\jarvis'
     & elixir (Join-Path $JarvisRoot 'scripts\stage_hex.exs') $package | Out-Host

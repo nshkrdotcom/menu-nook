@@ -90,44 +90,41 @@ defmodule NookDesktop.JarvisHost.Session do
   def clock_confirm(token, id),
     do: GenServer.call(__MODULE__, {:clock_confirm, token, id}, 15_000)
 
-  def view(token, handle), do: GenServer.call(__MODULE__, {:view, token, handle})
   def get(server \\ __MODULE__, token), do: GenServer.call(server, {:get, token})
-  def invalidate_previews, do: GenServer.call(__MODULE__, :invalidate_previews)
 
   @impl true
   def init(opts) do
     Process.flag(:sensitive, true)
-    Process.send_after(self(), :expire, 1_000)
 
     {:ok,
      %{
        activity: Keyword.get(opts, :activity, H.Collection),
        session: nil,
-       previews: %{},
        binding: nil,
        gate: nil,
        controller: nil,
-       requests: %{}
+       requests: %{},
+       expiry_timer: nil
      }}
   end
 
   defp now, do: System.monotonic_time(:millisecond)
 
-  defp revoke_previews(s) do
-
+  defp revoke_session(s) do
     Enum.each(s.requests, fn {id, pending} ->
       _ = :gen_server.receive_response(id, 0)
       GenServer.reply(pending.from, {:error, :denied})
     end)
 
-    %{s | session: nil, previews: %{}, requests: %{}}
+    %{s | session: nil, requests: %{}}
     |> Map.drop([:clock_id, :forget_id, :restore_id, :retire_id, :limits_id])
+    |> schedule_expiry()
   end
 
   defp expire(s) do
     s =
       if s.controller && (not Process.alive?(s.controller) or (is_pid(s.gate) and not Process.alive?(s.gate))) do
-        revoke_previews(%{s | binding: nil, gate: nil, controller: nil})
+        revoke_session(%{s | binding: nil, gate: nil, controller: nil})
       else
         s
       end
@@ -143,21 +140,30 @@ defmodule NookDesktop.JarvisHost.Session do
         end
       end)
 
-    %{
-      s
-      | previews: Map.reject(s.previews, fn {_, p} -> p.expires <= now() end),
-        requests: requests
-    }
+    schedule_expiry(%{s | requests: requests})
   end
+
+  # Pending callers and read permits need expiry even without a reply. An idle
+  # browser session has no periodic work; every use still checks its principals.
+  defp schedule_expiry(%{requests: requests, expiry_timer: timer} = s)
+       when map_size(requests) == 0 do
+    if timer, do: Process.cancel_timer(timer)
+    %{s | expiry_timer: nil}
+  end
+
+  defp schedule_expiry(%{expiry_timer: nil} = s),
+    do: %{s | expiry_timer: :erlang.start_timer(1_000, self(), :expire)}
+
+  defp schedule_expiry(s), do: s
 
   @impl true
-  def handle_info(:expire, s) do
-    Process.send_after(self(), :expire, 1_000)
-    {:noreply, expire(s)}
-  end
+  def handle_info({:timeout, timer, :expire}, %{expiry_timer: timer} = s),
+    do: {:noreply, expire(%{s | expiry_timer: nil})}
+
+  def handle_info({:timeout, _, :expire}, s), do: {:noreply, s}
 
   def handle_info(message, s) do
-    # Match the response before expiry abandons its request alias. Session revocation remain responsive while the gate reads evidence.
+    # Match the response before expiry abandons its request alias. Session revocation remains responsive while the gate reads evidence.
     matched =
       Enum.find_value(s.requests, fn {id, pending} ->
         case :gen_server.check_response(message, id) do
@@ -207,7 +213,7 @@ defmodule NookDesktop.JarvisHost.Session do
 
       next ->
         session = next.session || %{token: H.id() <> H.id(), csrf: H.id()}
-        {:reply, {:ok, session, next.previews}, %{next | session: session}}
+        {:reply, {:ok, session}, %{next | session: session}}
     end
   end
 
@@ -232,7 +238,7 @@ defmodule NookDesktop.JarvisHost.Session do
         expires: now() + if(match?({:synthesize_answer, _, _}, handle), do: 30_000, else: 10_000)
       }
 
-      {:noreply, put_in(s.requests[id], pending)}
+      {:noreply, schedule_expiry(put_in(s.requests[id], pending))}
     else
       {:reply, {:error, :denied}, s}
     end
@@ -288,13 +294,11 @@ defmodule NookDesktop.JarvisHost.Session do
   def handle_call({:clock_confirm, token, id}, from, s),
     do: maintenance_request(s, from, token, {:clock_confirm, id}, :clock_id, true, 10_000)
 
-  def handle_call(:invalidate_previews, _, s), do: {:reply, :ok, %{s | previews: %{}}}
-
   def handle_call({:get, token}, _, s) do
     s = expire(s)
 
     reply =
-      if valid?(s, token), do: {:ok, s.session, s.previews}, else: {:error, :unauthenticated}
+      if valid?(s, token), do: {:ok, s.session}, else: {:error, :unauthenticated}
 
     {:reply, reply, s}
   end
@@ -321,7 +325,7 @@ defmodule NookDesktop.JarvisHost.Session do
         maintenance_preview: if(confirm?, do: nil, else: key)
       }
 
-      {:noreply, put_in(s.requests[id], pending)}
+      {:noreply, schedule_expiry(put_in(s.requests[id], pending))}
     else
       {:reply, {:error, :denied}, s}
     end
@@ -334,7 +338,7 @@ defmodule NookDesktop.JarvisHost.Session do
   defp maintenance_reply(_, result, s), do: {result, s}
 
   defp update_binding(%{binding: binding} = s, binding), do: s
-  defp update_binding(s, _), do: revoke_previews(s)
+  defp update_binding(s, _), do: revoke_session(s)
 
   defp valid?(%{session: %{token: expected}}, token)
        when is_binary(token) and byte_size(token) == byte_size(expected),
@@ -379,7 +383,7 @@ defmodule NookDesktop.JarvisHost.Session do
 
   defp observe_controller(frame, gate, pid, s) do
     if is_nil(frame) or frame.state in [:locked, :stopping, :arming] do
-      {:reply, :ok, revoke_previews(%{s | binding: nil, gate: nil, controller: nil})}
+      {:reply, :ok, revoke_session(%{s | binding: nil, gate: nil, controller: nil})}
     else
       binding = {pid, gate, frame.boot, frame.epoch, frame.state}
       s = update_binding(s, binding)

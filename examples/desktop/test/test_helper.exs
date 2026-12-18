@@ -8,7 +8,7 @@ if Mix.target() == :host do
     def desktop(session \\ H.Session) do
       frame = %{boot: H.id(), state: :disarmed, epoch: 1}
       :ok = H.Session.observe(session, frame, nil)
-      {:ok, browser, _} = H.Session.open(session)
+      {:ok, browser} = H.Session.open(session)
       {:ok, browser}
     end
 

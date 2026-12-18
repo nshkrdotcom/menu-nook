@@ -8,6 +8,16 @@ defmodule NookDesktop.JarvisHost.Console do
 
   def init(opts), do: opts
 
+  # The generic tray and Control always open the advertised dashboard root.
+  # Only this paired plug selects the private application landing page.
+  def call(%{request_path: "/", method: method} = conn, _) when method in ["GET", "HEAD"] do
+    conn
+    |> put_resp_header("cache-control", "no-store")
+    |> put_resp_header("location", "/jarvis")
+    |> send_resp(303, "")
+    |> halt()
+  end
+
   def call(%{request_path: "/jarvis"} = conn, _) do
     conn = conn |> security_headers() |> fetch_cookies() |> fetch_query_params()
 
@@ -116,7 +126,7 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp open_page(conn) do
     case H.Session.open() do
-      {:ok, session, previews} ->
+      {:ok, session} ->
         conn
         |> put_resp_cookie(@cookie, session.token,
           http_only: true,
@@ -124,7 +134,7 @@ defmodule NookDesktop.JarvisHost.Console do
           path: "/jarvis",
           secure: conn.scheme == :https
         )
-        |> page(session, previews)
+        |> page(session)
 
       {:error, :unavailable} ->
         reconnect(conn)
@@ -159,7 +169,7 @@ defmodule NookDesktop.JarvisHost.Console do
   defp post(conn, params) do
     token = conn.req_cookies[@cookie]
 
-    with {:ok, session, _} <- H.Session.get(token),
+    with {:ok, session} <- H.Session.get(token),
          csrf when is_binary(csrf) <- params["csrf"],
          true <-
            byte_size(csrf) == byte_size(session.csrf) and
@@ -515,40 +525,17 @@ defmodule NookDesktop.JarvisHost.Console do
     |> halt()
   end
 
-  defp action_response({:ok, selected, notice}, conn, session, token, _project) do
-    page(conn, session, previews(token), selected, notice)
-  end
+  defp action_response({:ok, _selected, notice}, conn, session, _token, _project),
+    do: page(conn, session, notice)
 
-  defp action_response(:ok, conn, session, token, project) do
-    page(
-      conn,
-      session,
-      previews(token),
-      project,
-      "Operation accepted. Review the correlated receipt or preview below."
-    )
-  end
+  defp action_response(:ok, conn, session, _token, _project),
+    do: page(conn, session, "Operation accepted. Review the correlated receipt or preview below.")
 
-  defp action_response({:error, reason}, conn, session, token, project) do
-    page(conn, session, previews(token), project, "Rejected: #{reason_label(reason)}")
-  end
+  defp action_response({:error, reason}, conn, session, _token, _project),
+    do: page(conn, session, "Rejected: #{reason_label(reason)}")
 
-  defp action_response(_, conn, session, token, project) do
-    page(
-      conn,
-      session,
-      previews(token),
-      project,
-      "Operation unavailable. Review receipts before retrying."
-    )
-  end
-
-  defp previews(token) do
-    case H.Session.get(token) do
-      {:ok, _, previews} -> previews
-      _ -> %{}
-    end
-  end
+  defp action_response(_, conn, session, _token, _project),
+    do: page(conn, session, "Operation unavailable. Review receipts before retrying.")
 
   defp reason_label(:snapshot_failed),
     do: "backup creation failed. Review managed backups for any incomplete copy"
@@ -732,21 +719,19 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp action(_, _, _, _), do: {:error, :unknown_action}
 
-  defp page(conn, session, previews, project \\ nil, notice \\ "") do
+  defp page(conn, session, notice \\ "") do
     # Do not render any private projection after expiry or session rotation.
     case H.Session.get(session.token) do
-      {:ok, _, _} ->
+      {:ok, _} ->
         conn
         |> put_private(:jarvis_owner, session.token)
-        |> render_page(session, previews, project, notice)
+        |> fetch_query_params()
+        |> render_retained(session, notice)
 
       _ ->
         reconnect(conn)
     end
   end
-
-  defp render_page(conn, session, _previews, _project, notice),
-    do: render_retained(fetch_query_params(conn), session, notice)
 
   defp budget_summary(nil), do: []
 
@@ -1198,7 +1183,7 @@ defmodule NookDesktop.JarvisHost.Console do
     conn = %{conn | private: Map.delete(conn.private, :jarvis_owner)}
 
     case H.Session.get(token) do
-      {:ok, _, _} -> respond(conn, status, body)
+      {:ok, _} -> respond(conn, status, body)
       _ -> reconnect(conn)
     end
   end

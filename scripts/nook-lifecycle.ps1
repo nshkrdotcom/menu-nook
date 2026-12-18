@@ -169,25 +169,6 @@ function Assert-NookActivation($Nook) {
     }
 }
 
-# A reachable public provider is not proof that the private Jarvis profile opened.
-function Wait-NookJarvisReady($Nook) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(60)
-    $enrollment = Get-NookDemoEnrollment $Nook
-    do {
-        $view = Get-NookDemoView $enrollment
-        $url = Get-NookDashboardUrl $view
-        if ($url -eq 'http://127.0.0.1:47291/') {
-            try {
-                $reply = Invoke-WebRequest -Uri ($url + 'jarvis') -UseBasicParsing `
-                    -TimeoutSec 5 -MaximumRedirection 0 -ErrorAction Stop
-                if ($reply.StatusCode -eq 200) { return }
-            } catch { }
-        }
-        Start-Sleep -Milliseconds 500
-    } while ([DateTime]::UtcNow -lt $deadline)
-    throw 'Jarvis private console did not become ready. Open http://127.0.0.1:47291/jarvis for startup status. Do not reset the recorder.'
-}
-
 function Start-NookDemo($Nook, $Enrollment) {
     if (!$Enrollment) { throw 'Desktop Lab is not enrolled. Install the desktop example with -Demo first.' }
     Invoke-NookDemoLifecycle {

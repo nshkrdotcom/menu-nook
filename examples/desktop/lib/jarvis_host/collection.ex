@@ -72,7 +72,7 @@ defmodule NookDesktop.JarvisHost.Collection do
   def handle_info(:transition, s) do
     with :confirm_arm <- Jarvis.collection_state(s.gate, {:arming, s.boot, s.epoch}),
          :ok <- Jarvis.collection_state(s.gate, {:confirmed, s.boot, s.epoch}) do
-      H.SourceManager.activate(s.gate, s.boot, s.epoch)
+      H.SourceManager.activate(s.gate)
       :ok = H.Session.observe(frame(s, :armed), s.gate)
       {:noreply, %{s | active: true}}
     else
