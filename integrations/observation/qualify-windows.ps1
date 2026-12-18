@@ -2,7 +2,7 @@
 # An existing Sysmon installation is never reconfigured. If absent, the explicit
 # -TemporarySysmon switch permits a Microsoft-signed, fixture-only installation.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Cache, [switch]$TemporarySysmon)
+param([Parameter(Mandatory)][string]$Cache, [switch]$TemporarySysmon, [switch]$TemporaryExitAudit)
 $ErrorActionPreference = 'Stop'
 $id = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (!([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -20,8 +20,27 @@ $exe = Join-Path $fixtureDir ('jarvis-fixture-' + $token + '.exe')
 $channel = 'Microsoft-Windows-Sysmon/Operational'
 $owned = $false
 $sysmon = $null
-$sub = 'jarvis-fixture-' + $token
-$registered = $false
+# Only the Process Termination success bit can be changed, with explicit opt-in.
+$auditSubcategory = '/subcategory:{0CCE922C-69AE-11D9-BED3-505054503030}'
+function Get-ExitAuditSetting {
+    $csv = @(& auditpol.exe /get $auditSubcategory /r)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot read Process Termination audit policy.' }
+    $row = @($csv | ConvertFrom-Csv | Where-Object { $_.'Subcategory GUID' -ieq '{0CCE922C-69AE-11D9-BED3-505054503030}' })
+    if ($row.Count -ne 1 -or $row[0].'Policy Target' -ine 'System') { throw 'Unexpected audit policy report; no change permitted.' }
+    switch -CaseSensitive ([string]$row[0].'Inclusion Setting') {
+        'No Auditing' { return 0 }
+        'Success' { return 1 }
+        'Failure' { return 2 }
+        'Success and Failure' { return 3 }
+        default { throw 'Unrecognized audit policy setting; no change permitted.' }
+    }
+}
+function Invoke-ExitAuditSuccess([string]$Setting) {
+    if ($Setting -notin @('enable','disable')) { throw 'Invalid audit action.' }
+    & auditpol.exe /set $auditSubcategory "/success:$Setting" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Process Termination audit policy update failed.' }
+}
+
 function Read-EventFields($Event) {
     $doc = [xml]$Event.ToXml()
     $fields = @{}
@@ -107,15 +126,39 @@ try {
     }
     $log = Get-WinEvent -ListLog $channel -ErrorAction Stop
     if (!$log.IsEnabled) { throw 'Existing Sysmon event channel disabled; left unchanged.' }
-    # Also qualify WMI's real stop status without modifying global audit policy.
-    # No event handler or permanent subscription is installed.
-    $name = [IO.Path]::GetFileName($exe)
+    # Security 4689 is persistent, unlike a WMI live notification. A scoped
+    # fixture query cannot enable auditing for only one executable. If the
+    # owner explicitly selected TemporaryExitAudit, enable the success bit
+    # just around the fixture launch, then restore it before other tests.
+    $auditBefore = $null
+    $auditChanged = $false
+    if ($TemporaryExitAudit) {
+        $auditBefore = Get-ExitAuditSetting
+        if (($auditBefore -band 1) -eq 0) {
+            $system = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+            if ($system.PartOfDomain) { throw 'Domain-joined host: no temporary audit policy changes permitted.' }
+            if (!(Get-WinEvent -ListLog Security -ErrorAction Stop).IsEnabled) { throw 'Security channel unavailable; no audit policy changes performed.' }
+        }
+    }
     try {
-        Register-WmiEvent -Query "SELECT * FROM Win32_ProcessStopTrace WHERE ProcessName='$name'" -SourceIdentifier $sub -ErrorAction Stop | Out-Null
-        $registered = $true
-    } catch { Write-Host 'BLOCKED WMI stop trace subscription unavailable.' }
-    $p = Start-Process -FilePath $exe -ArgumentList @('/d','/c','exit','/b','37') -WorkingDirectory $fixtureDir -PassThru -Wait -WindowStyle Hidden
-    try { $pidFixture = $p.Id; if ($p.ExitCode -ne 37) { throw 'Native fixture did not return 37.' } } finally { $p.Dispose() }
+        if ($null -ne $auditBefore -and ($auditBefore -band 1) -eq 0) {
+            # Mark before attempting the write so an interrupted command still
+            # enters restoration. Do not change the failure bit or other policy.
+            Write-Host 'Temporarily enabling Process Termination success auditing; previous success bit was disabled.'
+            Write-Host 'Emergency restore if this shell is forcibly killed: auditpol.exe /set /subcategory:"{0CCE922C-69AE-11D9-BED3-505054503030}" /success:disable'
+            $auditChanged = $true
+            Invoke-ExitAuditSuccess 'enable'
+            if ((Get-ExitAuditSetting) -ne ($auditBefore -bor 1)) { throw 'Temporary audit policy did not verify.' }
+        }
+        $p = Start-Process -FilePath $exe -ArgumentList @('/d','/c','exit','/b','37') -WorkingDirectory $fixtureDir -PassThru -Wait -WindowStyle Hidden
+        try { $pidFixture = $p.Id; if ($p.ExitCode -ne 37) { throw 'Native fixture did not return 37.' } } finally { $p.Dispose() }
+    } finally {
+        if ($auditChanged) {
+            Invoke-ExitAuditSuccess 'disable'
+            if ((Get-ExitAuditSetting) -ne $auditBefore) { throw 'Original Process Termination audit policy did not verify; inspect the setting.' }
+            Write-Host 'Original Process Termination audit policy restored and verified.'
+        }
+    }
     $deadline = [DateTime]::UtcNow.AddSeconds(25)
     $events = @()
     do {
@@ -132,38 +175,32 @@ try {
         $a.CurrentDirectory.TrimEnd('\') -ine $fixtureDir.TrimEnd('\') -or !$a.ParentProcessGuid -or
         $a.CommandLine -notmatch 'exit\s+/b\s+37') { throw 'Sysmon identity, CWD, parent or command metadata mismatch.' }
     Write-Host 'PASS Sysmon: executable, CWD, parent, command marker, shared process GUID.' -ForegroundColor Green
-    $audit = @(Read-ExactEvents 'Security' 'ProcessName' $exe @(4689))
-    $auditMatch = $false
-    foreach ($entry in $audit) {
-        $f = Read-EventFields $entry
-        if ($f.ProcessId -match '^0x[0-9a-f]+$' -and [Convert]::ToUInt64($f.ProcessId.Substring(2),16) -eq $pidFixture -and
-            $f.Status -match '^0x[0-9a-f]+$' -and [Convert]::ToUInt64($f.Status.Substring(2),16) -eq 37) { $auditMatch = $true }
-    }
-    if ($auditMatch) { Write-Host 'PASS Security 4689: exit status 37.' -ForegroundColor Green }
-    else { Write-Host 'BLOCKED Security 4689: no matching exit-status event under existing audit policy. Policy unchanged.' }
-    $wmiMatch = $false
-    if ($registered) {
-        $event = Wait-Event -SourceIdentifier $sub -Timeout 15
-        if ($event) {
-            $f = $event.SourceEventArgs.NewEvent
-            if ([uint32]$f.ProcessID -eq $pidFixture -and [uint32]$f.ExitStatus -eq 37) { $wmiMatch = $true }
-        }
-    }
-    if ($wmiMatch) { Write-Host 'PASS WMI stop trace: exit status 37.' -ForegroundColor Green }
-    else { Write-Host 'BLOCKED WMI stop trace: matching exit status unavailable.' }
-    # Real Event Log receiver check: forward only this unique fixture's two
-    # synthetic records through the exact pinned upstream OTel distribution.
+    $auditId = $null
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+        $audit = @(Read-ExactEvents 'Security' 'ProcessName' $exe @(4689))
+        $auditMatches = @($audit | Where-Object {
+            $f = Read-EventFields $_
+            $f.ProcessId -match '^0x[0-9a-f]+$' -and [Convert]::ToUInt64($f.ProcessId.Substring(2),16) -eq $pidFixture -and
+            $f.Status -match '^0x[0-9a-f]+$' -and [Convert]::ToUInt64($f.Status.Substring(2),16) -eq 37
+        })
+        if ($auditMatches.Count -gt 1) { throw 'Ambiguous Security 4689 fixture association.' }
+        if ($auditMatches.Count -eq 1) { $auditId = [string]$auditMatches[0].RecordId; break }
+        Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($auditId) { Write-Host 'PASS Security 4689: exit status 37.' -ForegroundColor Green }
+    else { Write-Host 'BLOCKED Security 4689: no matching exit-status event. Check effective audit policy.' }
+    # Real Event Log receiver check: forward only the unique fixture's
+    # exact Sysmon records and (when present) Security 4689 record through the exact pinned upstream OTel distribution.
     $py = Get-Command py.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     $pyArgs = @('-3','-I','-B')
     if (!$py) { $py = Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1; $pyArgs = @('-I','-B') }
-    & $py.Source @pyArgs (Join-Path $PSScriptRoot 'qualification.py') $Cache --windows-image $exe --event-ids "$($starts[0].RecordId),$($ends[0].RecordId)"
+    $fixtureArgs = @((Join-Path $PSScriptRoot 'qualification.py'),$Cache,'--windows-image',$exe,'--event-ids',"$($starts[0].RecordId),$($ends[0].RecordId)")
+    if ($auditId) { $fixtureArgs += @('--security-record-id',$auditId) }
+    & $py.Source @pyArgs @fixtureArgs
     if ($LASTEXITCODE -ne 0) { throw 'Windows Event Log to OTLP qualification failed.' }
-    if (!$auditMatch) { throw 'Selected persistent Windows exit-status source is not yet qualified. WMI result is supplemental only.' }
+    if (!$auditId) { throw 'Selected persistent Windows exit-status source is not yet qualified.' }
 } finally {
-    if ($registered) {
-        Unregister-Event -SourceIdentifier $sub -ErrorAction SilentlyContinue
-        Remove-Event -SourceIdentifier $sub -ErrorAction SilentlyContinue
-    }
     if ($owned) {
         # Never uninstall an already-existing sensor. Only uninstall this test's
         # verified binary; never clear the Windows Event Log.

@@ -29,6 +29,19 @@ class QualificationTests(unittest.TestCase):
         with self.assertRaises(q.QualificationError):
             q.asset_name('tetragon', True)
 
+    def test_pinned_cache_does_not_need_network(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            path = root / q.asset_name('otel', True)
+            path.write_bytes(b'fixture-cache')
+            with mock.patch.dict(q.PIN_DIGESTS, {('otel', True): q.sha256(path)}), \
+                 mock.patch.object(q, 'request', side_effect=AssertionError('unexpected network request')), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(q.download('otel', root, True), (path, q.sha256(path)))
+                path.write_bytes(b'changed')
+                with self.assertRaises(q.QualificationError):
+                    q.download('otel', root, True)
+
     def test_fixture_ids(self):
         ident = 'a' * 32
         value = {'kvlistValue': {'values': [{'key': 'fixture_id', 'value': {'stringValue': ident}}]}}
@@ -40,12 +53,79 @@ class QualificationTests(unittest.TestCase):
         body = {'channel': 'Microsoft-Windows-Sysmon/Operational', 'event_id': {'id': 1},
                 'event_data': {'Image': 'C:\\fixture.exe'}, 'record_id': 123}
         p = payload({'stringValue': json.dumps(body)})
-        self.assertEqual(q.event_ids(p, 'c:\\FIXTURE.EXE'), ['123'])
+        self.assertEqual(q.event_ids(p, 'c:\\FIXTURE.EXE'), ['microsoft-windows-sysmon/operational:123'])
         with self.assertRaises(q.QualificationError):
             q.event_ids(p, 'C:\\other.exe')
         body['event_id']['id'] = 11
         with self.assertRaises(q.QualificationError):
             q.event_ids(payload({'stringValue': json.dumps(body)}), 'C:\\fixture.exe')
+
+    def test_query_only_receivers_and_channel_identity(self):
+        import xml.etree.ElementTree as ET
+        image = 'C:\\fixture\\jarvis-fixture-' + 'a' * 32 + '.exe'
+        receivers, expected = q.windows_event_receivers(image, ['123', '124'], '123')
+        self.assertEqual(expected, {'microsoft-windows-sysmon/operational:123',
+                                   'microsoft-windows-sysmon/operational:124', 'security:123'})
+        self.assertEqual(len(receivers), 2)
+        for name, receiver in receivers.items():
+            self.assertNotIn('channel', receiver)
+            self.assertIn('storage', receiver)
+            selection = ET.fromstring(receiver['query']).find('./Query/Select')
+            self.assertIn(image, selection.text)
+            self.assertIn('EventRecordID=123', selection.text)
+            if name.endswith('/exit'):
+                self.assertEqual(selection.attrib['Path'], 'Security')
+                self.assertIn('EventID=4689', selection.text)
+            else:
+                self.assertEqual(selection.attrib['Path'], q.SYSMON_CHANNEL)
+        body = {'channel': 'Security', 'event_id': {'id': 4689}, 'record_id': 123,
+                'event_data': {'ProcessName': image, 'Status': '0x25'}}
+        self.assertEqual(q.event_ids(payload({'stringValue': json.dumps(body)}), image), ['security:123'])
+        body['event_data']['Status'] = '0x0'
+        with self.assertRaises(q.QualificationError):
+            q.event_ids(payload({'stringValue': json.dumps(body)}), image)
+        with self.assertRaises(q.QualificationError):
+            q.windows_event_receivers(image, ['123', '123'])
+        with self.assertRaises(q.QualificationError):
+            q.windows_event_receivers(image, ['123', '124'], '123 or 1=1')
+
+    def test_tetragon_native_identity_not_local_pid(self):
+        marker = 'jarvis-run-' + 'a' * 32
+        p = {'pid': 7812, 'exec_id': 'source-execution', 'binary': '/fixture/probe',
+             'cwd': '/fixture/', 'arguments': '--noprofile -c "exit 37" ' + marker,
+             'parent_exec_id': 'parent'}
+        # Another process may use the same host PID later. Even an earlier
+        # unrelated exit with that PID cannot satisfy the stable-ID join.
+        other = dict(p, exec_id='unrelated', arguments='unrelated')
+        a = {'process': p}
+        b = {'process': dict(p, arguments=''), 'status': 37}
+        records = [{'process_exit': {'process': other, 'status': 37}}, {'process_exec': a}]
+        self.assertIsNone(q.tetragon_pair(records, marker, '/fixture/probe', '/fixture', 37))
+        self.assertIsNone(q.tetragon_pair(records, marker[:-1] + 'b', '/fixture/probe', '/fixture', 37))
+        # Out-of-order arrival is allowed; the same native execution ID is required.
+        records.insert(0, {'process_exit': b})
+        self.assertEqual(q.tetragon_pair(records, marker, '/fixture/probe', '/fixture', 37), (a, b))
+        with self.assertRaises(q.QualificationError):
+            q.tetragon_pair(records, marker, '/fixture/probe', '/fixture', 1)
+        b.pop('status')
+        self.assertEqual(q.tetragon_pair(records, marker, '/fixture/probe', '/fixture', 0), (a, b))
+        b['signal'] = 'SIGTERM'
+        self.assertEqual(q.tetragon_pair(records, marker, '/fixture/probe', '/fixture', sig='SIGTERM'), (a, b))
+        with self.assertRaises(q.QualificationError):
+            q.tetragon_pair(records, marker, '/fixture/probe', '/fixture', 0)
+        b['process']['pid'] = 112
+        with self.assertRaises(q.QualificationError):
+            q.tetragon_pair(records, marker, '/fixture/probe', '/fixture', sig='SIGTERM')
+
+    def test_collector_diagnostics_no_raw_content(self):
+        with tempfile.TemporaryDirectory() as d:
+            file = Path(d) / 'error.log'
+            file.write_text('either channel or query must be set, but not both PRIVATE_MARKER')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                q.collector_diagnostics(file)
+            self.assertIn('channel-query-conflict', out.getvalue())
+            self.assertNotIn('PRIVATE_MARKER', out.getvalue())
 
     def test_path_tags(self):
         e = {'tags': [{'kind': 'source', 'source': 'filesystem'}, {'kind': 'fs', 'simple': 'rename'},

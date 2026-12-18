@@ -13,14 +13,14 @@ of documentation or these synthetic unit tests alone.
 |---|---|---|
 | Sysmon | existing Windows facility or Microsoft-signed standalone download | [Microsoft documentation](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon) |
 | Security Event 4689 | native Windows policy | [Event specification](https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4689) |
-| WMI stop trace | native Windows facility, supplemental exit-status test only | [API](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/krnlprov/win32-processstoptrace) |
 | Tetragon | v1.8.0 | [Release](https://github.com/cilium/tetragon/releases/tag/v1.8.0), [daemon options](https://tetragon.io/docs/reference/daemon-configuration/), [export filters](https://tetragon.io/docs/concepts/events/) |
 | OTel Collector Contrib | v0.167.0 | [Release](https://github.com/open-telemetry/opentelemetry-collector-releases/releases/tag/v0.167.0), [Windows receiver](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.167.0/receiver/windowseventlogreceiver), [file receiver](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.167.0/receiver/filelogreceiver), [storage](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.167.0/extension/storage/filestorage) |
 | Watchexec | v2.8.0 | [Release](https://github.com/watchexec/watchexec/releases/tag/v2.8.0), [JSON event format](https://github.com/watchexec/watchexec/blob/v2.8.0/crates/cli/README.md) |
 
 Python is only a fixture launcher and validator; it is not a new production sensor
 or shipper. Each GitHub archive is selected by an exact release tag and asset name,
-checked against GitHub's published SHA-256 release-asset digest, copied to a private
+checked against the locked SHA-256 release-asset digest verified at the workstation
+gate (new downloads must also match GitHub's published digest), copied to a private
 working directory and verified again before extraction/execution. Sysmon's binary
 is checked using Authenticode and the Microsoft publisher. No cloud export, remote
 script execution, installer-based package changes or PATH changes are used.
@@ -34,8 +34,17 @@ The release binaries are downloaded to the owner's Downloads cache. Temporary
 fixture working files are kept in application-owned/temporary directories and removed.
 
 - Windows: query only a unique copied `cmd.exe` fixture; validate start, end, CWD,
-  parent and native process GUID. Check existing Security 4689 for exit 37 and
-  independently test the WMI stop event. Do not enable or change global audit policy.
+  parent and native process GUID. Security 4689 is the persistent exit-status
+  source. With the explicit `-TemporaryExitAudit` switch on a non-domain-joined
+  machine, read the existing Process Termination setting, enable only its success
+  bit if necessary, launch the fixture, restore the prior bit in `finally`, and
+  verify the original policy before further tests. Without the switch, policy
+  is not changed. The brief policy change logs process terminations system-wide
+  in the native Security channel (not command arguments); only the fixture is
+  queried/exported. Do not close or force-kill the test shell during the change.
+  If it is forcibly killed, use the printed emergency restore command only
+  when the script reported the prior success bit was disabled. Windows logs
+  are never cleared.
   If explicitly selected and no existing Sysmon facility is present, install the
   Microsoft-signed standalone driver with a configuration generated from its actual
   schema: every configurable category is default-deny except start/end of that exact
@@ -43,12 +52,19 @@ fixture working files are kept in application-owned/temporary directories and re
   installations are never reconfigured or removed. Sysmon service/configuration and
   synthetic event records may remain in Windows event logs; never clear a log.
 - Windows OTel: forward only the fixture's Sysmon event IDs through the Windows
-  Event Log receiver; force-stop the Collector during a receiver outage, restart,
-  require the two native records, and test commit-before-response deduplication.
+  Event Log receiver, plus the exact 4689 record when present. Use separate
+  query-only receivers, not both `channel` and `query` (the pinned upstream
+  implementation rejects that). Include the channel in each record identity.
+  Force-stop the Collector during an outage, restart, require every expected
+  native record, and test commit-before-response deduplication.
 - WSL: run Tetragon temporarily as root without installing its service, using a
   unique BPF pin directory and file export filter matching only a synthetic binary.
   Disable network listeners and environment-variable collection, restrict exported
-  fields, check 0/1/37/255 and signal termination, ancestry and CWD. Tetragon observes
+  fields, check 0/1/37/255 and signal termination, ancestry and CWD. Match a
+  unique synthetic argv marker to the native execution ID, not a local PID:
+  WSL distributions have separate PID namespaces, and Tetragon reports host
+  PIDs. Enable namespace metadata and compare PID and mount namespace inodes
+  against the fixture's actual distribution. Tetragon observes
   kernel process events in memory while it runs; the fixture filter restricts its
   file export, not kernel acquisition. Existing Tetragon installs/configuration
   block the test rather than being overwritten. Kernel pseudo-filesystems may be
@@ -67,9 +83,8 @@ fixture working files are kept in application-owned/temporary directories and re
 
 This does not claim a production durability guarantee, 24-hour outage or throughput
 qualification, Tetragon file tracing, complete desktop/browser acquisition, or
-end-to-end Journal admission. Those tests follow integration. If Security 4689 is
-unavailable, decide between an explicitly approved auditing change and the surveyed
-TraceEvent exit source; WMI success by itself does not establish persistent replay.
+end-to-end Journal admission. Those tests follow integration. If the explicitly enabled Security 4689 fixture fails, qualify the surveyed
+TraceEvent exit source instead of inventing a kernel process sensor.
 If Tetragon's stock-kernel capabilities fail, evaluate the actual reason before
 qualifying Falco/libscap/libsinsp. If OTel recovery fails, use the surveyed Vector
 pipeline rather than inventing a new queue or keeping two production shippers.
@@ -85,8 +100,9 @@ on PID alone. Durable source/queue replay is acknowledged only after Journal com
 For the Windows native log, Sysmon includes command lines even if OTel later removes
 them: a production configuration must explicitly resolve its native scope, field
 retention and access controls before activation. Tetragon must filter its JSON
-exports before writing them. No global audit changes, open LAN listeners or personal
-configuration modifications are implied by this qualification.
+exports before writing them. No permanent audit changes, open LAN listeners or personal configuration
+modifications are implied by this qualification. The temporary exit-audit
+switch affects only the named policy bit during the synthetic process launch.
 
 The previous automatic shell startup code is deleted. The working explicit adapters
 remain in the current source and installed pair until the actual direct replacement
@@ -94,6 +110,24 @@ is ready; they are not fallback paths for the new production architecture. Remov
 them, their schema, tests, enrollment and dashboard references in that replacement.
 No interim profile reset or signed release is needed for this qualification gate.
 
-Filelog replay passed on Windows and WSL at the initial workstation gate.
-Use `--watchexec-only` for a targeted retry; the separate Windows Event Log
-receiver test is still required.
+## Recorded qualification results
+
+- OpenTelemetry filelog replay: Windows and WSL passed forced-stop recovery,
+  64 initial and 8 appended events, and lost-ACK deduplication. Windows replayed
+  64 old records when the source returned; do not assume exactly-once delivery.
+- Watchexec 2.8.0: Windows and WSL passed create/modify/rename/delete fixtures.
+- Sysmon: temporary scoped install, process create/terminate, CWD, parent and
+  process GUID passed. The next test addresses Security 4689 and the Event Log
+  receiver. The old supplemental WMI test was inconclusive and is removed.
+- Tetragon 1.8.0: stock WSL kernel 6.18.58.1 with BTF emitted 39 starts and
+  39 exits with corresponding native PIDs and the expected field names. The
+  previous test compared distro PIDs against host PIDs; exact per-execution
+  return codes, signals and distribution attribution still need qualification.
+
+Only the Windows process/transport and WSL process fixtures require rerunning.
+
+Upstream evidence: [Windows receiver configuration source at v0.167.0](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.167.0/pkg/stanza/operator/input/windows/config_windows.go),
+[WSL distribution namespace documentation](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/init.md),
+[Tetragon v1.8.0 process schema](https://github.com/cilium/tetragon/blob/v1.8.0/api/v1/tetragon/tetragon.proto),
+[Microsoft auditpol get](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/auditpol-get),
+[auditpol set](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/auditpol-set).

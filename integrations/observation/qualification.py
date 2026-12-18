@@ -30,6 +30,15 @@ PINS = {
     'watchexec': ('watchexec/watchexec', 'v2.8.0'),
     'tetragon': ('cilium/tetragon', 'v1.8.0'),
 }
+# Published release-asset digests observed and verified at the workstation gate.
+# Reusing the checked cache must not depend on another GitHub API round trip.
+PIN_DIGESTS = {
+    ('otel', True): 'ef35fd842f49c3627c3b252a4ff59842114753160fd97fdac877b3dc218dd51a',
+    ('otel', False): 'd18d46290e760f6bdd3bed1a5d867e3431609532f429976d70082f37418872b8',
+    ('watchexec', True): '0c872fc18c8e801f21614c6daf2504a5826d5c705bb67f7a583d879f5410d9ea',
+    ('watchexec', False): '21839e9840ef592b4d571885ccbd692f54ae5bd4231f3caf29fcf31fa7723afe',
+    ('tetragon', False): 'e88691c5f05a2a61aba58974a080603050b924c7f13ecc06f3d05172feb05f59',
+}
 MAX_ARCHIVE = 512 * 1024 * 1024
 MAX_EXPANDED = 1024 * 1024 * 1024
 
@@ -70,6 +79,13 @@ def request(url):
 def download(component, cache, windows):
     repo, tag = PINS[component]
     name = asset_name(component, windows)
+    expected = PIN_DIGESTS[component, windows]
+    target = cache / name
+    if target.exists() or target.is_symlink():
+        require(target.is_file() and not target.is_symlink(), 'invalid cache path')
+        require(sha256(target) == expected, 'cached release digest mismatch')
+        print(f'DEPENDENCY {component} {tag} {name} SHA256={expected} (verified cache)', flush=True)
+        return target, expected
     with request(f'https://api.github.com/repos/{repo}/releases/tags/{tag}') as response:
         release = json.load(response)
     require(release.get('tag_name') == tag and not release.get('draft'), 'unexpected release')
@@ -88,11 +104,10 @@ def download(component, cache, windows):
     a = assets[0]
     digest = a.get('digest') or ''
     require(re.fullmatch(r'sha256:[0-9a-f]{64}', digest) is not None, 'upstream release digest missing')
-    expected = digest.split(':')[1]
+    require(digest.split(':')[1] == expected, 'upstream release digest changed from pinned asset')
     url = f'https://github.com/{repo}/releases/download/{tag}/{name}'
     require(a['browser_download_url'] == url and 0 < a['size'] <= MAX_ARCHIVE, 'invalid release metadata')
-    target = cache / name
-    if target.exists():
+    if target.exists() or target.is_symlink():
         require(target.is_file() and not target.is_symlink(), 'invalid cache path')
         require(sha256(target) == expected, 'cached release digest mismatch')
     else:
@@ -325,13 +340,38 @@ def fixture_ids(payload):
     return ids
 
 
+SYSMON_CHANNEL = 'Microsoft-Windows-Sysmon/Operational'
+SECURITY_CHANNEL = 'Security'
+
+
+def native_uint(value):
+    if type(value) is int:
+        n = value
+    elif isinstance(value, str) and re.fullmatch(r'(?:0[xX][0-9a-fA-F]+|[0-9]+)', value):
+        n = int(value, 16 if value.lower().startswith('0x') else 10)
+    else:
+        raise QualificationError('invalid native unsigned integer')
+    require(0 <= n <= 0xffffffffffffffff, 'native unsigned integer out of range')
+    return n
+
+
 def event_ids(payload, image):
     ids = []
     for body in bodies(payload):
-        require(body['channel'].casefold() == 'microsoft-windows-sysmon/operational', 'unexpected event channel')
-        require(body['event_id']['id'] in (1, 5), 'unexpected Windows event type')
-        require(body['event_data']['Image'].casefold() == image.casefold(), 'non-fixture Windows event')
-        ids.append(str(body['record_id']))
+        channel = body['channel'].casefold()
+        kind = native_uint(body['event_id']['id'])
+        fields = body['event_data']
+        if channel == SYSMON_CHANNEL.casefold():
+            require(kind in (1, 5), 'unexpected Sysmon event type')
+            require(fields['Image'].casefold() == image.casefold(), 'non-fixture Windows event')
+        elif channel == SECURITY_CHANNEL.casefold():
+            require(kind == 4689, 'unexpected Security event type')
+            require(fields['ProcessName'].casefold() == image.casefold(), 'non-fixture Security event')
+            require(native_uint(fields['Status']) == 37, 'unexpected Security exit status')
+        else:
+            raise QualificationError('unexpected event channel')
+        # Event record IDs are only unique within an event channel.
+        ids.append(f'{channel}:{native_uint(body["record_id"])}')
     require(ids, 'empty Windows fixture batch')
     return ids
 
@@ -483,74 +523,160 @@ def otel_fixture(exe, base):
 
 
 
-def windows_event_fixture(exe, base, image, expected):
+def windows_event_receivers(image, expected, security_id=None):
     import xml.etree.ElementTree as ET
-    require(os.name == 'nt' and len(expected) == 2 and all(x.isdigit() for x in expected), 'invalid Windows fixture identifiers')
-    require(re.fullmatch(r'jarvis-fixture-[a-f0-9]{32}\.exe', Path(image).name) and "'" not in image,
+    require(len(expected) == 2 and len(set(expected)) == 2 and all(re.fullmatch(r'[1-9][0-9]*', x) for x in expected), 'invalid Sysmon fixture identifiers')
+    require(security_id is None or re.fullmatch(r'[1-9][0-9]*', security_id), 'invalid Security fixture identifier')
+    # Windows XPath supports exact image and native event record identifiers.
+    # The pinned Stanza input rejects simultaneous channel and query keys.
+    require(re.fullmatch(r'jarvis-fixture-[a-f0-9]{32}\.exe', image.replace('\\', '/').rsplit('/', 1)[-1]) and "'" not in image,
             'only a synthetic fixture image can be queried')
+    receivers = {}
+    accepted = set()
+    def add(name, channel, event_kinds, image_field, ids):
+        root = ET.Element('QueryList')
+        q = ET.SubElement(root, 'Query', Id='0', Path=channel)
+        kinds = ' or '.join(f'EventID={n}' for n in event_kinds)
+        records = ' or '.join(f'EventRecordID={n}' for n in ids)
+        ET.SubElement(q, 'Select', Path=channel).text = f"*[System[({kinds}) and ({records})]] and *[EventData[Data[@Name='{image_field}']='{image}']]"
+        receivers['windows_event_log/' + name] = {
+            'query': ET.tostring(root, encoding='unicode'), 'start_at': 'beginning',
+            'poll_interval': '250ms', 'storage': 'file_storage', 'suppress_rendering_info': True,
+            'event_data_format': 'map', 'retry_on_failure': {'enabled': True, 'max_elapsed_time': '0s'}}
+        accepted.update(f'{channel.casefold()}:{n}' for n in ids)
+    add('sysmon', SYSMON_CHANNEL, (1, 5), 'Image', expected)
+    if security_id is not None:
+        add('exit', SECURITY_CHANNEL, (4689,), 'ProcessName', (security_id,))
+    return receivers, accepted
+
+
+def collector_diagnostics(path):
+    # Only fixed classifications, never raw event/config contents or credentials.
+    try:
+        with path.open('rb') as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 128 * 1024))
+            text = stream.read(128 * 1024).decode('utf-8', 'replace').lower()
+        categories = {
+            'channel-query-conflict': ('but not both', 'channel` or `query'),
+            'unknown-config-key': ('invalid keys', 'unknown type', 'unknown field'),
+            'invalid-query': ('invalid query', 'error_evt_invalid_query', '15001', 'xpath'),
+            'access-denied': ('access is denied', 'access denied', 'permission denied'),
+            'channel-missing': ('channel not found', 'channel could not be found', '15007'),
+            'storage-error': ('failed to create storage', 'failed to open storage', 'database is locked'),
+            'export-rejected': ('non-retryable', 'status code: 400', 'http 400'),
+        }
+        found = [k for k, terms in categories.items() if any(t in text for t in terms)]
+        print('CHECK OTel: ' + (','.join(found) or 'unclassified') + f'; diagnostic-bytes={len(text)}', flush=True)
+    except OSError:
+        print('CHECK OTel: diagnostic output unavailable', flush=True)
+
+
+def windows_event_fixture(exe, base, image, expected, security_id=None):
+    require(os.name == 'nt', 'Windows Event Log requires Windows')
+    receivers, accepted = windows_event_receivers(image, expected, security_id)
     base.mkdir()
     storage = base / 'storage'
     storage.mkdir()
-    server = Receiver(base / 'receipt.sqlite3', set(expected), lambda payload: event_ids(payload, image))
+    server = Receiver(base / 'receipt.sqlite3', accepted, lambda payload: event_ids(payload, image))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    channel = 'Microsoft-Windows-Sysmon/Operational'
-    root = ET.Element('QueryList')
-    q = ET.SubElement(root, 'Query', Id='0', Path=channel)
-    ET.SubElement(q, 'Select', Path=channel).text = "*[System[(EventID=1 or EventID=5)]] and *[EventData[Data[@Name='Image']='" + image + "']]"
     config = base / 'collector.json'
     config.write_text(json.dumps({
         'extensions': {'file_storage': {'directory': str(storage)}},
-        'receivers': {'windows_event_log': {'channel': channel, 'query': ET.tostring(root, encoding='unicode'),
-                      'start_at': 'beginning', 'poll_interval': '250ms', 'storage': 'file_storage',
-                      'suppress_rendering_info': True, 'event_data_format': 'map',
-                      'retry_on_failure': {'enabled': True, 'max_elapsed_time': '0s'}}},
+        'receivers': receivers,
         'exporters': {'otlp_http': {'endpoint': 'http://127.0.0.1:' + str(server.server_port),
                        'encoding': 'json', 'compression': 'none', 'headers': {'Authorization': 'Bearer ' + server.key},
                        'retry_on_failure': {'enabled': True, 'initial_interval': '250ms', 'max_interval': '1s', 'max_elapsed_time': '0s'},
                        'sending_queue': {'enabled': True, 'storage': 'file_storage', 'queue_size': 32, 'num_consumers': 1}}},
         'service': {'extensions': ['file_storage'], 'telemetry': {'metrics': {'level': 'none'}, 'logs': {'level': 'warn'}},
-                    'pipelines': {'logs': {'receivers': ['windows_event_log'], 'exporters': ['otlp_http']}}}
+                    'pipelines': {'logs': {'receivers': list(receivers), 'exporters': ['otlp_http']}}}
     }), encoding='utf-8')
     try:
-        result = subprocess.run([str(exe), 'validate', '--config', str(config)], cwd=base,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
+        validate_log = base / 'validate.stderr'
+        with validate_log.open('wb') as log:
+            result = subprocess.run([str(exe), 'validate', '--config', str(config)], cwd=base,
+                                    stdout=log, stderr=subprocess.STDOUT, timeout=25)
         require(result.returncode == 0, 'Windows Event Log receiver configuration rejected')
         argv = [exe, '--config', config]
         with child(argv, base, 'eventlog-outage') as proc:
-            require(eventually(lambda: server.rejects >= 2 or proc.poll() is not None, 30) and
+            require(eventually(lambda: server.rejects >= 2 or proc.poll() is not None or server.error, 30) and
                     proc.poll() is None and not server.error, 'native event source not forwarded during outage')
             time.sleep(2)
         with server.lock:
             server.ready = True
         with child(argv, base, 'eventlog-replay') as proc:
-            require(eventually(lambda: server.accepted() == set(expected) or proc.poll() is not None, 40) and
-                    server.accepted() == set(expected), 'native Windows event records did not replay')
+            require(eventually(lambda: server.accepted() == accepted or proc.poll() is not None or server.error, 40) and
+                    server.accepted() == accepted, 'native Windows event records did not replay')
             require(eventually(lambda: server.duplicates > 0, 20), 'native event ACK retry not observed')
             require(not server.error, 'native event receiver forwarded unexpected data')
-        print('PASS Windows Event Log receiver: two exact Sysmon records recovered after collector termination and lost acknowledgment', flush=True)
+        print(f'PASS Windows Event Log receiver: {len(accepted)} exact records recovered after collector termination and lost acknowledgment', flush=True)
+    except Exception:
+        for name in ('validate', 'eventlog-outage', 'eventlog-replay'):
+            path = base / (name + '.stderr')
+            if path.is_file():
+                collector_diagnostics(path)
+        print(f'CHECK OTel fixture: accepted={len(server.accepted())}/{len(accepted)} retries={server.rejects} invalid={server.error}', flush=True)
+        raise
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
 
 
+
 def wait_for_lifecycle(probe, match, alive, timeout=120, interval=3):
     """A delayed exec/exit pair from any readiness probe is valid evidence."""
     deadline = time.monotonic() + timeout
     next_probe = 0.0
-    pids = []
+    probes = []
     while time.monotonic() < deadline:
         require(alive(), 'Tetragon exited before sensor readiness')
         now = time.monotonic()
         if now >= next_probe:
-            pids.append(probe())
+            probes.append(probe())
             next_probe = now + interval
-        for pid in pids:
-            if match(pid):
-                return pid
+        for identity in probes:
+            if match(identity):
+                return identity
         time.sleep(.25)
     return None
+
+
+def tetragon_pair(records, marker, binary, cwd, code=None, sig=None):
+    # Tetragon's pid is in the host PID namespace. A Popen PID in WSL is
+    # relative to that distro. Match the synthetic argv marker, then exec_id.
+    require(re.fullmatch(r'jarvis-run-[a-f0-9]{32}', marker), 'invalid probe marker')
+    pattern = re.compile(r'(?<![A-Za-z0-9_-])' + re.escape(marker) + r'(?![A-Za-z0-9_-])')
+    starts = []
+    for record in records:
+        event = record.get('process_exec', {})
+        p = event.get('process', {})
+        if isinstance(p.get('arguments'), str) and pattern.search(p['arguments']):
+            starts.append(event)
+    if not starts:
+        return None
+    require(len(starts) == 1, 'duplicate Tetragon start for unique probe marker')
+    a = starts[0]
+    p = a['process']
+    ident = p.get('exec_id')
+    require(isinstance(ident, str) and ident, 'Tetragon execution identity missing')
+    require(p.get('binary') == str(binary) and p.get('cwd', '').rstrip('/') == str(cwd).rstrip('/'), 'Tetragon process context mismatch')
+    require(p.get('parent_exec_id') or a.get('parent', {}).get('exec_id'), 'Tetragon ancestry missing')
+    require(type(p.get('pid')) is int and p['pid'] > 0, 'Tetragon host PID missing')
+    stops = [r['process_exit'] for r in records if r.get('process_exit', {}).get('process', {}).get('exec_id') == ident]
+    if not stops:
+        return None
+    require(len(stops) == 1, 'duplicate Tetragon exit for execution identity')
+    b = stops[0]
+    q = b['process']
+    require(q.get('pid') == p['pid'] and q.get('binary') == p['binary'], 'Tetragon lifecycle identity mismatch')
+    if sig:
+        require(b.get('signal') == sig, 'Tetragon signal mismatch')
+    else:
+        # The proto3 default status zero can be omitted in JSON.
+        require(type(b.get('status', 0)) is int and b.get('status', 0) == code and not b.get('signal'), 'Tetragon exit status mismatch')
+    require(not any('arguments' in e.get('parent', {}) for e in (a, b)), 'parent arguments escaped field filter')
+    return a, b
 
 
 def tetragon_diagnostics(base, proc):
@@ -563,7 +689,10 @@ def tetragon_diagnostics(base, proc):
             return {r.get('process', {}).get('pid') for r in items if isinstance(r.get('process'), dict)} - {None}
         fields = ('pid', 'exec_id', 'binary', 'cwd', 'arguments', 'parent_exec_id')
         present = ','.join(f'{f}={sum(f in r.get("process", {}) for r in starts)}' for f in fields)
-        print(f'CHECK Tetragon: starts={len(starts)} exits={len(exits)} matched-pids={len(pids(starts)&pids(exits))} {present}', flush=True)
+        def ids(items):
+            return {r.get('process', {}).get('exec_id') for r in items} - {None, ''}
+        marked = sum(bool(re.search(r'jarvis-run-[a-f0-9]{32}', r.get('process', {}).get('arguments', ''))) for r in starts)
+        print(f'CHECK Tetragon: starts={len(starts)} exits={len(exits)} matched-pids={len(pids(starts)&pids(exits))} matched-exec-ids={len(ids(starts)&ids(exits))} marked-starts={marked} {present}', flush=True)
     except Exception as exc:
         print('CHECK Tetragon fixture export unreadable: ' + type(exc).__name__, flush=True)
     try:
@@ -617,38 +746,31 @@ def tetragon_fixture(exe, package, base):
     # Only the synthetic binary's arguments are permitted to reach the test log.
     # All parent/ancestor arguments and environment values are excluded by an
     # allowlist of exact fields, not a heuristic secret-redaction pattern.
-    fields = 'process.exec_id,process.parent_exec_id,process.pid,process.uid,process.binary,process.cwd,process.arguments,parent.exec_id,parent.pid,parent.binary'
+    fields = 'process.exec_id,process.parent_exec_id,process.pid,process.uid,process.binary,process.cwd,process.arguments,process.ns.pid.inum,process.ns.mnt.inum,parent.exec_id,parent.pid,parent.binary'
     filters = '\n'.join(json.dumps({'event_set': [event], 'fields': fields + extra, 'action': 'INCLUDE'})
                         for event, extra in [('PROCESS_EXEC', ''), ('PROCESS_EXIT', ',status,signal,time')])
     argv = [exe, '--bpf-lib', library, '--bpf-dir', 'jarvis-qual-' + token,
             '--server-address=', '--health-server-address=', '--metrics-server=', '--gops-address=', '--pprof-address=',
-            '--enable-process-environment-variables=false', '--enable-k8s-api=false', '--enable-cri=false',
+            '--enable-process-environment-variables=false', '--enable-process-ns=true', '--enable-k8s-api=false', '--enable-cri=false',
             '--export-filename', output, '--export-file-max-size-mb=5', '--export-file-max-backups=1',
             '--export-allowlist', allow, '--export-denylist=', '--field-filters', filters]
     def run(status):
-        p = subprocess.Popen([str(fixture), '--noprofile', '--norc', '-c', 'exit ' + str(status)],
+        marker = 'jarvis-run-' + uuid.uuid4().hex
+        p = subprocess.Popen([str(fixture), '--noprofile', '--norc', '-c', 'exit ' + str(status), marker],
                              cwd=base, env={'PATH': '/usr/bin:/bin', 'LANG': 'C'},
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         require(p.wait(timeout=5) == status, 'fixture returned wrong code')
-        return p.pid
-    def match(pid, code=None, sig=None):
-        records = lines(output)
-        start = [x['process_exec'] for x in records if 'process_exec' in x and x['process_exec']['process'].get('pid') == pid]
-        stop = [x['process_exit'] for x in records if 'process_exit' in x and x['process_exit']['process'].get('pid') == pid]
-        if not start or not stop:
-            return None
-        a, b = start[-1], stop[-1]
-        p, q = a['process'], b['process']
-        require(p.get('exec_id') and p['exec_id'] == q.get('exec_id'), 'Tetragon lifecycle identity mismatch')
-        require(p.get('cwd') == str(base) and p.get('binary') == str(fixture), 'Tetragon process context mismatch')
-        require(p.get('parent_exec_id') or a.get('parent', {}).get('exec_id'), 'Tetragon ancestry missing')
-        require('arguments' in p and isinstance(p['arguments'], str), 'Tetragon fixture arguments missing')
-        if sig:
-            require(b.get('signal') == sig, 'Tetragon signal mismatch')
-        else:
-            require(b.get('status', 0) == code and not b.get('signal'), 'Tetragon exit status mismatch')
-        require(not any('arguments' in e.get('parent', {}) for e in (a, b)), 'parent arguments escaped field filter')
-        return a, b
+        return marker, p.pid
+    local_ns = {name: Path('/proc/self/ns/' + name).stat().st_ino for name in ('pid', 'mnt')}
+    observed = {}
+    def match(probe, code=None, sig=None):
+        marker, local_pid = probe
+        result = tetragon_pair(lines(output), marker, fixture, base, code, sig)
+        if result:
+            process = result[0]['process']
+            observed[marker] = (process['pid'] == local_pid, {
+                name: process.get('ns', {}).get(name, {}).get('inum') == inode for name, inode in local_ns.items()})
+        return result
     with child(argv, base, 'tetragon', graceful=True) as proc:
         # Tetragon's default enrichment cache retries for up to 30 seconds.
         # The old two-second wait forgot late pairs and gave a false negative.
@@ -662,14 +784,15 @@ def tetragon_fixture(exe, package, base):
         except Exception:
             tetragon_diagnostics(base, proc)
             raise
-        p = subprocess.Popen([str(fixture), '--noprofile', '--norc', '-c', 'read -r fixture_line'], cwd=base,
+        marker = 'jarvis-run-' + uuid.uuid4().hex
+        p = subprocess.Popen([str(fixture), '--noprofile', '--norc', '-c', 'read -r fixture_line', marker], cwd=base,
                              env={'PATH': '/usr/bin:/bin', 'LANG': 'C'}, stdin=subprocess.PIPE,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             time.sleep(.25)
             p.send_signal(signal.SIGTERM)
             require(p.wait(timeout=5) == -signal.SIGTERM, 'signal fixture did not terminate')
-            require(eventually(lambda: match(p.pid, sig='SIGTERM'), 45), 'signal exit event missing')
+            require(eventually(lambda: match((marker, p.pid), sig='SIGTERM'), 45), 'signal exit event missing')
         except Exception:
             tetragon_diagnostics(base, proc)
             raise
@@ -685,6 +808,10 @@ def tetragon_fixture(exe, package, base):
                 if key in record:
                     require(record[key]['process']['binary'] == str(fixture), 'unrelated process escaped fixture filter')
     print('PASS Tetragon: stock WSL lifecycle, CWD, parent identity, exit 0/1/37/255, SIGTERM, scoped export', flush=True)
+    ns_counts = ', '.join(f'{name}={sum(ns[name] for _, ns in observed.values())}/{len(observed)}' for name in local_ns)
+    print(f'CHECK Tetragon namespace: {sum(not same for same, _ in observed.values())}/{len(observed)} host/local PID differences; inode matches {ns_counts}', flush=True)
+    require(len(observed) >= 6 and all(all(ns.values()) for _, ns in observed.values()), 'WSL distro namespace attribution is not qualified')
+    print('PASS Tetragon: exact WSL namespace attribution', flush=True)
 
 
 def main():
@@ -695,6 +822,7 @@ def main():
     parser.add_argument('--tetragon-root', action='store_true')
     parser.add_argument('--windows-image')
     parser.add_argument('--event-ids')
+    parser.add_argument('--security-record-id')
     args = parser.parse_args()
     windows = os.name == 'nt'
     require(platform.machine().lower() in ('amd64', 'x86_64'), 'x64 workstation required')
@@ -724,7 +852,7 @@ def main():
                 exe = unique_file(package, name + ('.exe' if windows else ''))
                 if component == 'otel':
                     if args.windows_image:
-                        windows_event_fixture(exe, root / component, args.windows_image, (args.event_ids or '').split(','))
+                        windows_event_fixture(exe, root / component, args.windows_image, (args.event_ids or '').split(','), args.security_record_id)
                     else:
                         otel_fixture(exe, root / component)
                 elif component == 'watchexec':
