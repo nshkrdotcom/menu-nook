@@ -265,7 +265,7 @@ function Start-NookDemo($Nook, $Enrollment) {
                 Write-Host "=== $(Split-Path $path -Leaf) ($((Get-Item -LiteralPath $path).Length) bytes) ==="
                 # Return startup diagnostics, never arbitrary captured evidence.
                 Get-Content -LiteralPath $path -Tail 80 | Where-Object {
-                    $_ -match 'jarvis_trace|error|failed|exception|crash|panic|cannot|could not|not found|denied|boot|pipe|^Usage:|^\*\* \('
+                    $_ -match 'error|failed|exception|crash|panic|cannot|could not|not found|denied|boot|pipe|^Usage:|^\*\* \('
                 } | ForEach-Object {
                     Write-Host ($_.Replace($Enrollment.Token, '[redacted]'))
                 }

@@ -8,8 +8,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
   def bind, do: GenServer.call(__MODULE__, :bind)
-  def current_format?, do: GenServer.call(__MODULE__, :current_format)
-  def instance, do: GenServer.call(__MODULE__, :instance)
+  def resume_collection, do: GenServer.call(__MODULE__, :resume_collection, 115_000)
   def clock(deadline), do: GenServer.call(__MODULE__, {:clock, deadline})
 
   def forget_preview(original),
@@ -26,25 +25,15 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
     # Finish queue shutdown before the Repo and its exclusive lock go away.
     Process.flag(:trap_exit, true)
 
-    lock =
-      if Map.get(config, :journal_format) do
-        {:ok, lock} = H.ProfileLock.open(config)
-        lock
-      end
+    1 = Map.fetch!(config, :journal_format)
+    {:ok, lock} = H.ProfileLock.open(config)
+    {:ok, opened} = H.JournalProfile.open(config)
+    owner = self()
 
     journal =
-      case Map.get(config, :journal_format) do
-        1 ->
-          {:ok, opened} = H.JournalProfile.open(config)
-          owner = self()
-
-          opened
-          |> Map.put(:expiry_clock, &__MODULE__.clock/1)
-          |> Map.put(:available_bytes, fn -> GenServer.call(owner, :available_bytes, 2_000) end)
-
-        nil ->
-          fixture_journal(config)
-      end
+      opened
+      |> Map.put(:expiry_clock, &__MODULE__.clock/1)
+      |> Map.put(:available_bytes, fn -> GenServer.call(owner, :available_bytes, 2_000) end)
 
     cap = :crypto.strong_rand_bytes(32)
 
@@ -82,21 +71,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
 
   defp initial_clock(_), do: nil
 
-  defp fixture_journal(config) do
-    case Map.get(config, :journal) do
-      nil ->
-        nil
-
-      value ->
-        {:ok, selected} = H.SettingsSnapshot.selected(config, value)
-        selected
-    end
-  end
-
   @impl true
-  def handle_call(:current_format, _, s), do: {:reply, Map.get(s.config, :journal_format) == 1, s}
-  def handle_call(:instance, _, s), do: {:reply, s.gate, s}
-
   def handle_call(:bind, {pid, _}, s) do
     cond do
       pid != Process.whereis(H.Collection) ->
@@ -124,7 +99,15 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
     end
   end
 
-  def handle_call(:available_bytes, _, %{lock: lock} = s) when not is_nil(lock) do
+  def handle_call(:resume_collection, {pid, _}, s) do
+    if pid == s.controller and is_nil(s.maintenance) and clock_closed?(s) do
+      {:reply, H.CollectionControl.resume(s.config), s}
+    else
+      {:reply, {:error, :maintenance_unavailable}, s}
+    end
+  end
+
+  def handle_call(:available_bytes, _, %{lock: lock} = s) do
     case H.ProfileLock.available(lock, s.config) do
       {:ok, _} = available -> {:reply, available, s}
       error -> {:stop, :profile_probe_failed, error, s}
@@ -320,18 +303,13 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
 
   defp wall, do: System.system_time(:microsecond)
   defp mono, do: System.monotonic_time(:microsecond)
-  defp clock_closed?(%{lock: nil}), do: false
   defp clock_closed?(%{maintenance: job}) when not is_nil(job), do: false
 
   defp clock_closed?(s),
     do:
-      (not H.CollectionControl.configured?(s.config) or H.CollectionControl.paused?(s.config)) and
-        match?(
-          %{phase: :closed, persistence_pending: false, storage_busy: false},
-          Jarvis.gate_health(s.gate)
-        )
-
-  defp read_guard(%{lock: nil}), do: {:error, :clock_uncertain}
+      match?(%{phase: :closed, persistence_pending: false, storage_busy: false, maintenance: false}, Jarvis.gate_health(s.gate)) and
+        Enum.all?(H.SourceManager.status(), fn {_, state} -> state == :closed end) and
+        H.CollectionControl.stopped?(s.config)
 
   defp read_guard(s) do
     with {:ok, bytes} <- H.PrivateFiles.read(s.config, s.config.guard_dir, "guard"),

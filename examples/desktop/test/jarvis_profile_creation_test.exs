@@ -5,12 +5,10 @@ defmodule NookDesktop.JarvisProfileCreationTest do
   alias Jarvis.Journal.Database
   alias NookDesktop.JarvisHost, as: H
 
-  if match?({:win32, _}, :os.type()) do
-    @profile_tags [live: true]
-    @moduletag reason:
-                 "Protected profile publication and restore require Windows ACLs and the signed NOOK_TEST_HELPER."
-  else
-    @profile_tags []
+  @profile_tags [live: true]
+  @moduletag reason: "Protected profile publication and restore require Windows ACLs and the signed NOOK_TEST_HELPER."
+  unless match?({:win32, _}, :os.type()) do
+    @moduletag skip: true
   end
 
   defp fixture(location \\ "profile") do
@@ -26,51 +24,30 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
       # Port owners are stopped before on_exit, but Windows can still be
       # releasing native helper handles. Retry only bounded filesystem errors.
-      attempts = if match?({:win32, _}, :os.type()), do: 50, else: 0
-      remove_fixture!(dir, attempts)
+      remove_fixture!(dir, 50)
     end)
 
     guard = root <> ".guard"
 
-    helper =
-      case :os.type() do
-        {:win32, _} ->
-          for path <- [root, guard] do
-            File.mkdir!(path)
+    for path <- [root, guard] do
+      File.mkdir!(path)
 
-            {_, 0} =
-              System.cmd("icacls", [
-                path,
-                "/inheritance:r",
-                "/grant:r",
-                System.fetch_env!("USERNAME") <> ":(OI)(CI)F"
-              ])
-          end
+      {_, 0} = System.cmd("icacls", [path, "/inheritance:r", "/grant:r", System.fetch_env!("USERNAME") <> ":(OI)(CI)F"])
+    end
 
-          System.fetch_env!("NOOK_TEST_HELPER")
-
-        _ ->
-          for path <- [root, guard] do
-            File.mkdir!(path)
-            File.chmod!(path, 0o700)
-          end
-
-          nil
-      end
+    helper = System.fetch_env!("NOOK_TEST_HELPER")
 
     for name <- ~w(settings delivery jobs backups) do
       path = Path.join(root, name)
       File.mkdir!(path)
-      if is_nil(helper), do: File.chmod!(path, 0o700)
     end
 
     profile = Path.join(root, "profile.json")
     File.write!(profile, "{}")
-    if is_nil(helper), do: File.chmod!(profile, 0o600)
 
     JournalProfile.configured(
       %{dir: root, helper: helper, model: nil, models: [], qualified_models: []},
-      %{"continuous_sources" => [ %{"kind" => "ubuntu-files", "id" => H.id(), "binding" => H.id(), "target" => %{"environment" => "wsl", "distribution" => "fixture", "root" => "/home/fixture/project"}} ]}
+      %{"continuous_sources" => [ %{"kind" => "windows-files", "id" => H.id(), "binding" => H.id(), "target" => %{"environment" => "windows", "root" => root}} ]}
     )
   end
 
@@ -89,9 +66,35 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     end
   end
 
+  @tag timeout: 30_000
+  unless System.get_env("NOOK_TEST_HELPER") do
+    @tag skip: true
+  end
+  test "invalid durable intent fences the real protected profile and denies maintenance" do
+    config = paused_fixture()
+    marker = Path.join(config.dir, "guest-collection.paused")
+    File.write!(marker, "incomplete", [:sync])
+    start_supervised!({H.Supervisor, config})
+
+    assert %{phase: :closed, maintenance_ready: false, pause_intent: :invalid} = H.Collection.status()
+    assert {:error, :pause_intent_failed} = H.Collection.pause()
+    assert %{phase: :closed, maintenance_ready: false} = H.Collection.status()
+    assert {:ok, session} = H.Session.open()
+    assert {:error, :maintenance_unavailable} = H.Session.limits_review(session.token)
+
+    # Only the malformed marker in this disposable test profile is removed.
+    File.rm!(marker)
+    assert :ok = H.Collection.pause()
+    assert %{phase: :closed, maintenance_ready: true, pause_intent: :paused} = H.Collection.status()
+    assert {:error, :unauthenticated} = H.Session.get(session.token)
+    assert {:ok, next} = H.Session.open()
+    assert {:ok, %{revision: 1}} = H.Session.limits_review(next.token)
+  end
+
   @tag @profile_tags
   test "expiry confirmation binds one session and advances the protected floor" do
-    config = fixture()
+    config = paused_fixture()
+    start_supervised!({H.SourceManager, config})
     start_supervised!({H.ProfileOwner, config})
     session = start_supervised!({H.Session, activity: self()})
     assert {:ok, first} = NookDesktop.ControlFixture.desktop(session)
@@ -111,7 +114,8 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
   @tag @profile_tags
   test "stopped settings confirmation is session-bound and reopens the selected revision" do
-    config = fixture()
+    config = paused_fixture()
+    start_supervised!({H.SourceManager, config})
     owner = start_supervised!({H.ProfileOwner, config}, restart: :temporary)
     session = start_supervised!({H.Session, activity: self()})
     assert {:ok, first} = NookDesktop.ControlFixture.desktop(session)
@@ -126,6 +130,12 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     assert_receive {:DOWN, ^ref, :process, ^owner, :normal}, 10_000
     assert {:ok, %{revision: 2, limits: ^changed} = p} = JournalProfile.open(config)
     assert :ok = Database.close(p.db)
+  end
+
+  defp paused_fixture do
+    config = fixture()
+    File.write!(Path.join(config.dir, "guest-collection.paused"), "paused", [:sync])
+    config
   end
 
   defp guest_fixture do
@@ -144,7 +154,6 @@ defmodule NookDesktop.JarvisProfileCreationTest do
         ] do
       path = Path.join(config.dir, name)
       File.write!(path, contents)
-      if is_nil(config.helper), do: File.chmod!(path, 0o600)
     end
 
     JournalProfile.configured(config, settings)
@@ -153,10 +162,10 @@ defmodule NookDesktop.JarvisProfileCreationTest do
   @tag @profile_tags
   test "fresh guest provisioning creates the Journal while collection is paused" do
     config = guest_fixture()
-    assert H.CollectionControl.paused?(config)
+    assert H.CollectionControl.intent(config) == :paused
     assert {:ok, opened} = JournalProfile.open(config)
     assert :ok = Database.close(opened.db)
-    assert H.CollectionControl.paused?(config)
+    assert H.CollectionControl.intent(config) == :paused
     assert {:ok, reopened} = JournalProfile.open(config)
     assert reopened.profile == opened.profile
     assert :ok = Database.close(reopened.db)
@@ -250,7 +259,8 @@ defmodule NookDesktop.JarvisProfileCreationTest do
   @tag timeout: 90_000
   @tag @profile_tags
   test "only a fresh stopped review can retire the selected managed backup" do
-    config = fixture()
+    config = paused_fixture()
+    start_supervised!({H.SourceManager, config})
     start_supervised!({H.ProfileOwner, config})
     session = start_supervised!({H.Session, activity: self()})
     assert {:ok, first} = NookDesktop.ControlFixture.desktop(session)
@@ -296,7 +306,6 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     id = H.id()
     stage = H.Backup.staging_path(config, p, id)
     File.mkdir!(stage)
-    if is_nil(config.helper), do: File.chmod!(stage, 0o700)
     partial = Path.join(stage, "journal.sqlite3")
     File.write!(partial, "abc")
     File.write!(Path.join(stage, "settings.json.pending"), "d")

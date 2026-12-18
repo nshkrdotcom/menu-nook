@@ -224,10 +224,7 @@ defmodule NookDesktop.JarvisHost.Session do
       actor = Base.encode16(:crypto.hash(:sha256, token), case: :lower)
       nonce = H.id()
 
-      message =
-        view_request(handle, actor, nonce)
-
-      id = :gen_server.send_request(s.gate, message)
+      id = Jarvis.request_owner(s.gate, handle, actor, nonce)
 
       pending = %{
         from: from,
@@ -345,41 +342,6 @@ defmodule NookDesktop.JarvisHost.Session do
        do: Plug.Crypto.secure_compare(expected, token)
 
   defp valid?(_, _), do: false
-
-  defp view_request({:collection, scope}, _actor, _nonce), do: {:collection, scope}
-
-  defp view_request({:working, scope}, _actor, _nonce) do
-    {:current_work, scope}
-  end
-
-  defp view_request({kind, scope, request}, actor, _nonce) when kind in [:timeline, :corpus] do
-    {kind, scope, Map.put(request, :actor, actor)}
-  end
-
-  defp view_request({kind, scope, question}, actor, nonce)
-       when kind in [:semantic_answer, :synthesize_answer] do
-    {kind, scope, question, actor, nonce}
-  end
-
-  defp view_request({:correct_task, _, _, _, _} = handle, _actor, _nonce) do
-    handle
-  end
-
-  defp view_request({:select_memory, _, _, _, _} = handle, _actor, _nonce) do
-    handle
-  end
-
-  defp view_request({:resume_task, _, _, _, _} = handle, _actor, _nonce) do
-    handle
-  end
-
-  defp view_request({:answer, _, _} = handle, _actor, _nonce) do
-    handle
-  end
-
-  defp view_request(handle, _actor, _nonce) do
-    {:view, handle}
-  end
 
   defp observe_controller(frame, gate, pid, s) do
     if is_nil(frame) or frame.state in [:locked, :stopping, :arming] do

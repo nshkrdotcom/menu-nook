@@ -41,11 +41,12 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
 
   defp collection_card(status) do
     {label, tone, note} = cond do
-      status.host_paused -> {"Maintenance", "neutral", "Journal admission is paused."}
-      status.phase == :armed -> {"Collection active", "good", "Upstream source workers operate under BEAM authority."}
+      status.host_paused and Map.get(status, :maintenance_ready, false) -> {"Maintenance ready", "neutral", "Admission is fenced, workers are closed and guest producer stop was confirmed."}
+      status.host_paused -> {"Pause requested", "attention", "Durable intent, writer drain or guest shutdown is not yet confirmed. Maintenance is unavailable."}
+      status.phase == :armed -> {"Admission armed", "neutral", "Source workers may be opening or unavailable. Watch registration and startup coverage are best effort, not confirmed by an active unit."}
       true -> {"Collection unavailable", "attention", "No active admission authority."}
     end
-    ["<section class='overview-card'><h2>Collection</h2>", state(label, tone), "<p>", e(note), "</p></section>"]
+    ["<section class='overview-card'><h2>Collection</h2>", state(label, tone), "<p>", e(note), "</p><p class='muted'>Guest units (last observed transition): ", e(to_string(Map.get(status, :guest_state, :unknown))), "</p></section>"]
   end
 
   defp intelligence_card(status) do

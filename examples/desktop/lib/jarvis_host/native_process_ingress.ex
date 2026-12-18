@@ -11,20 +11,12 @@ defmodule NookDesktop.JarvisHost.NativeProcessIngress do
   def open(%{"id" => id, "kind" => kind}, %{dir: dir} = config)
       when kind in ~w(windows-processes ubuntu-processes) do
     selector = "publication-" <> id
-    with {:ok, path} <- H.PrivateFiles.path(dir, selector) do
-      if H.PrivateFiles.absent?(path) do
-        key = H.id() <> H.id()
-        bytes = JSON.encode!(%{"id" => id, "kind" => kind, "key" => key})
-        with :ok <- H.PrivateFiles.write(config, dir, selector, bytes), do: {:ok, key}
-      else
-        with {:ok, bytes} <- H.PrivateFiles.read(config, dir, selector),
-             {:ok, %{"id" => ^id, "kind" => ^kind, "key" => key} = doc} <- JSON.decode(bytes),
-             true <- map_size(doc) == 3 and is_binary(key) and Regex.match?(~r/\A[0-9a-f]{64}\z/, key) do
-          {:ok, key}
-        else
-          _ -> {:error, :unavailable}
-        end
-      end
+    with {:ok, bytes} <- H.PrivateFiles.read(config, dir, selector),
+         {:ok, %{"id" => ^id, "kind" => ^kind, "key" => key} = doc} <- JSON.decode(bytes),
+         true <- map_size(doc) == 3 and is_binary(key) and Regex.match?(~r/\A[0-9a-f]{64}\z/, key) do
+      {:ok, key}
+    else
+      _ -> {:error, :unavailable}
     end
   end
 

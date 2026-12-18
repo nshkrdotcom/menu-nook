@@ -9,8 +9,8 @@ defmodule NookDesktop.JarvisHost.SourceManager do
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
   def delegate(gate, key), do: GenServer.call(__MODULE__, {:delegate, gate, key})
 
-  def activate(gate), do: GenServer.cast(__MODULE__, {:activate, self(), gate})
-  def deactivate, do: GenServer.cast(__MODULE__, {:deactivate, self()})
+  def activate(gate), do: GenServer.call(__MODULE__, {:activate, gate}, 30_000)
+  def deactivate, do: GenServer.call(__MODULE__, :deactivate, 30_000)
 
   def targets, do: GenServer.call(__MODULE__, :targets)
   def status, do: GenServer.call(__MODULE__, :status)
@@ -36,7 +36,7 @@ defmodule NookDesktop.JarvisHost.SourceManager do
   def handle_call({:delegate, gate, {scope, source, stream} = key}, {pid, _}, s) do
     active = match?(%{pid: ^pid}, s.workers[key]) and s.gate == gate
 
-    if Map.has_key?(s.grants, key) and active and gate == H.ProfileOwner.instance() do
+    if Map.has_key?(s.grants, key) and active do
       {:reply, Jarvis.delegate_source(gate, pid, scope, source, stream), s}
     else
       {:reply, {:error, :denied}, s}
@@ -76,19 +76,18 @@ defmodule NookDesktop.JarvisHost.SourceManager do
      end), s}
   end
 
-  @impl true
-  def handle_cast({:activate, pid, gate}, s) do
-    if pid == Process.whereis(H.Collection) and gate == H.ProfileOwner.instance() do
+  def handle_call({:activate, gate}, {pid, _}, s) do
+    if pid == Process.whereis(H.Collection) do
       s = stop_all(s)
       s = %{s | gate: gate, controller: pid, controller_ref: Process.monitor(pid)}
-      {:noreply, Enum.reduce(Map.keys(s.sources), s, &start_worker/2)}
+      {:reply, :ok, Enum.reduce(Map.keys(s.sources), s, &start_worker/2)}
     else
-      {:noreply, s}
+      {:reply, {:error, :denied}, s}
     end
   end
 
-  def handle_cast({:deactivate, pid}, s) do
-    {:noreply, if(pid == Process.whereis(H.Collection), do: stop_all(s), else: s)}
+  def handle_call(:deactivate, {pid, _}, s) do
+    if pid == Process.whereis(H.Collection), do: {:reply, :ok, stop_all(s)}, else: {:reply, {:error, :denied}, s}
   end
 
   @impl true
@@ -129,9 +128,13 @@ defmodule NookDesktop.JarvisHost.SourceManager do
 
   defp stop_all(s) do
     for {_, w} <- s.workers do
+      # DynamicSupervisor waits for actual child termination. A worker may
+      # already have died before its DOWN is processed; either case is closed.
+      case DynamicSupervisor.terminate_child(H.SourceSupervisor, w.pid) do
+        :ok -> :ok
+        {:error, :not_found} -> false = Process.alive?(w.pid)
+      end
       Process.demonitor(w.ref, [:flush])
-      # Termination is outside acquisition; Gate has already revoked leases.
-      Process.exit(w.pid, :shutdown)
     end
 
     Enum.each(s.retry, fn {_, timer} -> Process.cancel_timer(timer) end)

@@ -195,6 +195,12 @@ defmodule NookDesktop.JarvisHost.Console do
       {"pause", {:error, :guest_pause_failed}} ->
         respond(conn, 503, "<p>Maintenance requested, but the pause marker or guest producer shutdown could not be confirmed. Check maintenance and guest service state before continuing.</p><p><a href='/jarvis'>Refresh Jarvis</a></p>")
 
+      {"pause", {:error, :pause_intent_failed}} ->
+        respond(conn, 503, "<p>Admission was fenced, but durable pause intent was not confirmed. Do not restart or perform maintenance until the protected pause can be persisted.</p><p><a href='/jarvis'>Refresh Jarvis</a></p>")
+
+      {"resume", {:error, reason}} ->
+        respond(conn, 503, ["<p>Resume not confirmed: ", e(reason_label(reason)), ". Check collection state before continuing.</p><p><a href='/jarvis'>Refresh Jarvis</a></p>"])
+
       {"pause", _} ->
         respond(conn, 503, "<p>Maintenance could not be confirmed. Check the current collection state before retrying.</p><p><a href='/jarvis'>Refresh Jarvis</a></p>")
 
@@ -918,11 +924,12 @@ defmodule NookDesktop.JarvisHost.Console do
       "><summary>Storage and maintenance</summary><p>",
       e(intake_summary(status)),
       "</p>",
-      if(status.host_paused,
-        do: ordinary_form(session, nil, "resume", "", "Finish maintenance"),
-        else: ordinary_form(session, nil, "pause", "", "Stop for maintenance")
-      ),
-      if(status.host_paused, do: maintenance_forms(session), else: []),
+      cond do
+        Map.get(status, :maintenance_ready, false) -> ordinary_form(session, nil, "resume", "", "Finish maintenance")
+        status.host_paused -> ordinary_form(session, nil, "pause", "", "Retry confirmed pause")
+        true -> ordinary_form(session, nil, "pause", "", "Stop for maintenance")
+      end,
+      if(Map.get(status, :maintenance_ready, false), do: maintenance_forms(session), else: []),
       "</details>"
     ]
 

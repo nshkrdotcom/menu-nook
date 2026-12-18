@@ -62,9 +62,17 @@ defmodule NookDesktop.MixProject do
     [
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url},
-      files: ~w(lib config priv assets mix.exs README.md LICENSE CHANGELOG.md)
+      files: package_files(Mix.target())
     ]
   end
+
+  defp package_files(:generic) do
+    source_paths(:generic) ++
+      ~w(config assets mix.exs README.md LICENSE CHANGELOG.md) ++
+      ~w(priv/static/apple-touch-icon.png priv/static/dashboard.css priv/static/favicon.ico priv/static/favicon.svg)
+  end
+
+  defp package_files(:host), do: ~w(lib config priv assets mix.exs README.md LICENSE CHANGELOG.md)
 
   defp docs do
     [

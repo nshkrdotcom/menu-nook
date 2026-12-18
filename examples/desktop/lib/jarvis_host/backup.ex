@@ -39,7 +39,7 @@ defmodule NookDesktop.JarvisHost.Backup do
     stage = staging_path(c, p, id)
     destination = Path.join(root, id)
 
-    with :ok <- protected(c, root), :ok <- File.mkdir(stage), :ok <- protect_dir(stage) do
+    with :ok <- protected(c, root), :ok <- File.mkdir(stage) do
       result =
         try do
           db = Path.join(stage, "journal.sqlite3")
@@ -540,7 +540,7 @@ defmodule NookDesktop.JarvisHost.Backup do
       end
 
     true = hashes != []
-    helper = if c.helper, do: file_hash(c.helper), else: {:ok, "fixture"}
+    helper = file_hash(c.helper)
 
     with {:ok, native} <- helper,
          do: {:ok, hash(:erlang.term_to_binary({hashes, native}, [:deterministic]))}
@@ -604,24 +604,10 @@ defmodule NookDesktop.JarvisHost.Backup do
     end)
   end
 
-  defp protect_dir(path),
-    do: if(match?({:win32, _}, :os.type()), do: :ok, else: File.chmod(path, 0o700))
-
   defp protected(c, root) do
-    if match?({:win32, _}, :os.type()) do
-      case H.Process.run(c.helper, ["--profile-check", root], timeout: 3_000) do
-        {:ok, "OK"} -> :ok
-        _ -> {:error, :unsafe_directory}
-      end
-    else
-      import Bitwise, only: [band: 2]
-
-      with {:ok, %{type: :directory, mode: mode}} <- File.lstat(root),
-           true <- band(mode, 0o077) == 0 do
-        :ok
-      else
-        _ -> {:error, :unsafe_directory}
-      end
+    case H.Process.run(c.helper, ["--profile-check", root], timeout: 3_000) do
+      {:ok, "OK"} -> :ok
+      _ -> {:error, :unsafe_directory}
     end
   end
 

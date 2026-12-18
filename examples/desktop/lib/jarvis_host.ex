@@ -1,7 +1,6 @@
 defmodule NookDesktop.JarvisHost do
   @moduledoc "Opt-in private profile and BEAM collection supervisor."
   require Logger
-  import Bitwise, only: [band: 2]
 
   def configuration do
     installed_config()
@@ -102,17 +101,9 @@ defmodule NookDesktop.JarvisHost do
   end
 
   defp check_installation(path, helper, dir) do
-    if match?({:win32, _}, :os.type()) do
-      unless Path.basename(path) == "jarvis.sqlite3" and is_binary(helper) and
-               __MODULE__.Process.run(helper, ["--profile-check", dir]) == {:ok, "OK"},
-             do: raise("Jarvis private profile validation failed")
-    else
-      unless match?(
-               {:ok, %{type: :directory, mode: mode}} when band(mode, 0o077) == 0,
-               File.lstat(dir)
-             ),
-             do: raise("Jarvis profile directory must be owner-only")
-    end
+    unless match?({:win32, _}, :os.type()) and Path.basename(path) == "jarvis.sqlite3" and
+             is_binary(helper) and __MODULE__.Process.run(helper, ["--profile-check", dir]) == {:ok, "OK"},
+           do: raise("Jarvis private profile validation failed")
   end
 end
 
