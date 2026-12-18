@@ -31,7 +31,7 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     Process.monitor(opts.manager)
     Process.monitor(opts.gate)
     send(self(), :open)
-    {:ok, Map.merge(opts, %{lease: nil, cursor: nil, adapter_state: nil})}
+    {:ok, Map.merge(opts, %{lease: nil, cursor: nil, adapter_state: nil, process_key: nil, claim: nil})}
   end
 
   @impl true
@@ -39,11 +39,24 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     status(s, :opening)
 
     with {:ok, token} <- H.SourceManager.delegate(s.gate, s.key),
-         {:ok, lease, cursor} <- Jarvis.open_source(s.gate, token),
-         adapter = s.source.adapter,
-         {:ok, adapter_state} <- adapter.init(s.source, s.key, cursor) do
-      send(self(), :read)
-      {:noreply, %{s | lease: lease, cursor: cursor, adapter_state: adapter_state}}
+         {:ok, lease, cursor} <- Jarvis.open_source(s.gate, token) do
+      if elem(s.key, 2) in ~w(windows-processes ubuntu-processes) do
+        case H.NativeProcessIngress.open(s.source.selection, s.source.config) do
+          {:ok, key} ->
+            status(s, :idle)
+            {:noreply, %{s | lease: lease, cursor: cursor, process_key: key}}
+          _ -> {:stop, :normal, s}
+        end
+      else
+        case s.source.adapter.init(s.source, s.key, cursor) do
+          {:ok, adapter_state} ->
+            send(self(), :read)
+            {:noreply, %{s | lease: lease, cursor: cursor, adapter_state: adapter_state}}
+          error ->
+            H.DesktopTrace.source(s.key, error)
+            {:stop, :normal, s}
+        end
+      end
     else
       {:error, :busy} ->
         H.DesktopTrace.source(s.key, {:error, :busy})
@@ -77,8 +90,85 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     end
   end
 
+  def handle_info({:process_expired, ref}, %{claim: %{ref: ref}} = s), do: {:noreply, release_claim(s)}
+  def handle_info({:process_expired, _}, s), do: {:noreply, s}
+  def handle_info({:DOWN, mon, :process, pid, _}, %{claim: %{monitor: mon, owner: pid}} = s),
+    do: {:noreply, release_claim(s)}
   def handle_info({:DOWN, _, :process, _, _}, s), do: {:stop, :normal, s}
   def handle_info(_, s), do: {:noreply, s}
+
+  # A single HTTP request claims a source's bounded read credit before its body
+  # is consumed. OTel retains unacknowledged data; this path has no second queue.
+  @impl true
+  def handle_call({:process_claim, key}, {pid, _}, %{process_key: expected, claim: nil} = s)
+      when is_binary(expected) and is_binary(key) and byte_size(key) == 64 do
+    if :crypto.hash_equals(key, expected) do
+      case Jarvis.reserve_page(s.gate, s.lease, s.spec) do
+        {:ok, ticket} ->
+          case Jarvis.begin_read(s.gate, ticket) do
+            :ok ->
+              ref = make_ref()
+              mon = Process.monitor(pid)
+              Process.send_after(self(), {:process_expired, ref}, 4_000)
+              status(s, :reading)
+              {:reply, {:ok, ref}, %{s | claim: %{ref: ref, owner: pid, monitor: mon, ticket: ticket}}}
+            error ->
+              Jarvis.release_page(s.gate, ticket)
+              {:reply, error, s}
+          end
+        error -> {:reply, error, s}
+      end
+    else
+      {:reply, {:error, :denied}, s}
+    end
+  end
+  def handle_call({:process_claim, _}, _, s), do: {:reply, {:error, :busy}, s}
+
+  def handle_call({:process_deliver, ref, body}, {pid, _}, %{claim: %{ref: ref, owner: pid, ticket: ticket}} = s) do
+    result =
+      with {:ok, events} <- H.NativeProcess.decode(body, s.source.selection, s.spec.items) do
+        case events do
+          [] -> {:filtered, s.cursor}
+          _ -> commit_process(s, ticket, events)
+        end
+      end
+    next = release_claim(s)
+    case result do
+      {:filtered, cursor} ->
+        {:reply, :committed, %{next | cursor: cursor}}
+      {:ok, cursor} ->
+        status(s, :committed)
+        {:reply, :committed, %{next | cursor: cursor}}
+      _ ->
+        # Reopen the durable frontier on any uncertain commit. A response lost
+        # after commit will replay with the same native identity, not a new original.
+        status(s, :unavailable)
+        {:stop, :normal, {:error, :unavailable}, next}
+    end
+  end
+  def handle_call({:process_deliver, _, _}, _, s), do: {:reply, {:error, :denied}, s}
+
+  @impl true
+  def handle_cast({:process_release, ref, pid}, %{claim: %{ref: ref, owner: pid}} = s),
+    do: {:noreply, release_claim(s)}
+  def handle_cast(_, s), do: {:noreply, s}
+
+  defp release_claim(%{claim: claim} = s) do
+    Process.demonitor(claim.monitor, [:flush])
+    Jarvis.release_page(s.gate, claim.ticket)
+    status(s, :idle)
+    %{s | claim: nil}
+  end
+
+  defp commit_process(s, ticket, events) do
+    with {:ok, bytes} <- H.WorkstationPage.encode_many(s.key, s.spec, s.cursor, events, "source_utc"),
+         {:ok, page} <- H.RetainedPage.decode(bytes, s.key, s.spec),
+         {:ok, receipt} <- Jarvis.admit(s.gate, ticket, page.first, page.previous, page.following, page.items),
+         {:ok, cursor} <- Jarvis.Contracts.RetainedReceipt.advance(receipt, page, s.cursor) do
+      H.DesktopTrace.source(s.key, {:page, length(page.items)})
+      {:ok, cursor}
+    end
+  end
 
   defp read(s, ticket) do
     case Jarvis.begin_read(s.gate, ticket) do

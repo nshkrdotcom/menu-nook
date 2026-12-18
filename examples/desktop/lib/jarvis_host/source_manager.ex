@@ -17,6 +17,7 @@ defmodule NookDesktop.JarvisHost.SourceManager do
   def guest_health, do: GenServer.call(__MODULE__, :guest_health)
   def editor_authority(id), do: GenServer.call(__MODULE__, {:editor_authority, id})
   def editor_reader(id), do: GenServer.call(__MODULE__, {:editor_reader, id})
+  def process_worker(id), do: GenServer.call(__MODULE__, {:process_worker, id})
 
   @impl true
   def init(config) do
@@ -68,12 +69,23 @@ defmodule NookDesktop.JarvisHost.SourceManager do
     {:reply, result, s}
   end
 
+  def handle_call({:process_worker, id}, _, s) do
+    s = expire(s)
+    result = Enum.find_value(~w(windows-processes ubuntu-processes), {:error, :unavailable}, fn kind ->
+      case s.workers[{"desktop", id, kind}] do
+        %{pid: pid} -> {:ok, pid}
+        _ -> nil
+      end
+    end)
+    {:reply, result, s}
+  end
+
   def handle_call(:targets, _, s) do
     targets =
       for {key, %{selection: %{"target" => target} = selection} = source} <- s.sources,
           is_map(target),
           into: %{},
-          do: {key, Map.put(Map.take(target, ~w(distribution root origin application)), "collection_mode",
+          do: {key, Map.put(Map.take(target, ~w(distribution root origin application account project_root)), "collection_mode",
             if(selection["kind"] == "ubuntu-files",
               do: H.GuestFiles.mode(selection, source.config), else: :host))}
 

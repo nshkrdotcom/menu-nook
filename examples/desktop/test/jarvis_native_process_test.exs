@@ -1,0 +1,105 @@
+defmodule NookDesktop.JarvisNativeProcessTest do
+  use ExUnit.Case, async: true
+  alias NookDesktop.JarvisHost, as: H
+  alias Jarvis.Contracts.EvidenceIdentity
+
+  @id String.duplicate("a", 32)
+  @binding String.duplicate("b", 32)
+  @sid "S-1-5-21-1-2-3-1001"
+  @guid "{12345678-1234-1234-1234-123456789abc}"
+  @time "2026-12-17T22:00:00.1234567Z"
+  @win %{"kind" => "windows-processes", "id" => @id, "binding" => @binding,
+    "target" => %{"environment" => "windows", "account" => "TEST\\Owner", "sid" => @sid, "project_root" => "C:/projects"}}
+  @linux %{"kind" => "ubuntu-processes", "id" => @id, "binding" => @binding,
+    "target" => %{"environment" => "wsl", "distribution" => "ubuntu26-dev", "uid" => 1000, "root" => "/home/home/projects"}}
+  @attrs %{"jarvis.distribution" => "ubuntu26-dev", "jarvis.boot_id" => "01234567-0123-0123-0123-0123456789ab",
+    "jarvis.pid_namespace" => 401, "jarvis.mount_namespace" => 402}
+
+  defp xml(event, fields, channel \\ "Microsoft-Windows-Sysmon/Operational", provider \\ "Microsoft-Windows-Sysmon") do
+    data = Enum.map_join(fields, "", fn {k, v} -> "<Data Name='#{k}'>#{v}</Data>" end)
+    """
+    <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>
+    <Provider Name='#{provider}'/><EventID>#{event}</EventID><EventRecordID>#{event + 100}</EventRecordID>
+    <TimeCreated SystemTime='#{@time}'/><Channel>#{channel}</Channel><Computer>fixture</Computer>
+    </System><EventData>#{data}</EventData></Event>
+    """
+  end
+
+  defp sysmon(overrides \\ %{}) do
+    xml(1, Map.merge(%{"User" => "test\\owner", "Image" => "C:\\Tools\\git.exe", "CurrentDirectory" => "C:\\projects\\Repo",
+      "ProcessId" => "42", "ProcessGuid" => @guid, "CommandLine" => "private-marker"}, overrides))
+  end
+
+  defp packet(bodies, attrs \\ %{}) do
+    attributes = for {k, v} <- attrs, do: %{"key" => k, "value" => if(is_integer(v), do: %{"intValue" => Integer.to_string(v)}, else: %{"stringValue" => v})}
+    records = for body <- bodies, do: %{"body" => %{"stringValue" => body}}
+    JSON.encode!(%{"resourceLogs" => [%{"resource" => %{"attributes" => attributes}, "scopeLogs" => [%{"logRecords" => records}]}]})
+  end
+
+  defp linux(op, extra \\ %{}, overrides \\ %{}) do
+    process = Map.merge(%{"uid" => 1000, "pid" => 999, "exec_id" => "native-execution", "parent_exec_id" => "parent",
+      "binary" => "/usr/bin/git", "cwd" => "/home/home/projects/repo", "arguments" => "private-marker",
+      "ns" => %{"pid" => %{"inum" => 401}, "mnt" => %{"inum" => 402}}}, overrides)
+    JSON.encode!(%{"time" => @time, op => Map.merge(%{"process" => process}, extra)})
+  end
+
+  test "Sysmon and audit originals are independently scoped and sanitized" do
+    assert H.WorkstationTarget.valid?(@win["kind"], @win["target"])
+    assert {:ok, [start]} = H.NativeProcess.decode(packet([sysmon()]), @win, 4)
+    assert %{"operation" => "start", "directory" => "Repo", "executable" => "git.exe", "pid" => 42} = start["fields"]
+    refute JSON.encode!(start) =~ "private-marker"
+    assert {:ok, []} = H.NativeProcess.decode(packet([sysmon(%{"User" => "test\\other"})]), @win, 4)
+    assert {:ok, [outside]} = H.NativeProcess.decode(packet([sysmon(%{"CurrentDirectory" => "C:/projects-other"})]), @win, 4)
+    refute Map.has_key?(outside["fields"], "directory")
+    ending = xml(5, %{"User" => "test\\owner", "Image" => "C:/Tools/git.exe", "ProcessId" => "42", "ProcessGuid" => @guid})
+    assert {:ok, [stop]} = H.NativeProcess.decode(packet([ending]), @win, 4)
+    assert stop["fields"]["execution"] == start["fields"]["execution"]
+    refute Map.has_key?(stop["fields"], "exit_code")
+    audit = xml(4689, %{"SubjectUserSid" => @sid, "ProcessName" => "C:/Tools/git.exe", "ProcessId" => "0x2a", "Status" => "0x25"}, "Security", "Microsoft-Windows-Security-Auditing")
+    assert {:ok, [status]} = H.NativeProcess.decode(packet([audit]), @win, 4)
+    assert %{"operation" => "exit_status", "exit_code" => 37, "pid" => 42} = status["fields"]
+    refute Map.has_key?(status["fields"], "execution")
+    assert status["fields"]["image"] == start["fields"]["image"]
+    assert {:error, _} = H.NativeProcess.native_xml("<!DOCTYPE Event [<!ENTITY x SYSTEM 'file:///secret'>]>" <> sysmon())
+    assert {:error, _} = H.NativeProcess.decode(packet(List.duplicate(sysmon(), 5)), @win, 4)
+  end
+
+  test "Tetragon requires the enrolled uid, root and independent namespace evidence" do
+    assert H.WorkstationTarget.valid?(@linux["kind"], @linux["target"])
+    assert {:ok, [start]} = H.NativeProcess.decode(packet([linux("process_exec")], @attrs), @linux, 4)
+    assert %{"platform" => "wsl", "operation" => "start", "directory" => "repo"} = start["fields"]
+    refute JSON.encode!(start) =~ "private-marker"
+    assert {:ok, [exit]} = H.NativeProcess.decode(packet([linux("process_exit", %{"status" => 37})], @attrs), @linux, 4)
+    assert exit["fields"]["exit_code"] == 37
+    assert exit["fields"]["execution"] == start["fields"]["execution"]
+    assert {:ok, [zero]} = H.NativeProcess.decode(packet([linux("process_exit")], @attrs), @linux, 4)
+    assert zero["fields"]["exit_code"] == 0
+    assert {:ok, [signal]} = H.NativeProcess.decode(packet([linux("process_exit", %{"signal" => "SIGTERM", "status" => 15})], @attrs), @linux, 4)
+    assert signal["fields"]["signal"] == "SIGTERM"
+    refute Map.has_key?(signal["fields"], "exit_code")
+    for overrides <- [%{"uid" => 0}, %{"cwd" => "/home/home/projects-other"}, %{"ns" => %{}}, %{"cwd" => "/home/home/projects/../private"}] do
+      assert {:ok, []} = H.NativeProcess.decode(packet([linux("process_exec", %{}, overrides)], @attrs), @linux, 4)
+    end
+  end
+
+  test "native originals retain identity at a different delivery position" do
+    {[d], grants, _} = H.ContinuousSources.enrollment([@win])
+    spec = grants[d.stream].capture
+    assert {:ok, events} = H.NativeProcess.decode(packet([sysmon()]), @win, 4)
+    first = %{generation: 1, next_seq: 1, checkpoint: nil}
+    next = %{generation: 2, next_seq: 10, checkpoint: <<0::256>>}
+    assert {:ok, a} = H.WorkstationPage.encode_many(d.stream, spec, first, events, "source_utc")
+    assert {:ok, b} = H.WorkstationPage.encode_many(d.stream, spec, next, events, "source_utc")
+    assert {:ok, %{items: [original], first: 1}} = H.RetainedPage.decode(a, d.stream, spec)
+    assert {:ok, %{items: [^original], first: 10}} = H.RetainedPage.decode(b, d.stream, spec)
+    assert {:ok, _} = EvidenceIdentity.item(<<1::256>>, "desktop", @id, original)
+  end
+
+  test "untrusted HTTP requests cannot reach the native process worker" do
+    endpoint = "/jarvis/otlp/#{@id}/v1/logs"
+    conn = Plug.Test.conn(:post, endpoint, "private-marker") |> H.NativeProcessIngress.call([])
+    assert conn.status == 403 and conn.halted
+    conn = Plug.Test.conn(:get, endpoint) |> H.NativeProcessIngress.call([])
+    assert conn.status == 403 and conn.halted
+  end
+end

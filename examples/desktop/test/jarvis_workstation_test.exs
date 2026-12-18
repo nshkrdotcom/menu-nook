@@ -287,17 +287,6 @@ defmodule NookDesktop.JarvisWorkstationTest do
     assert Map.keys(fields) |> Enum.sort() == ~w(branch dirty head)
   end
 
-  test "Windows project grants match descendants but reject siblings and ambiguous paths" do
-    root = "C:/Users/Home/projects"
-    assert H.WorkstationPublisher.powershell_scope?(root, "c:/users/home/projects")
-    assert H.WorkstationPublisher.powershell_scope?(root, "C:/Users/Home/projects/repo/src")
-    for path <- ["C:/Users/Home/projects-other", "C:/Users/Home/projects/../private",
-                 "C:/Users/Home/projects/repo:stream", "C:/Users/Home/projects/foo.",
-                 "C:/Users/Home/projects//repo", "D:/Users/Home/projects", "repo"] do
-      refute H.WorkstationPublisher.powershell_scope?(root, path)
-    end
-  end
-
   test "paged metadata crosses 512 files; only a completed scan emits removals" do
     selection = %{"kind" => "windows-files", "id" => @id, "binding" => @env,
       "target" => %{"root" => "C:/fixture", "environment" => "windows"}}
@@ -472,9 +461,7 @@ defmodule NookDesktop.JarvisWorkstationTest do
       "target" => %{"environment" => "windows", "root" => root}
     }
 
-    shell = %{selection | "kind" => "powershell", "id" => @env}
-    {[d, extra], grants, sources} = H.ContinuousSources.enrollment(config, [selection, shell])
-    d = Map.put(d, :additional_streams, [extra])
+    {[d], grants, sources} = H.ContinuousSources.enrollment(config, [selection])
     key = d.stream
 
     p =
@@ -551,58 +538,6 @@ defmodule NookDesktop.JarvisWorkstationTest do
 
     refute File.exists?(Path.join(profile, "delivery/workstation-" <> @id <> ".page"))
 
-    {:ok, offer} =
-      Agent.get(manager, fn _ ->
-        Jarvis.delegate_source(gate, reader, "desktop", @env, "powershell")
-      end)
-
-    {:ok, shell_lease, start} = Jarvis.open_source(gate, offer)
-    shell_source = Map.merge(sources[extra.stream], %{boot: @env, epoch: 1})
-    {:ok, adapter} = H.ContinuousSource.init(shell_source, extra.stream, start)
-
-    shell_worker = %{
-      worker
-      | lease: shell_lease,
-        key: extra.stream,
-        cursor: start,
-        adapter_state: adapter,
-        source: shell_source,
-        spec: grants[extra.stream].capture
-    }
-
-    {:noreply, ready} = H.SourceWorker.handle_info(:read, shell_worker)
-    publisher = Path.join(Path.dirname(config.helper), "jarvis-publisher.exe")
-
-    task =
-      Task.async(fn ->
-        script = """
-        $ErrorActionPreference='Stop'
-        $WarningPreference='Stop'
-        Import-Module $env:NOOK_RECORDER_MODULE
-        Start-JarvisPublisher -Publisher $env:TEST_PUBLISHER -ProfileDirectory $env:TEST_PROFILE -Source '#{@env}'
-        Invoke-JarvisObserved -Tool git -ArgumentList @('--version') | Out-Null
-        Stop-JarvisShellObservation
-        """
-
-        System.cmd(
-          "powershell.exe",
-          ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
-          cd: root,
-          env: [{"TEST_PUBLISHER", publisher}, {"TEST_PROFILE", profile}],
-          stderr_to_stdout: true
-        )
-      end)
-
-    final =
-      Enum.reduce_while(1..60, ready, fn _, current ->
-        Process.sleep(35)
-        assert :ok = control.({:armed, @env, 1})
-        assert {:noreply, next} = H.SourceWorker.handle_info(:read, current)
-        if next.cursor.next_seq == 4, do: {:halt, next}, else: {:cont, next}
-      end)
-
-    assert {_, 0} = Task.await(task, 6000)
-    assert final.cursor.next_seq == 4
     assert control.(:stop) in [:ok, {:error, :persistence_pending}]
     assert {:stop, :normal, _} = H.SourceWorker.handle_info(:read, w)
   end

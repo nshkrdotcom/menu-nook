@@ -319,21 +319,21 @@ unclassified.
 Fresh profiles record authorized desktop observations with no model or memory
 configured. The owner can select current workstation sources at provisioning.
 `./scripts/provision-jarvis-workstation.ps1` installs a signed pair with real
-project roots, explicit filesystem and shell metadata grants and independent
-WSL acquisition. `-ResetRecorder` discards the old recorder profile, Journal,
-native replay and guest spool; it does not migrate data. It leaves project files
-and signing credentials alone. Finish maintenance in Jarvis to resume recording.
-Windows metadata is paged (200,000 eligible files per scan); named build,
-secret-like and linked paths are excluded. Filesystem reconciliation is not a
-complete event audit and does not retain contents. Use
-`./scripts/enable-jarvis-powershell-tools.ps1` in the owner shell to observe
-ordinary supported native tool names within the selected projects. It does not
-record arguments or output, and leaves existing aliases/functions alone.
-Use `./scripts/enable-jarvis-shell-tools.ps1 -Distribution ubuntu26-dev` to print
-current Bash activation instructions. Jarvis never edits personal shell profiles or dotfiles, including linked targets.
-Independent process collection will replace explicit command wrappers once the
-upstream qualification gate passes. The existing wrappers are not the new collector.
-See `integrations/observation/README.md` for the dependency qualification workflow.
+project roots, explicit filesystem metadata grants and independent WSL acquisition.
+`-ResetRecorder` discards the old recorder profile, Journal, native replay and guest spool;
+it does not migrate data. It leaves project files and signing credentials alone.
+Finish maintenance in Jarvis to resume recording. Windows metadata is paged
+(200,000 eligible files per scan); named build, secret-like and linked paths are
+excluded. Filesystem reconciliation is not a complete event audit.
+
+Shell wrappers and profile editing have been removed. The native process
+admission boundary accepts bounded authenticated OTLP JSON from the qualified
+Sysmon/Security 4689 and Tetragon sources; arguments and raw payloads are not
+retained in the Journal. Native process services are not yet provisioned by the
+installer. Do not deploy the new recorder as a process-collection replacement
+until the service provisioning and lifecycle gate is complete. See
+`integrations/observation/README.md`. Personal shell profiles, linked targets
+and dotfiles must never be modified.
 The installer never downloads a model or requests cloud inference.
 Custom profiles can use the lower-level `scripts/enable-jarvis.ps1`.
 

@@ -123,3 +123,5 @@ create a session or call the runtime, and responds `no-store`. It is a local
 development metadata surface, not an authentication boundary against other
 local processes. Never bind it to a non-loopback interface. The operator does
 not need to open the UI, attach a remote BEAM shell or hand-create a fixture.
+
+Native acquisition must not modify personal shell profiles, dotfiles, linked targets, global PATH, Git/editor settings or WSL configuration. Use qualified upstream collectors, with explicitly approved OS policy and application-owned service configuration.

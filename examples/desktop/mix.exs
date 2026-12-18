@@ -20,7 +20,7 @@ defmodule NookDesktop.MixProject do
     ]
   end
 
-  def application, do: [mod: {NookDesktop, []}, extra_applications: [:logger, :crypto]]
+  def application, do: [mod: {NookDesktop, []}, extra_applications: [:logger, :crypto] ++ if(Mix.target() == :host, do: [:xmerl], else: [])]
 
   # Only the paired build supplies the private journal runtime.
   defp source_paths(:generic), do: Path.wildcard("lib/{nook_desktop,dashboard_*,capture_*}.ex")

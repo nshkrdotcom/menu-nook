@@ -42,7 +42,6 @@ $linuxRoots = @('/home/home/p/g/n','/home/home/p/g/North-Shore-AI','/home/home/p
 $linuxGit = @('/home/home/p/g/n/AITrace','/home/home/p/g/North-Shore-AI/ExDataCheck','/home/home/p/g/g/gcms')
 $sources = @(
     New-Source 'windows-files' @{environment='windows';root=$WindowsRoot}
-    New-Source 'powershell' @{environment='windows';root=$WindowsRoot}
 )
 foreach ($name in @('jarvis','menu-nook')) {
     $path = Join-Path $WindowsRoot $name
@@ -55,7 +54,6 @@ foreach ($path in $linuxRoots + $linuxGit) {
     if ($LASTEXITCODE -ne 0) { throw "Missing WSL directory: $path" }
     if ($path -cin $linuxRoots) {
         $sources += New-Source 'ubuntu-files' @{environment='wsl';distribution=$Distribution;root=$path}
-        $sources += New-Source 'bash' @{environment='wsl';distribution=$Distribution;root=$path}
     } else {
         $sources += New-Source 'git' @{environment='wsl';distribution=$Distribution;root=$path}
     }
@@ -95,7 +93,7 @@ try {
     if (@($p.continuous_sources).Count -ne $sources.Count -or $p.model -or $p.hindsight) { throw 'Unexpected fresh profile.' }
     if (!(Test-Path -LiteralPath (Join-Path $dir 'guest-collection.paused'))) { throw 'Expected explicit maintenance pause.' }
     Write-Host "FRESH WORKSTATION INSTALLED: $($sources.Count) real sources. No migration." -ForegroundColor Green
-    Write-Host 'Choose Finish maintenance in Jarvis. Then enable and qualify the shell adapters.'
+    Write-Host 'Choose Finish maintenance in Jarvis. Native process services require separate provisioning.'
     Start-Process 'http://127.0.0.1:47291/jarvis'
 } finally {
     Remove-Item -LiteralPath $selection -Force -ErrorAction SilentlyContinue

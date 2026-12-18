@@ -4,14 +4,14 @@ defmodule NookDesktop.JarvisCollectionOverviewTest do
 
   @now 1_800_000_000_000
   @guest {"desktop", "guest-fixture", "ubuntu-files"}
-  @bash {"desktop", "bash-fixture", "bash"}
+  @ubuntu {"desktop", "ubuntu-process-fixture", "ubuntu-processes"}
   @chrome {"desktop", "browser-fixture", "chrome-navigation"}
-  @ps {"desktop", "ps-fixture", "powershell"}
+  @windows {"desktop", "windows-process-fixture", "windows-processes"}
   @targets %{
     @guest => %{"collection_mode" => :independent, "distribution" => "ubuntu-test", "root" => "/home/test/projects"},
-    @bash => %{"distribution" => "ubuntu-test", "root" => "/home/test/projects"},
+    @ubuntu => %{"distribution" => "ubuntu-test", "root" => "/home/test/projects"},
     @chrome => %{"origin" => "http://127.0.0.1:48732"},
-    @ps => %{"root" => "C:\\Users\\Test\\Trial <fixture>"}
+    @windows => %{"account" => "Test <fixture>", "project_root" => "C:/fixture"}
   }
 
   defp desktop do
@@ -35,9 +35,9 @@ defmodule NookDesktop.JarvisCollectionOverviewTest do
   defp counts do
     %{
       @guest => %{total: 47_040, recent: 24_800, gaps: %{"overflow" => 533}},
-      @bash => %{total: 8, recent: 2, gaps: %{}},
+      @ubuntu => %{total: 8, recent: 2, gaps: %{}},
       @chrome => %{total: 3, recent: 0, gaps: %{}},
-      @ps => %{total: 6, recent: 0, gaps: %{}}
+      @windows => %{total: 6, recent: 0, gaps: %{}}
     }
   end
 
@@ -56,8 +56,8 @@ defmodule NookDesktop.JarvisCollectionOverviewTest do
     assert page =~ "24,802"
     assert page =~ "Recorded coverage interruptions"
     assert page =~ "http://127.0.0.1:48732"
-    assert page =~ "Trial &lt;fixture&gt;"
-    assert page =~ "<h3>Bash</h3>"
+    assert page =~ "Test &lt;fixture&gt;"
+    assert page =~ "<h3>Ubuntu processes</h3>"
     assert page =~ "<strong>2</strong> saved in last 15 min"
     refute page =~ "queue_pressure"
     refute page =~ "<fixture>"
@@ -107,7 +107,7 @@ defmodule NookDesktop.JarvisCollectionOverviewTest do
   end
 
   test "timeline labels identify evidence categories without invented actions" do
-    assert Overview.event_label("shell.events") == "Terminal tool observation"
+    assert Overview.event_label("process.events") == "Process lifecycle observation"
     assert Overview.event_label("filesystem.events") == "Filesystem observation"
     assert Overview.event_label("unknown.kind") == "Other retained record"
   end

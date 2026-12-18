@@ -378,7 +378,7 @@ defmodule NookDesktop.JarvisHost.Console do
       if(timeline.entries == [], do: "<p>No visible records on this page.</p>", else: []),
       "<ol class='activity-list'>",
       Enum.map(timeline.entries, fn row ->
-        ["<li><strong>", e(H.CollectionOverview.event_label(row.kind)), "</strong>",
+        ["<li><strong>", e(activity_label(row)), "</strong>",
          "<span class='muted'>Observed ", e(collection_time(row.occurred_us)), " UTC</span>",
          "<details><summary>Record details</summary><p>Saved ", e(collection_time(row.recorded_us)),
          " UTC &middot; ", e(row.origin), "</p><p>", e(row.kind), " &middot; ID ", e(row.id), "</p></details></li>"]
@@ -838,7 +838,7 @@ defmodule NookDesktop.JarvisHost.Console do
       targets
       |> Enum.sort()
       |> Enum.map(fn {{_, _, kind} = key, t} ->
-        path = Enum.join(Enum.reject([t["distribution"], t["root"] || t["origin"] || t["application"]], &is_nil/1), " ")
+        path = Enum.join(Enum.reject([t["distribution"], t["root"] || t["origin"] || t["application"] || t["account"]], &is_nil/1), " ")
         worker = Map.get(status.sources, key, :closed)
         row = counts[key]
 
@@ -875,6 +875,25 @@ defmodule NookDesktop.JarvisHost.Console do
      "<br><small>Observed: ", e(collection_time(row.last_occurred_us)), "</small></td><td>", e(row.bytes), "</td><td>", e(if(reasons == "", do: "None recorded", else: reasons)), "</td>"]
   end
 
+  defp activity_label(%{process: %{executable: executable, operation: operation} = process}) do
+    verb = case operation do
+      "start" -> "started"
+      "terminate" -> "ended"
+      "exit_status" -> "exit status observed"
+    end
+
+    outcome = case process do
+      %{exit_code: code, exit_basis: :correlated_audit} -> " (exit #{code}, correlated audit)"
+      %{exit_code: code} -> " (exit #{code})"
+      %{signal: signal} -> " (#{signal})"
+      %{exit_basis: :unknown} -> " (exit status unknown)"
+      _ -> ""
+    end
+
+    executable <> " " <> verb <> outcome
+  end
+  defp activity_label(row), do: H.CollectionOverview.event_label(row.kind)
+
   defp collection_time(nil), do: "Never"
   defp collection_time(us) do
     case DateTime.from_unix(us, :microsecond) do
@@ -903,7 +922,8 @@ defmodule NookDesktop.JarvisHost.Console do
   defp collection_scope("windows-files", _), do: "Paged metadata inventory"
   defp collection_scope("file-revisions", _), do: "Selected text revisions (16 KiB maximum)"
   defp collection_scope("git", _), do: "Branch / HEAD / dirty status"
-  defp collection_scope(kind, _) when kind in ~w(powershell bash), do: "Opted-in development tool invocations"
+  defp collection_scope("windows-processes", _), do: "Sysmon and Windows termination auditing (selected account)"
+  defp collection_scope("ubuntu-processes", _), do: "Independent Tetragon lifecycle (selected root and namespace)"
   defp collection_scope(kind, _) when kind in ~w(runs agents gh), do: "Explicit instrumented publisher only"
   defp collection_scope(kind, _) when kind in ~w(chrome-navigation chrome-interaction chrome-document), do: "Explicit armed tab and origin"
   defp collection_scope(kind, _) when kind in ~w(notepad explorer), do: "Selected window occurrence"

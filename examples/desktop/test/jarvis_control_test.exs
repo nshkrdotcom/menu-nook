@@ -558,10 +558,19 @@ defmodule NookDesktop.JarvisControlTest do
     script = """
     $ErrorActionPreference='Stop'
     $WarningPreference='Stop'
-    Import-Module $env:NOOK_RECORDER_MODULE
-    Start-JarvisPublisher -Publisher $env:TEST_PUBLISHER -ProfileDirectory $env:TEST_PROFILE -Source '#{runs["id"]}'
-    Invoke-JarvisObserved -Tool node -ArgumentList @('--test','demo.js')
-    exit $LASTEXITCODE
+    $session = [guid]::NewGuid().ToString('N')
+    $run = [guid]::NewGuid().ToString('N')
+    function Publish-Run($data) {
+        $packet = @{session=$session;scope=$PWD.ProviderPath;data=$data} | ConvertTo-Json -Compress
+        $OutputEncoding = [Text.UTF8Encoding]::new($false)
+        $packet | & $env:TEST_PUBLISHER publish $env:TEST_PROFILE '#{runs["id"]}'
+        if ($LASTEXITCODE) { throw 'Run report rejected' }
+    }
+    Publish-Run @{operation='start';run=$run;tool='node'}
+    & node.exe --test demo.js
+    $code = $LASTEXITCODE
+    Publish-Run @{operation='result';run=$run;tool='node';exit_code=$code}
+    exit $code
     """
 
     assert {_, 0} =

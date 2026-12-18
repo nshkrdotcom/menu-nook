@@ -11,12 +11,23 @@ defmodule NookDesktop.JarvisHost.WorkstationTarget do
       do: linux_root?(root) and identifier?(distro)
 
   def valid?(kind, %{"root" => root, "environment" => "wsl", "distribution" => distro} = t)
-      when kind in ~w(file-revisions runs bash git) and map_size(t) == 3,
+      when kind in ~w(file-revisions runs git) and map_size(t) == 3,
       do: linux_root?(root) and identifier?(distro)
 
-  def valid?("powershell", %{"root" => root, "environment" => "windows"} = t)
-      when map_size(t) == 2,
-      do: windows_root?(root)
+  # Windows native termination records have no CWD. This is an explicit
+  # account-scoped enrollment, with a project root for optional classification;
+  # it must never be presented as a project-only acquisition grant.
+  def valid?("windows-processes", %{"environment" => "windows", "account" => account,
+      "sid" => sid, "project_root" => root} = t) when map_size(t) == 4 do
+    is_binary(account) and byte_size(account) in 3..256 and
+      Regex.match?(~r/\A[^\\\x00-\x1f]+\\[^\\\x00-\x1f]+\z/, account) and
+      is_binary(sid) and byte_size(sid) <= 184 and Regex.match?(~r/\AS-1-(?:[0-9]+-)*[0-9]+\z/, sid) and
+      windows_root?(root)
+  end
+
+  def valid?("ubuntu-processes", %{"root" => root, "environment" => "wsl",
+      "distribution" => distro, "uid" => uid} = t) when map_size(t) == 4,
+    do: linux_root?(root) and identifier?(distro) and is_integer(uid) and uid in 1..4_294_967_295
 
   def valid?(kind, %{"origin" => origin, "environment" => "windows"} = t)
       when kind in ~w(chrome-navigation chrome-interaction chrome-document) and map_size(t) == 2 do

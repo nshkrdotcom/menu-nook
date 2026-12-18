@@ -34,6 +34,7 @@ defmodule NookDesktop.DashboardEndpoint do
   plug(Plug.Session, @session)
 
   if Mix.target() == :host do
+    plug(NookDesktop.JarvisHost.NativeProcessIngress)
     plug(NookDesktop.JarvisHost.Console)
   end
 

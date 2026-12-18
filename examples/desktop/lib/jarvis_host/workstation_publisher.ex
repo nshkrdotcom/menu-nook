@@ -81,7 +81,6 @@ defmodule NookDesktop.JarvisHost.WorkstationPublisher do
   end
 
   defp event_target(_, %{"environment" => "wsl"} = target, [_, cwd]), do: %{target | "root" => cwd}
-  defp event_target("powershell", target, cwd), do: %{target | "root" => cwd}
   defp event_target(_, target, _), do: target
 
   defp scoped?(_, %{"environment" => "wsl", "distribution" => distro, "root" => root}, [distro, cwd])
@@ -93,41 +92,12 @@ defmodule NookDesktop.JarvisHost.WorkstationPublisher do
 
   defp scoped?(_, %{"environment" => "wsl"}, _), do: false
 
-  defp scoped?("powershell", %{"environment" => "windows", "root" => root}, scope),
-    do: powershell_scope?(root, scope)
-
   defp scoped?(_, %{"environment" => "windows", "root" => root}, scope) when is_binary(scope) do
     Path.type(scope) == :absolute and Path.expand(root) == Path.expand(scope)
   end
 
   defp scoped?(_, %{"origin" => origin}, scope), do: origin == scope
   defp scoped?(_, _, _), do: false
-
-  # Case-insensitive Windows containment with component boundaries. Reject
-  # ambiguous paths before comparison (no relative paths, dot segments,
-  # alternate data streams, UNC/device paths, or trailing dots/spaces).
-  @doc false
-  def powershell_scope?(root, cwd) do
-    with {:ok, parent} <- windows_components(root),
-         {:ok, child} <- windows_components(cwd) do
-      Enum.take(child, length(parent)) == parent
-    else
-      _ -> false
-    end
-  end
-
-  defp windows_components(path) when is_binary(path) and byte_size(path) in 4..1024 do
-    normalized = String.replace(path, "\\", "/")
-    with true <- Regex.match?(~r/\A[A-Za-z]:\/[^:]+\z/, normalized),
-         false <- Regex.match?(~r/[\x00-\x1f\x7f]/, normalized),
-         [drive | parts] <- String.split(normalized, "/"),
-         true <- Enum.all?(parts, &(&1 not in ["", ".", ".."] and not String.ends_with?(&1, [".", " "]))) do
-      {:ok, Enum.map([drive | parts], &String.downcase/1)}
-    else
-      _ -> :error
-    end
-  end
-  defp windows_components(_), do: :error
 
   def discard(%{client: client}) when not is_nil(client), do: :gen_tcp.close(client)
   def discard(_), do: :ok
@@ -140,16 +110,11 @@ defmodule NookDesktop.JarvisHost.WorkstationPublisher do
     %{s | client: nil}
   end
 
-  defp fields(kind, %{"tool" => tool, "run" => run} = data, target)
-       when kind in ~w(powershell bash runs) and
+  defp fields(kind, %{"tool" => tool, "run" => run} = data, _target)
+       when kind == "runs" and
               tool in ~w(git gh mix cargo cmake ninja msbuild dotnet npm python node wsl) do
     with true <- H.Wire.id?(run), {:ok, status} <- lifecycle(data) do
-      common = Map.merge(status, %{"tool" => tool, "run" => run})
-      cwd = Workstation.digest(target["root"])
-
-      {:ok,
-       if(kind == "runs", do: common, else: Map.merge(common, %{"shell" => kind, "cwd" => cwd})),
-       nil}
+      {:ok, Map.merge(status, %{"tool" => tool, "run" => run}), nil}
     end
   end
 

@@ -4,10 +4,10 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
   @groups [
     {"Windows files", ~w(windows-files),
      "File names and changes in selected folders, not the contents of every file."},
-    {"Bash", ~w(bash),
-     "Opted-in development tools only. No full shell history, arguments or output."},
-    {"PowerShell", ~w(powershell),
-     "Opted-in development tools in PowerShell 5.1 or 7. No full shell history, arguments or output."},
+    {"Ubuntu processes", ~w(ubuntu-processes),
+     "Native executions and exits in the selected Ubuntu roots. No shell built-ins, arguments or output."},
+    {"Windows processes", ~w(windows-processes),
+     "Account-scoped native executions and termination observations. Project context when available; no raw arguments in Jarvis."},
     {"Chrome", ~w(chrome-navigation chrome-interaction chrome-document),
      "Only selected, armed Chrome tabs and approved sites. Not your full browsing history."},
     {"Documents and Explorer", ~w(notepad explorer file-revisions),
@@ -219,8 +219,8 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
      "</span><small>", source_counts(counts[key]), "</small></li>"]
   end
 
-  defp source_label("bash"), do: "Bash"
-  defp source_label("powershell"), do: "PowerShell"
+  defp source_label("ubuntu-processes"), do: "Ubuntu processes"
+  defp source_label("windows-processes"), do: "Windows processes"
   defp source_label("windows-files"), do: "Windows filesystem"
   defp source_label("chrome-navigation"), do: "Chrome navigation"
   defp source_label("chrome-interaction"), do: "Chrome interactions"
@@ -237,7 +237,7 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
   @doc "Translate a recorded evidence kind, without claiming intent or a specific action."
   def event_label("filesystem.events"), do: "Filesystem observation"
   def event_label("filesystem.content"), do: "File text revision"
-  def event_label("shell.events"), do: "Terminal tool observation"
+  def event_label("process.events"), do: "Process lifecycle observation"
   def event_label("browser.navigation"), do: "Browser navigation observation"
   def event_label("browser.interaction"), do: "Browser interaction observation"
   def event_label("browser.document"), do: "Browser document observation"
@@ -252,7 +252,7 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
   def event_label(_), do: "Other retained record"
 
   defp scope(target) do
-    [target["distribution"], target["root"] || target["origin"] || target["application"]]
+    [target["distribution"], target["root"] || target["origin"] || target["application"] || target["account"]]
     |> Enum.filter(&is_binary/1)
     |> Enum.join(" · ")
   end

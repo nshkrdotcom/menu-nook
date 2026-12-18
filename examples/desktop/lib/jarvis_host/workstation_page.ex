@@ -63,7 +63,7 @@ defmodule NookDesktop.JarvisHost.WorkstationPage do
        )
        when map_size(event) == 4 and is_binary(id) and time in 0..9_223_372_036_854_775_807 and
               is_map(fields) do
-    if Regex.match?(~r/\A[0-9a-f]{32}\z/, id) and Workstation.representation?(rep) and
+    if valid_id?(rep, id, basis) and Workstation.representation?(rep) and
          fields["binding"] == locator and
          valid_text?(text) do
       parts =
@@ -89,7 +89,7 @@ defmodule NookDesktop.JarvisHost.WorkstationPage do
          "occurred_us" => time,
          "time_basis" => basis,
          "uncertainty_us" => if(basis == "source_utc", do: nil, else: 1_000_000),
-         "origins" => [[fields["session"], seq, seq, nil, time, time + 1]],
+         "origins" => origins(rep, fields, seq, id, time),
          "fields" => fields,
          "parts" => parts
        }}
@@ -99,6 +99,15 @@ defmodule NookDesktop.JarvisHost.WorkstationPage do
   end
 
   defp row(_, _, _, _), do: {:error, :invalid_event}
+
+  defp valid_id?("process.events", id, "source_utc"), do: Regex.match?(~r/\A[0-9a-f]{64}\z/, id)
+  defp valid_id?("process.events", _, _), do: false
+  defp valid_id?(_, id, _), do: Regex.match?(~r/\A[0-9a-f]{32}\z/, id)
+
+  defp origins("process.events", fields, _, id, time),
+    do: [[fields["session"], 0, 0, Base.encode64(Base.decode16!(id, case: :lower)), time, time + 1]]
+
+  defp origins(_, fields, seq, _, time), do: [[fields["session"], seq, seq, nil, time, time + 1]]
 
   defp valid_text?(text), do: is_nil(text) or (is_binary(text) and byte_size(text) <= 16_384)
 

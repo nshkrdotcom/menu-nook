@@ -143,3 +143,24 @@ Upstream evidence: [Windows receiver configuration source at v0.167.0](https://g
 [auditpol set](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/auditpol-set).
 
 [OpenTelemetry v0.167.0 raw XML receiver contract](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.167.0/receiver/windowseventlogreceiver/README.md).
+
+## Native process Journal admission
+
+The workstation synthetic gate passed with Sysmon, Security 4689, Tetragon,
+OpenTelemetry and Watchexec. Native process ingestion now has its own
+`windows-processes` (explicit account and SID) and `ubuntu-processes`
+(explicit UID, distro, project root) selections. Exporters must authenticate
+with the protected per-source publication key, send uncompressed OTLP/HTTP
+JSON to `/jarvis/otlp/<source-id>/v1/logs` over loopback, and limit batches
+to four records and 64 KiB. The Linux resource must carry the distro, boot ID,
+PID namespace and mount namespace; the native process UID and namespaces
+must independently match. No raw arguments or XML/JSON payloads are retained
+in the Journal. Native source logs may retain sensitive arguments.
+
+A Windows exit-status event is an independent original, not a fabricated
+Sysmon GUID. Source-derived stable occurrence identities make retries
+idempotent at new delivery positions. This is a source-only integration
+gate: persistent service provisioning, raw-log privacy and retention,
+maintenance stop, authenticated WSL transport, and real end-to-end delivery
+remain required before production activation. Do not deploy this increment
+as a replacement for the installed recorder.

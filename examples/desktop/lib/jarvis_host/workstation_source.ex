@@ -105,10 +105,10 @@ defmodule NookDesktop.JarvisHost.WorkstationSource do
   defp bound?(%{"gap" => _}, _), do: true
 
   defp bound?(
-         %{"fields" => %{"binding" => id, "environment" => binding} = f},
-         %{"id" => id, "binding" => binding, "kind" => kind}
+         %{"fields" => %{"binding" => id, "environment" => binding}},
+         %{"id" => id, "binding" => binding}
        ),
-       do: kind not in ~w(powershell bash) or f["shell"] == kind
+       do: true
 
   defp bound?(_, _), do: false
 end

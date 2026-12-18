@@ -51,7 +51,7 @@ defmodule NookDesktop.JarvisHost.ContinuousSource do
         key,
         cursor
       )
-      when kind in ~w(powershell bash runs agents gh chrome-navigation chrome-interaction chrome-document) do
+      when kind in ~w(runs agents gh chrome-navigation chrome-interaction chrome-document) do
     with {:ok, producer} <- H.WorkstationPublisher.init(selection, config) do
       init_local(Map.put(source, :producer, {H.WorkstationPublisher, producer}), key, cursor)
     end
@@ -132,10 +132,9 @@ defmodule NookDesktop.JarvisHost.ContinuousSource do
 
   defp permitted_item?(%Jarvis.Contracts.EvidenceIdentity.Gap{}, _, _), do: true
 
-  defp permitted_item?(item, %{selection: %{"kind" => kind, "binding" => binding}}, spec) do
+  defp permitted_item?(item, %{selection: %{"binding" => binding}}, spec) do
     if Jarvis.Core.Workstation.representation?(spec.representation) do
       item.fields["environment"] == binding and
-        (kind not in ~w(powershell bash) or item.fields["shell"] == kind) and
         Jarvis.Core.SourceItem.valid?(item, Map.put(spec, :adapter, "workstation"))
     else
       true
