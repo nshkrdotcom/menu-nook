@@ -1,6 +1,7 @@
 defmodule NookDesktop.JarvisHost.CollectionControl do
   @moduledoc "Durable owner intent and observed systemd transitions; no continuous polling."
   alias NookDesktop.JarvisHost, as: H
+  require Logger
   @pause "guest-collection.paused"
   @native "native-collection.json"
   @target "jarvis-collection.target"
@@ -41,7 +42,17 @@ defmodule NookDesktop.JarvisHost.CollectionControl do
   end
 
   def stop_producers(config) do
-    with :ok <- command(config, "stop"), :ok <- verify(config, :stopped), do: :ok
+    # A stop request can fail even though every named unit has stopped. In
+    # either case confirm actual state, never just the request's exit status.
+    # The persisted marker prevents authorized producers from restarting.
+    request = command(config, "stop")
+    observed = verify(config, :stopped)
+
+    if request != :ok or observed != :ok do
+      Logger.warning("Guest stop: request=#{inspect(request)} observed=#{inspect(observed)}")
+    end
+
+    if request == :ok or intent(config) == :paused, do: observed, else: request
   end
 
   def stopped?(config), do: intent(config) == :paused and verify(config, :stopped) == :ok
@@ -89,7 +100,9 @@ defmodule NookDesktop.JarvisHost.CollectionControl do
     if configured?(config) do
       case systemctl(config, [verb, @target], 35_000) do
         {:ok, _} -> :ok
-        _ -> {:error, :guest_transition_failed}
+        {:error, reason} ->
+          Logger.warning("Guest #{verb} command failed: #{inspect(reason)}")
+          {:error, :guest_transition_failed}
       end
     else
       :ok
@@ -99,12 +112,20 @@ defmodule NookDesktop.JarvisHost.CollectionControl do
   defp verify(config, expected) do
     if configured?(config) do
       units = [@target, "jarvis-native-process.service" | file_units(config)]
-      args = ["show", "--no-pager", "--property=Id,LoadState,ActiveState,SubState,MainPID,ControlPID" | units]
-      with {:ok, output} <- systemctl(config, args, 5_000),
-           true <- units_match?(output, units, expected) do
-        :ok
-      else
-        _ -> {:error, :guest_state_unconfirmed}
+      args = ["show", "--all", "--no-pager", "--property=Id,LoadState,ActiveState,SubState,MainPID,ControlPID" | units]
+
+      case systemctl(config, args, 5_000) do
+        {:ok, output} ->
+          case mismatches(output, units, expected) do
+            [] -> :ok
+            failures ->
+              Logger.warning("Guest #{expected} verification failed: #{inspect(failures)}")
+              {:error, :guest_state_unconfirmed}
+          end
+
+        {:error, reason} ->
+          Logger.warning("Guest state query failed: #{inspect(reason)}")
+          {:error, :guest_query_failed}
       end
     else
       :ok
@@ -117,35 +138,56 @@ defmodule NookDesktop.JarvisHost.CollectionControl do
   end
 
   @doc false
-  def units_match?(output, units, expected) when expected in [:active, :stopped] do
-    # systemctl show returns one property block per named unit. Do not infer
-    # child state from the target's Wants= or a successful command exit.
-    states =
-      output
-      |> String.replace("\r\n", "\n")
-      |> String.split(~r/\n\s*\n/, trim: true)
-      |> Enum.map(fn block ->
-        block
-        |> String.split("\n", trim: true)
-        |> Enum.reduce(%{}, fn line, acc ->
-          case String.split(line, "=", parts: 2) do
-            [key, value] -> Map.put(acc, key, value)
-            _ -> acc
-          end
-        end)
-      end)
-      |> Map.new(&{&1["Id"], &1})
+  def units_match?(output, units, expected) when expected in [:active, :stopped],
+    do: mismatches(output, units, expected) == []
 
-    Enum.all?(units, fn unit ->
-      case states[unit] do
-        %{"LoadState" => "loaded", "ActiveState" => "active", "SubState" => sub} = state when expected == :active ->
-          if unit == @target, do: sub == "active", else: sub == "running" and positive_pid?(state["MainPID"])
-        %{"LoadState" => "loaded", "ActiveState" => "inactive", "SubState" => "dead"} = state when expected == :stopped ->
-          unit == @target or (state["MainPID"] == "0" and state["ControlPID"] == "0")
-        _ -> false
-      end
+  defp mismatches(output, units, expected) do
+    # systemctl show returns one property block per explicitly named unit.
+    # Missing or duplicate units cannot establish actual producer state.
+    if String.valid?(output) and not String.contains?(output, <<0>>) do
+      states =
+        output
+        |> String.replace(~r/\r+\n/, "\n")
+        |> String.split(~r/\n[ \t]*\n/, trim: true)
+        |> Enum.map(fn block ->
+          block
+          |> String.split("\n", trim: true)
+          |> Enum.reduce(%{}, fn line, acc ->
+            case String.split(String.trim(line), "=", parts: 2) do
+              [key, value] -> Map.put(acc, key, value)
+              _ -> acc
+            end
+          end)
+        end)
+        |> Enum.group_by(& &1["Id"])
+
+      for unit <- units,
+          not unit_matches?(states[unit], unit, expected),
+          do: {unit, describe_state(states[unit])}
+    else
+      [:invalid_output_encoding]
+    end
+  end
+
+  defp unit_matches?([%{"LoadState" => "loaded", "ActiveState" => "active", "SubState" => sub} = state], unit, :active) do
+    if unit == @target, do: sub == "active", else: sub == "running" and positive_pid?(state["MainPID"])
+  end
+
+  defp unit_matches?([%{"LoadState" => "loaded", "ActiveState" => "inactive", "SubState" => "dead"} = state], unit, :stopped),
+    do: unit == @target or (state["MainPID"] == "0" and state["ControlPID"] == "0")
+
+  defp unit_matches?(_, _, _), do: false
+
+  # Log only bounded state tokens, never raw WSL output or profile contents.
+  defp describe_state([state]) do
+    Map.new(~w(LoadState ActiveState SubState MainPID ControlPID), fn key ->
+      value = state[key]
+      {key, if(is_binary(value) and Regex.match?(~r/\A[a-z0-9-]{1,32}\z/, value), do: value, else: :unavailable)}
     end)
   end
+
+  defp describe_state(nil), do: :missing
+  defp describe_state(_), do: :duplicate
 
   defp positive_pid?(value) when is_binary(value) do
     case Integer.parse(value) do
@@ -163,11 +205,12 @@ defmodule NookDesktop.JarvisHost.CollectionControl do
          {:ok, %{"distribution" => distro} = doc} <- JSON.decode(bytes),
          true <- map_size(doc) == 1 and is_binary(distro) and Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\z/, distro),
          exe = Path.join(System.fetch_env!("SystemRoot"), "System32/wsl.exe") do
-      H.Process.run(exe, ["--distribution", distro, "--user", "root", "--exec", "/usr/bin/systemctl" | args], timeout: timeout)
+      H.Process.run(exe, ["--distribution", distro, "--user", "root", "--exec", "/usr/bin/systemctl" | args], timeout: timeout, report_exit: true)
     else
-      _ -> {:error, :unavailable}
+      {:error, :unsafe_file} -> {:error, :unsafe_file}
+      _ -> {:error, :invalid_native_selection}
     end
   rescue
-    _ -> {:error, :unavailable}
+    _ -> {:error, :process_failed}
   end
 end

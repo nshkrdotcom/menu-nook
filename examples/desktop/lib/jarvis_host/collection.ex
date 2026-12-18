@@ -24,7 +24,7 @@ defmodule NookDesktop.JarvisHost.Collection do
     sources = H.SourceManager.status()
     paused = s.intent != :running
     armed = health.phase == :armed
-    ready = paused and s.intent == :paused and s.guest == :stopped and drained?(health) and
+    ready = is_pid(s.gate) and paused and s.intent == :paused and s.guest == :stopped and drained?(health) and
       Enum.all?(sources, fn {_, status} -> status == :closed end)
     {:reply, Map.merge(health, %{host_paused: paused, transport_paused: not armed,
       live: armed, sources: sources, pause_intent: s.intent, guest_state: s.guest,
@@ -36,14 +36,15 @@ defmodule NookDesktop.JarvisHost.Collection do
     # Persist intent first (crash-safe inhibition), but fence regardless of
     # publication outcome. Existing issued transactions settle under Gate.
     intent = H.CollectionControl.persist_pause(s.config)
-    fence(s)
+    fenced = fence(s)
     guest = H.CollectionControl.stop_producers(s.config)
     next = %{s | intent: if(intent == :ok, do: :paused, else: :invalid),
       guest: if(guest == :ok, do: :stopped, else: :unknown), epoch: s.epoch + 1,
-      recovery: intent != :ok or guest != :ok}
+      recovery: intent != :ok or fenced != :ok or guest != :ok}
     next = publish_stopped(next)
     result = cond do
       intent != :ok -> {:error, :pause_intent_failed}
+      fenced != :ok -> {:error, :admission_unavailable}
       guest != :ok -> {:error, :guest_pause_failed}
       not drained?(health(next)) -> {:error, :persistence_pending}
       true -> :ok
@@ -110,9 +111,13 @@ defmodule NookDesktop.JarvisHost.Collection do
   def handle_info(_, s), do: {:noreply, s}
 
   defp fence(s) do
-    if s.gate, do: Jarvis.collection_state(s.gate, :stop)
+    result = if s.gate, do: Jarvis.collection_state(s.gate, :stop)
     :ok = H.SourceManager.deactivate()
     :ok = H.Session.observe(nil, s.gate)
+
+    if result in [:ok, {:error, :persistence_pending}] and health(s).phase == :closed,
+      do: :ok,
+      else: {:error, :admission_unavailable}
   end
 
   defp arm(s) do

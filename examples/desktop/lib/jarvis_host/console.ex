@@ -193,7 +193,10 @@ defmodule NookDesktop.JarvisHost.Console do
         conn |> put_resp_header("location", "/jarvis") |> send_resp(303, "") |> halt()
 
       {"pause", {:error, :guest_pause_failed}} ->
-        respond(conn, 503, "<p>Maintenance requested, but the pause marker or guest producer shutdown could not be confirmed. Check maintenance and guest service state before continuing.</p><p><a href='/jarvis'>Refresh Jarvis</a></p>")
+        respond(conn, 503, "<p>Pause intent persisted and admission fenced, but guest producer shutdown could not be confirmed. Check maintenance and guest service state before continuing.</p><p><a href='/jarvis'>Refresh Jarvis</a></p>")
+
+      {"pause", {:error, :admission_unavailable}} ->
+        respond(conn, 503, "<p>Pause requested, but admission fencing could not be confirmed. Maintenance is unavailable.</p><p><a href='/jarvis'>Refresh Jarvis</a></p>")
 
       {"pause", {:error, :pause_intent_failed}} ->
         respond(conn, 503, "<p>Admission was fenced, but durable pause intent was not confirmed. Do not restart or perform maintenance until the protected pause can be persisted.</p><p><a href='/jarvis'>Refresh Jarvis</a></p>")
