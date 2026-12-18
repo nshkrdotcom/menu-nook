@@ -53,7 +53,12 @@ Implement the intended current architecture directly.
   signed pair inputs, installed native executable and provider identity matched.
 - Preserve loopback-only endpoints (provider 43127, console 47291), owner profile
   ACLs, native arm boundaries and current-format recovery. Update README for
-  actual workflow changes. No automatic shell profile edits without owner opt-in.
+  actual workflow changes. Never edit, replace, relink or modify the targets of personal shell profiles,
+  dotfiles, PATH configuration, Git/IDE/agent settings or `.wslconfig`.
+  Own all acquisition configuration and service lifecycles within the application.
+  Reuse established upstream sensors and durable delivery components; qualify
+  them before writing equivalent acquisition code. Explicitly disclose privileged
+  installation effects and native source retention.
 - Keep the checkout and packaged release in place. Do not reset or clean source
   workspaces or bypass signing. Commit Jarvis and repin Menu Nook when necessary.
 
