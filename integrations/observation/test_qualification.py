@@ -10,6 +10,7 @@ import contextlib
 import unittest
 from unittest import mock
 import zipfile
+import xml.etree.ElementTree as ET
 
 import importlib.util
 
@@ -20,6 +21,18 @@ _spec.loader.exec_module(q)
 
 def payload(body):
     return {'resourceLogs': [{'scopeLogs': [{'logRecords': [{'body': body}]}]}]}
+
+
+def native_xml(channel, kind, record, fields):
+    root = ET.Element('Event', xmlns=q.WINDOWS_EVENT_NS['w'])
+    system = ET.SubElement(root, 'System')
+    for name, value in [('EventID', kind), ('EventRecordID', record), ('Channel', channel)]:
+        ET.SubElement(system, name).text = str(value)
+    data = ET.SubElement(root, 'EventData')
+    for name, value in fields.items():
+        ET.SubElement(data, 'Data', Name=name).text = value
+    return ET.tostring(root, encoding='unicode')
+
 
 
 class QualificationTests(unittest.TestCase):
@@ -50,15 +63,21 @@ class QualificationTests(unittest.TestCase):
             q.fixture_ids(payload({'stringValue': '{"fixture_id":"bad"}'}))
 
     def test_event_ids(self):
-        body = {'channel': 'Microsoft-Windows-Sysmon/Operational', 'event_id': {'id': 1},
-                'event_data': {'Image': 'C:\\fixture.exe'}, 'record_id': 123}
-        p = payload({'stringValue': json.dumps(body)})
-        self.assertEqual(q.event_ids(p, 'c:\\FIXTURE.EXE'), ['microsoft-windows-sysmon/operational:123'])
+        # Native Windows Event XML from the documented namespace, with escaped
+        # field values and an unrelated field that must not affect the identity.
+        image = r'C:\fixture & work\fixture.exe'
+        raw = native_xml(q.SYSMON_CHANNEL, 1, 123, {'Image': image, 'CommandLine': 'PRIVATE_MARKER'})
+        p = payload({'stringValue': raw})
+        self.assertEqual(q.event_ids(p, image.upper()), ['microsoft-windows-sysmon/operational:123'])
         with self.assertRaises(q.QualificationError):
-            q.event_ids(p, 'C:\\other.exe')
-        body['event_id']['id'] = 11
+            q.event_ids(p, r'C:\other.exe')
         with self.assertRaises(q.QualificationError):
-            q.event_ids(payload({'stringValue': json.dumps(body)}), 'C:\\fixture.exe')
+            q.event_ids(payload({'stringValue': native_xml(q.SYSMON_CHANNEL, 11, 123, {'Image': image})}), image)
+        for malformed in ('{"event_id":1}', '<Event/>', '<!DOCTYPE Event><Event/>', '<broken>'):
+            with self.assertRaises(q.QualificationError):
+                q.event_ids(payload({'stringValue': malformed}), image)
+        with self.assertRaises(q.QualificationError):
+            q.event_ids(payload({'kvlistValue': {'values': []}}), image)
 
     def test_query_only_receivers_and_channel_identity(self):
         import xml.etree.ElementTree as ET
@@ -70,6 +89,8 @@ class QualificationTests(unittest.TestCase):
         for name, receiver in receivers.items():
             self.assertNotIn('channel', receiver)
             self.assertIn('storage', receiver)
+            self.assertIs(receiver['raw'], True)
+            self.assertNotIn('event_data_format', receiver)
             selection = ET.fromstring(receiver['query']).find('./Query/Select')
             self.assertIn(image, selection.text)
             self.assertIn('EventRecordID=123', selection.text)
@@ -78,16 +99,52 @@ class QualificationTests(unittest.TestCase):
                 self.assertIn('EventID=4689', selection.text)
             else:
                 self.assertEqual(selection.attrib['Path'], q.SYSMON_CHANNEL)
-        body = {'channel': 'Security', 'event_id': {'id': 4689}, 'record_id': 123,
-                'event_data': {'ProcessName': image, 'Status': '0x25'}}
-        self.assertEqual(q.event_ids(payload({'stringValue': json.dumps(body)}), image), ['security:123'])
-        body['event_data']['Status'] = '0x0'
+        for status in ('0x25', '37'):
+            raw = native_xml('Security', 4689, 123, {'ProcessName': image, 'Status': status})
+            self.assertEqual(q.event_ids(payload({'stringValue': raw}), image), ['security:123'])
+        raw = native_xml('Security', 4689, 123, {'ProcessName': image, 'Status': '0x0'})
         with self.assertRaises(q.QualificationError):
-            q.event_ids(payload({'stringValue': json.dumps(body)}), image)
+            q.event_ids(payload({'stringValue': raw}), image)
         with self.assertRaises(q.QualificationError):
             q.windows_event_receivers(image, ['123', '123'])
         with self.assertRaises(q.QualificationError):
             q.windows_event_receivers(image, ['123', '124'], '123 or 1=1')
+
+    def test_native_receiver_accepts_exact_xml_and_rejects_wrong_image(self):
+        image = r'C:\fixture.exe'
+        ident = 'security:123'
+        with tempfile.TemporaryDirectory() as d:
+            server = q.Receiver(Path(d) / 'test.sqlite3', {ident}, lambda p: q.event_ids(p, image))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            def send(fields):
+                raw = native_xml('Security', 4689, 123, fields)
+                body = json.dumps(payload({'stringValue': raw}))
+                conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+                try:
+                    conn.request('POST', '/v1/logs', body, {'Authorization': 'Bearer ' + server.key})
+                    response = conn.getresponse()
+                    response.read()
+                    return response.status
+                finally:
+                    conn.close()
+            try:
+                valid = {'ProcessName': image, 'Status': '0x25'}
+                self.assertEqual(send(valid), 503)
+                self.assertFalse(server.error)
+                server.ready = True
+                with self.assertRaises(http.client.RemoteDisconnected):
+                    send(valid)
+                self.assertEqual(server.accepted(), {ident})
+                self.assertEqual(send(valid), 200)
+                self.assertEqual(server.duplicates, 1)
+                self.assertEqual(send({'ProcessName': 'PRIVATE_MARKER', 'Status': '0x25'}), 400)
+                self.assertTrue(server.error)
+                self.assertEqual(server.error_reason, 'non-fixture Security event')
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
 
     def test_tetragon_native_identity_not_local_pid(self):
         marker = 'jarvis-run-' + 'a' * 32

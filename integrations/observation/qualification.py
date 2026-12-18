@@ -24,6 +24,7 @@ import time
 import urllib.request
 import uuid
 import zipfile
+import xml.etree.ElementTree as ET
 
 PINS = {
     'otel': ('open-telemetry/opentelemetry-collector-releases', 'v0.167.0'),
@@ -322,12 +323,16 @@ def any_value(v):
     raise QualificationError('unsupported fixture OTLP value')
 
 
-def bodies(payload):
+def log_bodies(payload):
     for resource in payload['resourceLogs']:
         for scope in resource['scopeLogs']:
             for record in scope['logRecords']:
-                body = any_value(record['body'])
-                yield json.loads(body) if isinstance(body, str) else body
+                yield any_value(record['body'])
+
+
+def bodies(payload):
+    for body in log_bodies(payload):
+        yield json.loads(body) if isinstance(body, str) else body
 
 
 def fixture_ids(payload):
@@ -355,23 +360,45 @@ def native_uint(value):
     return n
 
 
+WINDOWS_EVENT_NS = {'w': 'http://schemas.microsoft.com/win/2004/08/events/event'}
+
+
 def event_ids(payload, image):
+    # Qualify the documented raw mode against exactly the same native XML
+    # inspected by Get-WinEvent. Do not depend on how a particular receiver
+    # build renders EventData, status codes, or display messages.
     ids = []
-    for body in bodies(payload):
-        channel = body['channel'].casefold()
-        kind = native_uint(body['event_id']['id'])
-        fields = body['event_data']
+    for body in log_bodies(payload):
+        require(isinstance(body, str), 'native body is not a string')
+        require(0 < len(body) <= 256 * 1024, 'native body size invalid')
+        require('<!DOCTYPE' not in body and '<!ENTITY' not in body, 'native XML declarations forbidden')
+        try:
+            event = ET.fromstring(body)
+        except ET.ParseError:
+            raise QualificationError('native XML parse failed') from None
+        require(event.tag == '{' + WINDOWS_EVENT_NS['w'] + '}Event', 'native XML root invalid')
+        def system(name):
+            nodes = event.findall('w:System/w:' + name, WINDOWS_EVENT_NS)
+            require(len(nodes) == 1 and nodes[0].text is not None, 'native System field missing or ambiguous')
+            return nodes[0].text
+        channel = system('Channel').casefold()
+        kind = native_uint(system('EventID'))
+        fields = {}
+        for node in event.findall('w:EventData/w:Data', WINDOWS_EVENT_NS):
+            name = node.get('Name')
+            if name in ('Image', 'ProcessName', 'Status'):
+                require(name not in fields, 'duplicate native EventData field')
+                fields[name] = node.text or ''
         if channel == SYSMON_CHANNEL.casefold():
             require(kind in (1, 5), 'unexpected Sysmon event type')
-            require(fields['Image'].casefold() == image.casefold(), 'non-fixture Windows event')
+            require(fields.get('Image', '').casefold() == image.casefold(), 'non-fixture Windows event')
         elif channel == SECURITY_CHANNEL.casefold():
             require(kind == 4689, 'unexpected Security event type')
-            require(fields['ProcessName'].casefold() == image.casefold(), 'non-fixture Security event')
-            require(native_uint(fields['Status']) == 37, 'unexpected Security exit status')
+            require(fields.get('ProcessName', '').casefold() == image.casefold(), 'non-fixture Security event')
+            require('Status' in fields and native_uint(fields['Status']) == 37, 'unexpected Security exit status')
         else:
             raise QualificationError('unexpected event channel')
-        # Event record IDs are only unique within an event channel.
-        ids.append(f'{channel}:{native_uint(body["record_id"])}')
+        ids.append(f'{channel}:{native_uint(system("EventRecordID"))}')
     require(ids, 'empty Windows fixture batch')
     return ids
 
@@ -393,6 +420,7 @@ class Receiver(http.server.ThreadingHTTPServer):
         self.lost_ack = False
         self.duplicates = 0
         self.error = False
+        self.error_reason = None
         self.lock = threading.Lock()
         with contextlib.closing(sqlite3.connect(db)) as conn, conn:
             conn.execute('CREATE TABLE accepted(id TEXT PRIMARY KEY)')
@@ -439,8 +467,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.close_connection = True
                     return
                 self.respond(200, b'{}')
-        except (OSError, ValueError, KeyError, TypeError, QualificationError, sqlite3.Error):
-            s.error = True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, QualificationError, sqlite3.Error) as error:
+            # All QualificationError descriptions here are fixed code strings.
+            # Never expose exception messages from XML/JSON, field values,
+            # arbitrary dictionary keys, URLs, credentials or native logs.
+            reason = str(error) if isinstance(error, QualificationError) else type(error).__name__
+            with s.lock:
+                if s.error_reason is None:
+                    s.error_reason = reason
+                s.error = True
             try:
                 self.respond(400, b'{}')
             except OSError:
@@ -524,7 +559,6 @@ def otel_fixture(exe, base):
 
 
 def windows_event_receivers(image, expected, security_id=None):
-    import xml.etree.ElementTree as ET
     require(len(expected) == 2 and len(set(expected)) == 2 and all(re.fullmatch(r'[1-9][0-9]*', x) for x in expected), 'invalid Sysmon fixture identifiers')
     require(security_id is None or re.fullmatch(r'[1-9][0-9]*', security_id), 'invalid Security fixture identifier')
     # Windows XPath supports exact image and native event record identifiers.
@@ -542,7 +576,7 @@ def windows_event_receivers(image, expected, security_id=None):
         receivers['windows_event_log/' + name] = {
             'query': ET.tostring(root, encoding='unicode'), 'start_at': 'beginning',
             'poll_interval': '250ms', 'storage': 'file_storage', 'suppress_rendering_info': True,
-            'event_data_format': 'map', 'retry_on_failure': {'enabled': True, 'max_elapsed_time': '0s'}}
+            'raw': True, 'retry_on_failure': {'enabled': True, 'max_elapsed_time': '0s'}}
         accepted.update(f'{channel.casefold()}:{n}' for n in ids)
     add('sysmon', SYSMON_CHANNEL, (1, 5), 'Image', expected)
     if security_id is not None:
@@ -615,7 +649,7 @@ def windows_event_fixture(exe, base, image, expected, security_id=None):
             path = base / (name + '.stderr')
             if path.is_file():
                 collector_diagnostics(path)
-        print(f'CHECK OTel fixture: accepted={len(server.accepted())}/{len(accepted)} retries={server.rejects} invalid={server.error}', flush=True)
+        print(f'CHECK OTel fixture: accepted={len(server.accepted())}/{len(accepted)} retries={server.rejects} invalid={server.error}; reason={server.error_reason or "none"}', flush=True)
         raise
     finally:
         server.shutdown()

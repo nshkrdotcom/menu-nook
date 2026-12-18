@@ -55,8 +55,11 @@ fixture working files are kept in application-owned/temporary directories and re
   Event Log receiver, plus the exact 4689 record when present. Use separate
   query-only receivers, not both `channel` and `query` (the pinned upstream
   implementation rejects that). Include the channel in each record identity.
-  Force-stop the Collector during an outage, restart, require every expected
-  native record, and test commit-before-response deduplication.
+  Request raw XML (documented receiver mode), validate the native System and
+  named EventData fields directly, and reject anything outside the exact fixture
+  identities. Force-stop the Collector during an outage, restart, require every
+  expected native record, and test commit-before-response deduplication. Failure
+  diagnostics report only fixed validation categories, never event contents.
 - WSL: run Tetragon temporarily as root without installing its service, using a
   unique BPF pin directory and file export filter matching only a synthetic binary.
   Disable network listeners and environment-variable collection, restrict exported
@@ -117,17 +120,26 @@ No interim profile reset or signed release is needed for this qualification gate
   64 old records when the source returned; do not assume exactly-once delivery.
 - Watchexec 2.8.0: Windows and WSL passed create/modify/rename/delete fixtures.
 - Sysmon: temporary scoped install, process create/terminate, CWD, parent and
-  process GUID passed. The next test addresses Security 4689 and the Event Log
-  receiver. The old supplemental WMI test was inconclusive and is removed.
-- Tetragon 1.8.0: stock WSL kernel 6.18.58.1 with BTF emitted 39 starts and
-  39 exits with corresponding native PIDs and the expected field names. The
-  previous test compared distro PIDs against host PIDs; exact per-execution
-  return codes, signals and distribution attribution still need qualification.
+  process GUID passed. Security 4689 returned exit status 37; temporary audit
+  policy restoration verified. The OTel native event input reached the fixture
+  sink, but the fixture rejected a decoded request; exact cause not established.
+  The revised test uses documented raw XML instead of assuming decoded fields.
+- Tetragon 1.8.0: stock WSL kernel 6.18.58.1 with BTF passed lifecycle, CWD,
+  parent identity, exit 0/1/37/255, SIGTERM and scoped export. All six test
+  executions matched the expected PID and mount namespace inodes despite host
+  and distro PID differences.
 
-Only the Windows process/transport and WSL process fixtures require rerunning.
+Only the Windows Event Log delivery fixture remains to qualify. The native
+Windows fixture creates a new exact event set for this test; do not rerun the
+previously passed WSL, filesystem or filelog replay checks. Native channel
+recovery is not proof that the event-log queue can replay with the source
+unavailable; the separate filelog test established that queue behavior.
+
 
 Upstream evidence: [Windows receiver configuration source at v0.167.0](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.167.0/pkg/stanza/operator/input/windows/config_windows.go),
 [WSL distribution namespace documentation](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/init.md),
 [Tetragon v1.8.0 process schema](https://github.com/cilium/tetragon/blob/v1.8.0/api/v1/tetragon/tetragon.proto),
 [Microsoft auditpol get](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/auditpol-get),
 [auditpol set](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/auditpol-set).
+
+[OpenTelemetry v0.167.0 raw XML receiver contract](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.167.0/receiver/windowseventlogreceiver/README.md).
