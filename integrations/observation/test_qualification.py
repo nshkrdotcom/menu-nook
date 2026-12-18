@@ -5,6 +5,8 @@ from pathlib import Path
 import tempfile
 import sqlite3
 import threading
+import io
+import contextlib
 import unittest
 from unittest import mock
 import zipfile
@@ -49,6 +51,41 @@ class QualificationTests(unittest.TestCase):
         e = {'tags': [{'kind': 'source', 'source': 'filesystem'}, {'kind': 'fs', 'simple': 'rename'},
                       {'kind': 'path', 'absolute': '/fixture/a'}, {'kind': 'path', 'absolute': '/fixture/b'}]}
         self.assertEqual(q.path_tags(e), (['rename'], ['/fixture/a', '/fixture/b']))
+
+    def test_watchexec_structured_renames(self):
+        for mode in ('From', 'To', 'Both', 'Any', 'Other'):
+            event = {'tags': [{'kind': 'path', 'absolute': '/fixture/a.txt'},
+                              {'kind': 'fs', 'simple': 'modify', 'full': f'Modify(Name({mode}))'}]}
+            self.assertEqual(q.path_tags(event), (['rename'], ['/fixture/a.txt']))
+        event['tags'][1]['full'] = 'Modify(Data(Content))'
+        self.assertEqual(q.path_tags(event)[0], ['modify'])
+
+    def test_readiness_retains_delayed_probe(self):
+        # Fake time advances without sleeping: the first pair is emitted only
+        # after several other probes, and must not be forgotten.
+        now = [0.0]
+        probes = []
+        def probe():
+            probes.append(len(probes) + 1)
+            return probes[-1]
+        def match(pid):
+            return pid == 1 and now[0] >= 8
+        with mock.patch.object(q.time, 'monotonic', side_effect=lambda: now[0]), \
+             mock.patch.object(q.time, 'sleep', side_effect=lambda n: now.__setitem__(0, now[0] + n)):
+            self.assertEqual(q.wait_for_lifecycle(probe, match, lambda: True, timeout=12), 1)
+        self.assertGreaterEqual(len(probes), 3)
+
+    def test_tetragon_diagnostics_never_print_content(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            (base / 'events.jsonl').write_text(json.dumps({'process_exec': {'process': {'pid': 4, 'arguments': 'PRIVATE_MARKER'}}})+'\n')
+            (base / 'tetragon.stderr').write_text('failed to attach PRIVATE_MARKER\n')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                q.tetragon_diagnostics(base, mock.Mock(poll=lambda: 1))
+            self.assertIn('starts=1 exits=0', out.getvalue())
+            self.assertIn('attach-or-load-failure', out.getvalue())
+            self.assertNotIn('PRIVATE_MARKER', out.getvalue())
 
     def test_archive_rejects_escape(self):
         with tempfile.TemporaryDirectory() as d:

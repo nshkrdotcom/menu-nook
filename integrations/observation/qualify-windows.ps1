@@ -61,8 +61,16 @@ try {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $archive = [IO.Compression.ZipFile]::OpenRead($zip)
         try {
-            $entry = $archive.GetEntry('Sysmon64.exe')
-            if (!$entry -or $entry.Length -gt 30MB) { throw 'Unexpected Sysmon archive.' }
+            # Sysinternals archives have used different filename casing. Select
+            # only a root-level x64 binary, and refuse ambiguous packages.
+            $entries = @($archive.Entries | Where-Object { $_.FullName -ieq 'Sysmon64.exe' })
+            if ($entries.Count -ne 1) {
+                Write-Host "CHECK Sysmon ZIP: $($archive.Entries.Count) entries; x64 matches=$($entries.Count)"
+                throw 'Expected one root-level Sysmon64.exe (case-insensitive). No installation performed.'
+            }
+            $entry = $entries[0]
+            if ($entry.Length -le 0 -or $entry.Length -gt 30MB) { throw 'Unexpected Sysmon executable size.' }
+            Write-Host "CHECK Sysmon x64 package entry: $($entry.FullName), $($entry.Length) bytes"
             $sysmon = Join-Path $fixtureDir 'Sysmon64.exe'
             [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$sysmon,$false)
         } finally { $archive.Dispose() }

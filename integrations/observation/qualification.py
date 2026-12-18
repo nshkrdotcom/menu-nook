@@ -217,8 +217,19 @@ def lines(path):
 
 def path_tags(event):
     tags = event.get('tags', [])
-    return ([t.get('simple') for t in tags if t.get('kind') == 'fs'],
-            [t.get('absolute') for t in tags if t.get('kind') == 'path'])
+    # Watchexec v2.8.0 serializes Notify renames as simple=modify and
+    # full=Modify(Name(From|To|Both|Any|Other)). Decode the documented
+    # structured tag rather than confusing it with the deprecated text mode.
+    kinds = []
+    for tag in tags:
+        if tag.get('kind') != 'fs':
+            continue
+        full = tag.get('full', '')
+        if isinstance(full, str) and re.fullmatch(r'Modify\(Name\((?:From|To|Both|Any|Other)\)\)', full):
+            kinds.append('rename')
+        else:
+            kinds.append(tag.get('simple'))
+    return kinds, [t.get('absolute') for t in tags if t.get('kind') == 'path']
 
 
 def watch_fixture(exe, base):
@@ -232,8 +243,8 @@ def watch_fixture(exe, base):
         if os.name == 'nt' and path.startswith('\\\\?\\'):
             path = path[4:]
         return os.path.normcase(os.path.normpath(path))
-    def seen(kind, path):
-        for event in lines(events):
+    def seen(kind, path, after=0):
+        for event in lines(events)[after:]:
             kinds, paths = path_tags(event)
             if kind in kinds and any(isinstance(p, str) and normalized(p) == normalized(str(path)) for p in paths):
                 return True
@@ -252,15 +263,27 @@ def watch_fixture(exe, base):
         require(eventually(ready, 15), 'watcher readiness not observed')
         a.write_text('create', encoding='utf-8')
         require(eventually(lambda: seen('create', a)), 'create not observed')
+        # Separate each operation from the previous debounced event batch.
+        time.sleep(.5)
+        after = len(lines(events))
         a.write_text('modify', encoding='utf-8')
-        require(eventually(lambda: seen('modify', a)), 'modify not observed')
+        require(eventually(lambda: seen('modify', a, after)), 'modify not observed')
+        time.sleep(.5)
+        after = len(lines(events))
         a.rename(b)
         # Native watcher semantics can report a paired rename, two half-renames,
         # or remove/create. Require evidence of both paths, not invented pairing.
-        require(eventually(lambda: any(seen(k, a) for k in ('rename', 'remove')) and
-                                    any(seen(k, b) for k in ('rename', 'create'))), 'rename paths not observed')
+        if not eventually(lambda: any(seen(k, a, after) for k in ('rename', 'remove')) and
+                                    any(seen(k, b, after) for k in ('rename', 'create'))):
+            # Only controlled fixture path labels and known categories, never raw logs.
+            for label, path in [('old', a), ('new', b)]:
+                observed = [k for k in ('create', 'modify', 'rename', 'remove', 'access', 'other') if seen(k, path, after)]
+                print(f'CHECK Watchexec rename {label}: {",".join(observed) or "none"}', flush=True)
+            raise QualificationError('rename paths not observed')
+        time.sleep(.5)
+        after = len(lines(events))
         b.unlink()
-        require(eventually(lambda: seen('remove', b)), 'remove not observed')
+        require(eventually(lambda: seen('remove', b, after)), 'remove not observed')
     print('PASS Watchexec: scoped create, modify, rename path evidence, remove', flush=True)
 
 
@@ -512,9 +535,63 @@ def windows_event_fixture(exe, base, image, expected):
         thread.join(timeout=5)
 
 
+def wait_for_lifecycle(probe, match, alive, timeout=120, interval=3):
+    """A delayed exec/exit pair from any readiness probe is valid evidence."""
+    deadline = time.monotonic() + timeout
+    next_probe = 0.0
+    pids = []
+    while time.monotonic() < deadline:
+        require(alive(), 'Tetragon exited before sensor readiness')
+        now = time.monotonic()
+        if now >= next_probe:
+            pids.append(probe())
+            next_probe = now + interval
+        for pid in pids:
+            if match(pid):
+                return pid
+        time.sleep(.25)
+    return None
+
+
+def tetragon_diagnostics(base, proc):
+    """Report only counts and fixed diagnostic categories, not sensor output."""
+    try:
+        records = lines(base / 'events.jsonl')
+        starts = [r['process_exec'] for r in records if isinstance(r.get('process_exec'), dict)]
+        exits = [r['process_exit'] for r in records if isinstance(r.get('process_exit'), dict)]
+        def pids(items):
+            return {r.get('process', {}).get('pid') for r in items if isinstance(r.get('process'), dict)} - {None}
+        fields = ('pid', 'exec_id', 'binary', 'cwd', 'arguments', 'parent_exec_id')
+        present = ','.join(f'{f}={sum(f in r.get("process", {}) for r in starts)}' for f in fields)
+        print(f'CHECK Tetragon: starts={len(starts)} exits={len(exits)} matched-pids={len(pids(starts)&pids(exits))} {present}', flush=True)
+    except Exception as exc:
+        print('CHECK Tetragon fixture export unreadable: ' + type(exc).__name__, flush=True)
+    try:
+        with (base / 'tetragon.stderr').open('rb') as stream:
+            # Inspect a bounded tail locally. Never return its raw contents.
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 256 * 1024))
+            text = stream.read(256 * 1024).decode('utf-8', 'replace').lower()
+        patterns = {
+            'base-sensor-loading': ('loading sensor', '__base__'),
+            'exporter-starting': ('starting json exporter', 'exporter configuration'),
+            'verifier-rejection': ('verifier log', 'verification failed', 'bpf verifier'),
+            'permission-denied': ('permission denied', 'operation not permitted'),
+            'unsupported-operation': ('operation not supported', 'not supported'),
+            'missing-kernel-symbol': ('symbol not found', 'no such file or directory', 'not found in kernel'),
+            'attach-or-load-failure': ('failed to attach', 'failed to load', 'error loading', 'failed loading'),
+            'filter-or-config-error': ('invalid filter', 'failed to parse', 'unknown flag', 'invalid configuration'),
+            'fatal-or-panic': ('level=fatal', '"level":"fatal"', 'panic:', 'level=error', '"level":"error"'),
+        }
+        found = [key for key, terms in patterns.items() if any(term in text for term in terms)]
+        print(f'CHECK Tetragon daemon: exit={proc.poll()} categories={",".join(found) or "none"}', flush=True)
+    except OSError as exc:
+        print('CHECK Tetragon diagnostics unavailable: ' + type(exc).__name__, flush=True)
+
+
 def tetragon_fixture(exe, package, base):
     require(os.name != 'nt' and os.geteuid() == 0, 'Tetragon fixture requires WSL root')
     require('microsoft' in platform.release().lower(), 'expected stock WSL environment')
+    print(f'CHECK WSL kernel={platform.release()} BTF={Path("/sys/kernel/btf/vmlinux").is_file()}', flush=True)
     require(Path('/sys/kernel/btf/vmlinux').is_file(), 'kernel BTF missing')
     # Never interfere with an existing Tetragon installation or its pinned maps.
     for name in ('/etc/tetragon', '/usr/local/lib/tetragon', '/usr/lib/tetragon', '/sys/fs/bpf/tetragon', '/var/lib/tetragon'):
@@ -547,7 +624,7 @@ def tetragon_fixture(exe, package, base):
             '--server-address=', '--health-server-address=', '--metrics-server=', '--gops-address=', '--pprof-address=',
             '--enable-process-environment-variables=false', '--enable-k8s-api=false', '--enable-cri=false',
             '--export-filename', output, '--export-file-max-size-mb=5', '--export-file-max-backups=1',
-            '--export-allowlist', allow, '--field-filters', filters]
+            '--export-allowlist', allow, '--export-denylist=', '--field-filters', filters]
     def run(status):
         p = subprocess.Popen([str(fixture), '--noprofile', '--norc', '-c', 'exit ' + str(status)],
                              cwd=base, env={'PATH': '/usr/bin:/bin', 'LANG': 'C'},
@@ -573,27 +650,34 @@ def tetragon_fixture(exe, package, base):
         require(not any('arguments' in e.get('parent', {}) for e in (a, b)), 'parent arguments escaped field filter')
         return a, b
     with child(argv, base, 'tetragon', graceful=True) as proc:
-        # Prove readiness with actual process pairs, not an arbitrary delay.
-        def ready():
-            require(proc.poll() is None, 'Tetragon exited before sensor readiness')
-            pid = run(37)
-            return eventually(lambda: match(pid, 37), 2)
-        require(eventually(ready, 60), 'stock WSL kernel did not produce a complete Tetragon lifecycle')
-        for status in (0, 1, 37, 255):
-            pid = run(status)
-            require(eventually(lambda: match(pid, status), 20), 'missing Tetragon fixture lifecycle')
-        p = subprocess.Popen([str(fixture), '--noprofile', '--norc', '-c', 'while :; do :; done'], cwd=base,
-                             env={'PATH': '/usr/bin:/bin', 'LANG': 'C'}, stdin=subprocess.DEVNULL,
+        # Tetragon's default enrichment cache retries for up to 30 seconds.
+        # The old two-second wait forgot late pairs and gave a false negative.
+        try:
+            require(wait_for_lifecycle(lambda: run(37), lambda pid: match(pid, 37),
+                                       lambda: proc.poll() is None) is not None,
+                    'no complete Tetragon lifecycle after 120-second readiness window')
+            for status in (0, 1, 37, 255):
+                pid = run(status)
+                require(eventually(lambda: match(pid, status), 45), 'missing Tetragon fixture lifecycle')
+        except Exception:
+            tetragon_diagnostics(base, proc)
+            raise
+        p = subprocess.Popen([str(fixture), '--noprofile', '--norc', '-c', 'read -r fixture_line'], cwd=base,
+                             env={'PATH': '/usr/bin:/bin', 'LANG': 'C'}, stdin=subprocess.PIPE,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             time.sleep(.25)
             p.send_signal(signal.SIGTERM)
             require(p.wait(timeout=5) == -signal.SIGTERM, 'signal fixture did not terminate')
-            require(eventually(lambda: match(p.pid, sig='SIGTERM'), 20), 'signal exit event missing')
+            require(eventually(lambda: match(p.pid, sig='SIGTERM'), 45), 'signal exit event missing')
+        except Exception:
+            tetragon_diagnostics(base, proc)
+            raise
         finally:
             if p.poll() is None:
                 p.kill()
                 p.wait()
+            p.stdin.close()
         subprocess.run([str(outside), '--noprofile', '--norc', '-c', 'exit 0'], cwd=base, timeout=5, check=True)
         time.sleep(1)
         for record in lines(output):
@@ -607,6 +691,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('cache', type=Path)
     parser.add_argument('--prepare', action='store_true')
+    parser.add_argument('--watchexec-only', action='store_true', help='Do not repeat previously qualified filelog replay')
     parser.add_argument('--tetragon-root', action='store_true')
     parser.add_argument('--windows-image')
     parser.add_argument('--event-ids')
@@ -620,7 +705,8 @@ def main():
         for component, win in [('otel', True), ('watchexec', True), ('otel', False), ('watchexec', False), ('tetragon', False)]:
             download(component, args.cache, win)
         return
-    components = ('tetragon',) if args.tetragon_root else (('otel',) if args.windows_image else ('otel', 'watchexec'))
+    require(sum(bool(x) for x in (args.tetragon_root, args.windows_image, args.watchexec_only)) <= 1, 'conflicting component selection')
+    components = ('tetragon',) if args.tetragon_root else (('otel',) if args.windows_image else (('watchexec',) if args.watchexec_only else ('otel', 'watchexec')))
     failures = []
     with tempfile.TemporaryDirectory(prefix='jarvis-qualification-') as tmp:
         root = Path(tmp).resolve()

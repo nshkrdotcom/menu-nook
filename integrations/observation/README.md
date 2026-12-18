@@ -55,7 +55,9 @@ fixture working files are kept in application-owned/temporary directories and re
   mounted as needed by the upstream sensor; no kernel or WSL configuration edits.
 - Both systems: exercise the real Watchexec JSON event stream in a fresh synthetic
   directory. Require create, modify, old/new rename path evidence, and removal;
-  do not infer rename pairing from order alone.
+  decode `Modify(Name(...))` from the structured JSON tag; do not infer rename
+  pairing from order alone. Separate each fixture operation from the previous
+  debounced batch.
 - Both systems: real OTel filelog receiver, persistent file storage and exporter
   queue with a local synthetic HTTP sink. Kill the collector while the sink
   rejects requests, remove the source temporarily, restart and verify all 64
@@ -91,3 +93,7 @@ remain in the current source and installed pair until the actual direct replacem
 is ready; they are not fallback paths for the new production architecture. Remove
 them, their schema, tests, enrollment and dashboard references in that replacement.
 No interim profile reset or signed release is needed for this qualification gate.
+
+Filelog replay passed on Windows and WSL at the initial workstation gate.
+Use `--watchexec-only` for a targeted retry; the separate Windows Event Log
+receiver test is still required.
