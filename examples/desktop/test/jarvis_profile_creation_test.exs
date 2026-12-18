@@ -144,6 +144,24 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     assert %{status: 503} = request.(body)
   end
 
+  unless System.get_env("NOOK_TEST_HELPER") do
+    @tag skip: true
+  end
+  test "the real Watchexec port closes on pressure and leaves one explicit overflow" do
+    config = fixture()
+    [{_, %{selection: selection}}] = Map.to_list(config.sources)
+    assert {:ok, watch} = H.Watchexec.open(selection, config)
+    port = watch.port
+
+    try do
+      assert :overflow = H.Watchexec.accept(watch, {:noeol, "oversized"})
+      assert %{port: nil, pending: [%{"gap" => "overflow"}]} = H.Watchexec.overflow(watch)
+      assert Port.info(port) == nil
+    after
+      if Port.info(port), do: Port.close(port)
+    end
+  end
+
   @tag @profile_tags
   test "expiry confirmation binds one session and advances the protected floor" do
     config = paused_fixture()

@@ -16,6 +16,13 @@ defmodule NookDesktop.JarvisWorkstationTest do
       %{"kind" => "path", "absolute" => "/home/fixture/project/.env"},
       %{"kind" => "path", "absolute" => "/home/fixture/project/../secret.txt"}]}
     assert [event] = H.Watchexec.normalize(packet, selection, @env)
+    # Direct adapter limits: an unparseable/unsupported filesystem message
+    # is not quiet collection, and exceeding pending capacity stops the input.
+    state = %{selection: selection, session: @env, pending: List.duplicate(event, 256)}
+    assert :overflow = H.Watchexec.accept(state, {:eol, JSON.encode!(packet)})
+    assert :overflow = H.Watchexec.accept(state, {:noeol, "truncated"})
+    assert [%{"gap" => "incomplete"}] = H.Watchexec.normalize(%{"tags" => [%{"kind" => "fs", "simple" => "other"}]}, selection, @env)
+    assert [] = H.Watchexec.normalize(%{"tags" => [%{"kind" => "fs", "simple" => "modify"}, %{"kind" => "path", "absolute" => "/home/fixture/project/.env"}]}, selection, @env)
     assert event["fields"]["path"] == "a.txt"
     assert event["fields"]["operation"] == "modify"
     refute Map.has_key?(event, "text")

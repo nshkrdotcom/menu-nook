@@ -74,15 +74,21 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     end
   end
 
-  # Watchexec owns OS notifications and filtering. The only in-memory batch
-  # here is bounded; excess observations are explicitly represented as a gap.
-  def handle_info({port, {:data, line}}, %{watch: %{port: port} = watch} = s) do
-    watch = H.Watchexec.accept(watch, line)
-    if not watch.scheduled and watch.pending != [] do
-      Process.send_after(self(), :watch_flush, 100)
-      {:noreply, %{s | watch: %{watch | scheduled: true}}}
-    else
-      {:noreply, %{s | watch: watch}}
+  # Stop an overloaded producer before continuing admission. The threshold
+  # observes pressure when this worker runs; it does not bound queued port
+  # messages while the worker is blocked on a Gate call.
+  def handle_info({port, {:data, line}}, %{watch: %{port: port} = watch} = s) when is_port(port) do
+    result = if H.Watchexec.pressure?(), do: :overflow, else: H.Watchexec.accept(watch, line)
+
+    case result do
+      :overflow -> stop_watch_input(s)
+      {:ok, watch} ->
+        if not watch.scheduled and watch.pending != [] do
+          Process.send_after(self(), :watch_flush, 100)
+          {:noreply, %{s | watch: %{watch | scheduled: true}}}
+        else
+          {:noreply, %{s | watch: watch}}
+        end
     end
   end
 
@@ -92,36 +98,10 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
   def handle_info({port, {:exit_status, _}}, %{journal_watch: %{port: port}} = s),
     do: {:stop, :normal, s}
 
-  def handle_info(:watch_flush, %{watch: watch} = s) when is_map(watch) do
-    {events, rest} = Enum.split(watch.pending, s.spec.items)
-    if events == [] do
-      status(s, :idle)
-      {:noreply, %{s | watch: %{watch | scheduled: false}}}
-    else
-      result =
-        case Jarvis.reserve_page(s.gate, s.lease, s.spec) do
-          {:ok, ticket} ->
-            try do
-              with :ok <- Jarvis.begin_read(s.gate, ticket),
-                do: commit_events(s, ticket, events, "observed_by_host")
-            after
-              Jarvis.release_page(s.gate, ticket)
-            end
-          error -> error
-        end
-      case result do
-        {:ok, cursor} ->
-          status(s, :committed)
-          send(self(), :watch_flush)
-          {:noreply, %{s | cursor: cursor, watch: %{watch | pending: rest, scheduled: true}}}
-        {:error, reason} when reason in [:busy, :capacity] ->
-          status(s, reason)
-          Process.send_after(self(), :watch_flush, 250)
-          {:noreply, s}
-        _ -> {:stop, :normal, s}
-      end
-    end
+  def handle_info(:watch_flush, %{watch: %{port: port}} = s) when is_port(port) do
+    if H.Watchexec.pressure?(), do: stop_watch_input(s), else: flush_watch(s)
   end
+  def handle_info(:watch_flush, %{watch: %{port: nil}} = s), do: flush_watch(s)
 
   # Journal storage owns recovery. A reader never advances its committed
   # position until the same existing Jarvis admission transaction succeeds.
@@ -147,7 +127,8 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     case result do
       {:ok, cursor, next} -> later(%{s | cursor: cursor, journal_watch: next}, :journal_read, 0, :committed)
       {:idle, next} -> later(%{s | journal_watch: next}, :journal_read, 1000, :idle)
-      {:error, reason} when reason in [:busy, :capacity] -> later(s, :journal_read, 250, reason)
+      {:error, :busy} -> later(s, :journal_read, 250, :busy)
+      {:error, :capacity} -> halt_capacity(s)
       _ ->
         status(s, :unavailable)
         {:stop, :normal, s}
@@ -158,6 +139,55 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     do: {:noreply, release_claim(s)}
   def handle_info({:DOWN, _, :process, _, _}, s), do: {:stop, :normal, s}
   def handle_info(_, s), do: {:noreply, s}
+
+  defp stop_watch_input(s) do
+    status(s, :coverage_gap)
+    send(self(), :watch_flush)
+    {:noreply, %{s | watch: H.Watchexec.overflow(s.watch)}}
+  end
+
+  defp flush_watch(%{watch: watch} = s) do
+    {events, rest} = Enum.split(watch.pending, s.spec.items)
+
+    if events == [] do
+      status(s, :idle)
+      {:noreply, %{s | watch: %{watch | scheduled: false}}}
+    else
+      result =
+        case Jarvis.reserve_page(s.gate, s.lease, s.spec) do
+          {:ok, ticket} ->
+            try do
+              with :ok <- Jarvis.begin_read(s.gate, ticket),
+                do: commit_events(s, ticket, events, "observed_by_host")
+            after
+              Jarvis.release_page(s.gate, ticket)
+            end
+          error -> error
+        end
+
+      case result do
+        {:ok, _cursor} when is_nil(watch.port) ->
+          # The overflow gap committed. SourceManager's existing retry opens
+          # a fresh producer and records its separate restart boundary.
+          {:stop, :normal, s}
+        {:ok, cursor} ->
+          status(s, :committed)
+          send(self(), :watch_flush)
+          {:noreply, %{s | cursor: cursor, watch: %{watch | pending: rest, scheduled: true}}}
+        {:error, :busy} ->
+          status(s, if(is_nil(watch.port), do: :coverage_gap, else: :busy))
+          Process.send_after(self(), :watch_flush, 250)
+          {:noreply, s}
+        {:error, :capacity} -> halt_capacity(s)
+        _ -> {:stop, :normal, s}
+      end
+    end
+  end
+
+  defp halt_capacity(s) do
+    status(s, :capacity)
+    {:stop, {:shutdown, :capacity}, s}
+  end
 
   # A single HTTP request claims a source's bounded read credit before its body
   # is consumed. OTel retains unacknowledged data; this path has no second queue.

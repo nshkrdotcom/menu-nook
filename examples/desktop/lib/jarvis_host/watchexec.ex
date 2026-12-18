@@ -4,6 +4,7 @@ defmodule NookDesktop.JarvisHost.Watchexec do
   alias Jarvis.Core.Workstation
 
   @max_pending 256
+  @mailbox_high_water 256
   @gap %{"gap" => "overflow"}
   @ignored ~w(.git .env .ssh .aws .gnupg node_modules target _build deps appdata private build dist venv __pycache__ htmlcov)
 
@@ -16,7 +17,7 @@ defmodule NookDesktop.JarvisHost.Watchexec do
       port = Port.open({:spawn_executable, String.to_charlist(exe)},
         [:binary, :exit_status, :hide, :use_stdio, {:line, 16_384},
          args: Enum.map(args, &String.to_charlist/1)])
-      {:ok, %{port: port, selection: selection, session: H.id(), fragment: false,
+      {:ok, %{port: port, selection: selection, session: H.id(),
               scheduled: true, pending: [%{"gap" => "source_restart"}]}}
     else
       _ -> {:error, :unavailable}
@@ -36,52 +37,73 @@ defmodule NookDesktop.JarvisHost.Watchexec do
 
   defp executable(_, _), do: {:error, :unavailable}
 
-  def accept(s, {:noeol, _}), do: enqueue(%{s | fragment: true}, [@gap])
-  def accept(%{fragment: true} = s, {:eol, _}), do: %{s | fragment: false}
+  # This is an observed pressure threshold, not a hard VM/OS mailbox bound.
+  # The worker closes the port on pressure rather than dropping an unlimited
+  # stream into the mailbox while blocked on durable admission.
+  def pressure? do
+    {:message_queue_len, count} = Process.info(self(), :message_queue_len)
+    count >= @mailbox_high_water
+  end
+
+  def accept(_s, {:noeol, _}), do: :overflow
   def accept(s, {:eol, bytes}) do
     events =
       case JSON.decode(bytes) do
         {:ok, value} -> normalize(value, s.selection, s.session)
         _ -> [%{"gap" => "incomplete"}]
       end
-    enqueue(s, events)
-  end
-  def accept(s, _), do: s
 
-  defp enqueue(s, []), do: s
-  defp enqueue(s, events) do
     pending = s.pending ++ events
-    if length(pending) > @max_pending do
-      %{s | pending: Enum.take(pending, @max_pending - 1) ++ [@gap]}
-    else
-      %{s | pending: pending}
+    if length(pending) > @max_pending, do: :overflow, else: {:ok, %{s | pending: pending}}
+  end
+  def accept(s, _), do: {:ok, s}
+
+  def overflow(%{port: port} = s) do
+    try do
+      Port.close(port)
+    rescue
+      ArgumentError -> :ok
     end
+
+    # Discard uncertain buffered notifications. Only a single explicit gap
+    # remains; no more raw data is accepted from this closed port.
+    %{s | port: nil, scheduled: true, pending: [@gap]}
   end
 
   # Watchexec provides kind and path tags. Never infer a rename pair from an
   # ambiguous notification. Paths are relative to the explicitly enrolled root.
   def normalize(%{"tags" => tags}, selection, session) when is_list(tags) do
     fs = Enum.find(tags, &match?(%{"kind" => "fs"}, &1))
-    if fs && fs["simple"] in ~w(create modify remove) do
-      op = operation(fs)
-      tags
-      |> Enum.flat_map(fn
-        %{"kind" => "path", "absolute" => path} ->
-          case relative(path, selection["target"]) do
-            {:ok, rel} ->
-              resource = Workstation.digest(rel)
-              {:ok, ctx} = H.WorkstationProbe.context(selection, session, resource, "watchexec")
-              [H.WorkstationProbe.event(ctx, %{"operation" => op, "path" => rel})]
-            _ -> []
-          end
-        _ -> []
-      end)
-      |> Enum.uniq_by(& &1["fields"]["path"])
-    else
-      []
+    paths = Enum.filter(tags, &match?(%{"kind" => "path"}, &1))
+
+    cond do
+      # Non-filesystem events (signals, keyboard, empty startup) are not
+      # filesystem observations. A path without a filesystem kind is unknown.
+      not Enum.all?(tags, &match?(%{"kind" => kind} when is_binary(kind), &1)) -> [%{"gap" => "incomplete"}]
+      is_nil(fs) and paths == [] -> []
+      is_nil(fs) or paths == [] -> [%{"gap" => "incomplete"}]
+      fs["simple"] not in ~w(create modify remove) -> [%{"gap" => "incomplete"}]
+      true ->
+        op = operation(fs)
+        paths
+        |> Enum.flat_map(fn
+          %{"absolute" => path} when is_binary(path) ->
+            case relative(path, selection["target"]) do
+              {:ok, rel} ->
+                resource = Workstation.digest(rel)
+                {:ok, ctx} = H.WorkstationProbe.context(selection, session, resource, "watchexec")
+                [H.WorkstationProbe.event(ctx, %{"operation" => op, "path" => rel})]
+              _ -> []
+            end
+          _ -> [%{"gap" => "incomplete"}]
+        end)
+        |> Enum.uniq_by(fn
+          %{"gap" => reason} -> {:gap, reason}
+          event -> event["fields"]["path"]
+        end)
     end
   end
-  def normalize(_, _, _), do: []
+  def normalize(_, _, _), do: [%{"gap" => "incomplete"}]
 
   defp operation(%{"simple" => "modify", "full" => "Modify(Name(From))"}), do: "remove"
   defp operation(%{"simple" => "modify", "full" => "Modify(Name(To))"}), do: "create"

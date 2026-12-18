@@ -842,7 +842,7 @@ defmodule NookDesktop.JarvisHost.Console do
 
     details = [
       "<details class='technical' id='collection-diagnostics'><summary>Technical collection diagnostics</summary>",
-      "<p>Retained counts exclude forgotten, expired and derived material; permanent/pinned originals only. Recent means committed in the last 15 minutes. A quiet source is not necessarily broken. Gap rows are not lost-event counts.</p>",
+      "<p>Retained counts exclude forgotten, expired and derived material; permanent/pinned originals only. Recent means committed in the last 15 minutes. Idle means the reader is connected or waiting, not that filesystem watches are registered. A quiet source is not necessarily broken. Capacity means a file source stopped rather than accumulating more input; resolve storage capacity before pausing and resuming. Gap rows are not lost-event counts.</p>",
       "<div class='table-scroll'><table><tr><th>Source / mechanism</th><th>Authorized scope</th><th>Worker</th>",
       "<th>Retained</th><th>Last 15 min</th><th>Last committed / observed (UTC)</th><th>Payload bytes</th><th>Gap reasons</th></tr>",
       rows, "</table></div>",

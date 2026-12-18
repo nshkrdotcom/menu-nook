@@ -31,7 +31,7 @@ filesystem coverage remains host-connected. No shell profile edits.
 | Sysmon / Windows Security Event Log | Keep Microsoft-signed OS process lifecycle events (Sysmon 1/5, audit 4689), scoped by configured user/SID and cutoff. Installed Sysmon version and OS log retention are not established by the source pin. Raw OS events may contain more information than the retained normalized representation. |
 | OpenTelemetry Collector Contrib 0.167.0 | Keep upstream Windows service/task and persistent delivery queue. The configured Windows receivers poll at 250 ms. Field transforms and source-specific loopback credentials precede host admission. Export queue uses file_storage with fsync, configured max_size 268435456, 8192 queue entries, one consumer, batches of 8-16 items and 200 ms flush. These are configuration limits, not measured occupancy or an end-to-end lossless guarantee. Host ACK follows commit. |
 | Tetragon 1.8.0 | Keep the existing root-owned guest systemd service, UID/namespace/root scope and field masking. Export files rotate; guest availability and retention can bound coverage. No second guest BEAM or new shipper. |
-| Watchexec 2.8.0 | Keep Windows direct OTP port and WSL user-owned units. Windows pending normalized buffer is bounded (256); upstream notifications and port mailbox load are not a durable delivery guarantee. WSL units write to dedicated journal namespace with configured 64 MiB and seven-day target, not a private spool. |
+| Watchexec 2.8.0 | Keep Windows direct OTP port and WSL user-owned units. Windows pending normalized buffer is bounded (256); an oversized line, normalized overflow or observed 256-message mailbox high-water closes the port and attempts to commit an overflow gap before the existing source retry. This is not a hard raw mailbox limit while blocked on admission. A file worker stops at durable storage capacity and remains halted until explicit activation; source history may be incomplete. WSL units write to dedicated journal namespace with configured 64 MiB and seven-day target, not a private spool. |
 | libsystemd adapter | Keep existing narrow reader, remove hidden process-dictionary port cache. Each enrolled WSL filesystem worker owns one framed port, requests at most 16 native rows / 262144 response bytes after read credit; idle interval is 1 second. Resume from the committed cursor, represent known discontinuities as gaps, and restart the worker on transport failure. No new executable or native rebuild. |
 | profile-security | Keep existing signed Win32 utility, separate from tray and acquisition. Owner ACL, no-reparse checks, share-exclusive lock and atomic private-file replacement are security requirements, not interchangeable with ordinary path-based file IO. |
 
@@ -60,3 +60,22 @@ an observed fact or an accepted retention limitation. Bandit, VM/OS buffers,
 JSON/XML parser allocations and the Watchexec mailbox are not globally bounded
 by these admission reservations. Sender-size and source-pressure disposition,
 durable filtered checkpoints and complete coverage accounting remain open.
+
+
+### Watch readiness and pressure
+
+The pinned Watchexec CLI does not expose the Rust library's `fs_ready` receiver
+in its event-only interface. The library signal itself denotes settled
+reconciliation, not success of every directory registration. No new probe,
+registration delay or scanner is used. `idle` denotes a connected/quiet reader,
+not verified producer coverage; `Admission armed` is an authority state.
+An observed source restart/overflow or malformed record is an explicit gap.
+A WSL file unit's restart while the native cursor remains valid is not yet
+represented by a producer invocation boundary; this remains open D04.
+Filtered-only reads advance in memory and may repeat after reader restart,
+bounded by native retention and per-request limits, not by a durable consumed-
+through checkpoint. This repeat policy is not yet accepted. No fake evidence
+item is created to acknowledge a filtered-only page.
+
+References: https://github.com/watchexec/watchexec/blob/v2.8.0/crates/cli/src/lib.rs
+and https://docs.rs/watchexec/8.4.4/watchexec/config/struct.Config.html#method.fs_ready .
