@@ -222,6 +222,43 @@ defmodule NookDesktop.JarvisProfileCreationTest do
   end
 
   @tag @profile_tags
+  test "the protected Journal checks actual database and operation file ACLs" do
+    config = fixture()
+    assert {:ok, opened} = JournalProfile.open(config)
+    assert :ok = Database.close(opened.db)
+
+    check = fn -> H.Process.run(config.helper, ["--profile-check", config.dir], timeout: 3_000) end
+    assert {:ok, "OK"} = check.()
+    active = Path.join(config.dir, "journal.sqlite3")
+
+    for path <- [
+          active,
+          Path.join(config.dir, "journal.create-" <> H.id() <> ".sqlite3"),
+          Path.join(config.dir, "journal-" <> H.id() <> ".sqlite3")
+        ] do
+      if path != active, do: File.cp!(active, path)
+      assert {:ok, "OK"} = check.()
+
+      try do
+        assert {_, 0} = System.cmd("icacls", [path, "/grant:r", "*S-1-1-0:R"])
+        assert {:error, _} = check.()
+
+        if path == active do
+          assert {:error, :recovery_required} = JournalProfile.open(config)
+        end
+      after
+        assert {_, 0} = System.cmd("icacls", [path, "/remove:g", "*S-1-1-0"])
+        if path != active, do: File.rm!(path)
+      end
+    end
+
+    assert {:ok, "OK"} = check.()
+    assert {:ok, reopened} = JournalProfile.open(config)
+    assert reopened.profile == opened.profile
+    assert :ok = Database.close(reopened.db)
+  end
+
+  @tag @profile_tags
   test "fresh guest provisioning still rejects unrelated profile entries" do
     config = guest_fixture()
     unexpected = Path.join(config.dir, "unexpected.txt")

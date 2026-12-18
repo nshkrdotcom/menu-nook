@@ -124,18 +124,25 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
   end
 
   def open(config) do
-    guard_path = Path.join(config.guard_dir, "guard.json")
-    manifest_path = Path.join(config.dir, "journal-profile.json")
-    db_path = Path.join(config.dir, "journal.sqlite3")
+    # ProfileOwner holds the exclusive lock. Check real current database,
+    # creation/restore files and sidecars before inspecting or opening SQLite.
+    with {:ok, "OK"} <-
+           H.Process.run(config.helper, ["--profile-check", config.dir], timeout: 3_000) do
+      guard_path = Path.join(config.guard_dir, "guard.json")
+      manifest_path = Path.join(config.dir, "journal-profile.json")
+      db_path = Path.join(config.dir, "journal.sqlite3")
 
-    if F.absent?(guard_path) and F.absent?(manifest_path) and F.absent?(db_path) and
-         F.absent?(Path.join(config.dir, "identity.key")) do
-      create(config, db_path)
-    else
-      case object(config, config.guard_dir, "guard") do
-        {:ok, %{"phase" => "creating"} = guard} -> resume_creation(config, db_path, guard)
-        _ -> reopen(config, db_path)
+      if F.absent?(guard_path) and F.absent?(manifest_path) and F.absent?(db_path) and
+           F.absent?(Path.join(config.dir, "identity.key")) do
+        create(config, db_path)
+      else
+        case object(config, config.guard_dir, "guard") do
+          {:ok, %{"phase" => "creating"} = guard} -> resume_creation(config, db_path, guard)
+          _ -> reopen(config, db_path)
+        end
       end
+    else
+      _ -> {:error, :recovery_required}
     end
   rescue
     _ -> {:error, :recovery_required}

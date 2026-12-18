@@ -23,26 +23,22 @@ defmodule NookDesktop.JarvisHost do
 
   defp installed_config(dir) do
     case File.lstat(Path.join(dir, "profile.json")) do
-      {:ok, %{type: :regular}} -> {:ok, config!(Path.join(dir, "jarvis.sqlite3"))}
+      {:ok, %{type: :regular}} -> {:ok, config!(dir)}
       {:error, :enoent} -> if File.exists?(dir), do: :recovery_required, else: :setup_required
       _ -> :recovery_required
     end
   end
 
-  defp config!(path) do
-    dir = Path.dirname(path)
-
-    unless Path.type(path) == :absolute and File.dir?(dir),
+  defp config!(dir) do
+    unless Path.type(dir) == :absolute and File.dir?(dir),
       do: raise("Jarvis profile requires an existing absolute private directory")
 
     helper =
       Path.join(System.fetch_env!("RELEASE_ROOT"), "bin/profile-security.exe")
 
-    # Windows opens no private store until native validation succeeds.
-    check_installation(path, helper, dir)
-
-    settings =
-      load_profile(helper, dir)
+    # The protected read validates the directory and the actual profile file.
+    # JournalProfile validates the selected store under the profile lock.
+    settings = load_profile(helper, dir)
 
     {:ok, models} = NookDesktop.JarvisConfig.models(settings["model"])
     # Owner selection is not a live model capability probe. Exact digest
@@ -53,7 +49,6 @@ defmodule NookDesktop.JarvisHost do
         else: []
 
     config = %{
-      path: path,
       dir: dir,
       model: settings["model"],
       models: models,
@@ -99,12 +94,6 @@ defmodule NookDesktop.JarvisHost do
     else
       _ -> raise("Invalid Jarvis profile configuration")
     end
-  end
-
-  defp check_installation(path, helper, dir) do
-    unless match?({:win32, _}, :os.type()) and Path.basename(path) == "jarvis.sqlite3" and
-             is_binary(helper) and __MODULE__.Process.run(helper, ["--profile-check", dir]) == {:ok, "OK"},
-           do: raise("Jarvis private profile validation failed")
   end
 end
 

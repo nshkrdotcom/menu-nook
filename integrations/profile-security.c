@@ -3,6 +3,7 @@
 #include <aclapi.h>
 #include <strsafe.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -64,12 +65,44 @@ done:
     return ok;
 }
 
+/* JournalProfile creates journal.sqlite3 and journal.create-<id>.sqlite3;
+   Backup selects journal-<id>.sqlite3 on restore. All have SQLite sidecars. */
+static BOOL journal_filename(const WCHAR *name)
+{
+    if (wcsncmp(name, L"journal", 7)) return FALSE;
+    const WCHAR *suffix = name + 7;
+    if (*suffix == L'-' || !wcsncmp(suffix, L".create-", 8)) {
+        const WCHAR *id = suffix + (*suffix == L'-' ? 1 : 8);
+        if (wcsspn(id, L"0123456789abcdef") != 32) return FALSE;
+        suffix = id + 32;
+    }
+    return !wcscmp(suffix, L".sqlite3") || !wcscmp(suffix, L".sqlite3-wal") ||
+        !wcscmp(suffix, L".sqlite3-shm") || !wcscmp(suffix, L".sqlite3-journal");
+}
+
+static BOOL profile_file_check(const WCHAR *full, const WCHAR *name)
+{
+    WCHAR checked[MAX_PATH];
+    if (!ordinary_path(full, FALSE, checked)) {
+        fwprintf(stderr, L"Unsafe profile file path: %ls\n", name);
+        return FALSE;
+    }
+    if (!private_acl(checked)) {
+        fwprintf(stderr, L"Profile file ACL rejected: %ls\n", name);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 static BOOL profile_check(const WCHAR *dir)
 {
     WCHAR path[MAX_PATH], full[MAX_PATH];
-    const WCHAR *files[] = {L"profile.json", L"native-collection.json", L"guest-collection.paused", L"jarvis.sqlite3", L"jarvis.sqlite3-wal",
-        L"jarvis.sqlite3-shm", L"jarvis.sqlite3-journal", L"journal-profile.json", L"identity.key", L"backup.json", L"settings.json", L"locators.json", L"guard.json", L"profile.lock"};
-    if (!ordinary_path(dir, TRUE, path) || !private_acl(path)) return FALSE;
+    const WCHAR *files[] = {L"profile.json", L"native-collection.json", L"guest-collection.paused",
+        L"journal-profile.json", L"identity.key", L"backup.json", L"settings.json", L"locators.json", L"guard.json", L"profile.lock"};
+    if (!ordinary_path(dir, TRUE, path) || !private_acl(path)) {
+        fputws(L"Profile directory path or ACL rejected\n", stderr);
+        return FALSE;
+    }
     for (unsigned i = 0; i < ARRAYSIZE(files); ++i) {
         if (FAILED(StringCchPrintfW(full, MAX_PATH, L"%s\\%s", path, files[i]))) return FALSE;
         DWORD attr = GetFileAttributesW(full);
@@ -77,23 +110,22 @@ static BOOL profile_check(const WCHAR *dir)
             if (GetLastError() != ERROR_FILE_NOT_FOUND) return FALSE;
             continue;
         }
-        WCHAR checked[MAX_PATH];
-        if (!ordinary_path(full, FALSE, checked) || !private_acl(checked)) return FALSE;
+        if (!profile_file_check(full, files[i])) return FALSE;
     }
-    if (FAILED(StringCchPrintfW(full, MAX_PATH, L"%s\\journal-*.sqlite3*", path))) return FALSE;
+    if (FAILED(StringCchPrintfW(full, MAX_PATH, L"%s\\journal*.sqlite3*", path))) return FALSE;
     WIN32_FIND_DATAW entry;
     HANDLE search = FindFirstFileW(full, &entry);
     if (search == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
     BOOL valid = TRUE;
     do {
         const WCHAR *name = entry.cFileName;
-        const WCHAR *suffix = wcslen(name) >= 40 ? name + 40 : L"";
-        if (wcsncmp(name, L"journal-", 8) || wcsspn(name + 8, L"0123456789abcdef") != 32 ||
-            (wcscmp(suffix, L".sqlite3") && wcscmp(suffix, L".sqlite3-wal") &&
-             wcscmp(suffix, L".sqlite3-shm") && wcscmp(suffix, L".sqlite3-journal"))) { valid = FALSE; break; }
-        WCHAR checked[MAX_PATH];
+        if (!journal_filename(name)) {
+            fputws(L"Unexpected Journal database name\n", stderr);
+            valid = FALSE;
+            break;
+        }
         if (FAILED(StringCchPrintfW(full, MAX_PATH, L"%s\\%s", path, name)) ||
-            !ordinary_path(full, FALSE, checked) || !private_acl(checked)) { valid = FALSE; break; }
+            !profile_file_check(full, name)) { valid = FALSE; break; }
     } while (FindNextFileW(search, &entry));
     if (valid && GetLastError() != ERROR_NO_MORE_FILES) valid = FALSE;
     FindClose(search);
