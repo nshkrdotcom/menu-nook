@@ -3,6 +3,7 @@ defmodule NookDesktop.JarvisHost.JournalWatch do
   alias NookDesktop.JarvisHost, as: H
   alias Jarvis.Core.Workstation
   @prefix "journal:"
+  @max_response 262_144
 
   def open(%{"kind" => "ubuntu-files", "id" => id, "target" => target} = selection, cursor) do
     with true <- H.WorkstationTarget.valid?("ubuntu-files", target),
@@ -14,7 +15,12 @@ defmodule NookDesktop.JarvisHost.JournalWatch do
         @prefix <> value -> value
         _ -> "-"
       end
-      {:ok, %{exe: exe, args: args, selection: selection, position: position, initial: position == "-"}}
+      # The source worker owns this port for the lifetime of its lease. The
+      # reader waits for a cursor request; no journal batch is read on open.
+      port = Port.open({:spawn_executable, String.to_charlist(exe)},
+        [:binary, :exit_status, :use_stdio, :hide, {:packet, 4},
+         args: Enum.map(args, &String.to_charlist/1)])
+      {:ok, %{port: port, selection: selection, position: position, initial: position == "-"}}
     else
       _ -> {:error, :unavailable}
     end
@@ -22,11 +28,19 @@ defmodule NookDesktop.JarvisHost.JournalWatch do
     _ -> {:error, :unavailable}
   end
 
-  def next(state, limit) do
-    case H.Process.exchange(state.exe, state.args, state.position, 1500) do
-      {:ok, bytes} -> decode(bytes, state, limit)
-      _ -> {:error, :unavailable}
+  def next(%{port: port} = state, limit) do
+    true = Port.command(port, state.position)
+
+    receive do
+      {^port, {:data, bytes}} when byte_size(bytes) <= @max_response ->
+        decode(bytes, state, limit)
+      {^port, {:data, _}} -> {:error, :unavailable}
+      {^port, {:exit_status, _}} -> {:error, :unavailable}
+    after
+      1_500 -> {:error, :unavailable}
     end
+  rescue
+    _ -> {:error, :unavailable}
   end
 
   def decode(<<status, ?\n, body::binary>>, state, limit) when status in [?O, ?G] and limit in 2..32 do

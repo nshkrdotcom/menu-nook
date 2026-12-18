@@ -1,9 +1,9 @@
 {
     "contract":  {
-                     "package":  "0.2.0",
+                     "package":  "0.3.0",
                      "journal":  1,
                      "evidence":  1,
                      "receipt":  1
                  },
-    "commit":  "3a0b8f4b37fd9b4b1dfc259d52ffd88baa549c54"
+    "commit":  "166e959d3e60cc5e98f03d89805797e294f9fb48"
 }

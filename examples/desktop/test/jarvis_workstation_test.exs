@@ -28,5 +28,21 @@ defmodule NookDesktop.JarvisWorkstationTest do
       H.WorkstationPage.build(key, spec, cursor, [%{"gap" => "source_restart"}, event], "observed_by_host")
     assert item.fields["mechanism"] == "watchexec"
     assert item.fields["coverage"] == "partial"
+
+    native = %{selection: selection, position: "-", initial: true}
+    json = JSON.encode!(packet)
+    rows = "O\ncursor-1\t42\t#{json}\ncursor-2\t43\t#{json}\n"
+    assert {:ok, [%{"gap" => "source_restart"}, first], "journal:cursor-1", next} =
+      H.JournalWatch.decode(rows, native, 2)
+    assert first["occurred_us"] == 42
+    assert first["fields"]["path"] == "a.txt"
+    assert {:ok, [second], "journal:cursor-2", _} =
+      H.JournalWatch.decode("O\ncursor-2\t43\t#{json}\n", next, 2)
+    refute first["id"] == second["id"]
+    assert {:ok, [_, ^first], "journal:cursor-1", _} =
+      H.JournalWatch.decode(rows, native, 2)
+    assert {:ok, %{items: [_, retained]}} =
+      H.WorkstationPage.build(key, spec, cursor, [%{"gap" => "source_restart"}, first], "source_utc")
+    assert retained.occurred_us == 42
   end
 end

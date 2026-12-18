@@ -24,9 +24,19 @@ and file collection can continue while WSL is running and the provider is offlin
 The owner pause stops the collection target and all enrolled guest units. Windows
 filesystem coverage remains host-connected. No shell profile edits.
 
-The Windows tray control and observation readers use persistent, caller-owned
-OTP ports (`packet: 4`) to the existing signed native executable. They keep
-the existing named-pipe authentication, consent and read/ACK protocol; there
-is no new runtime or broker. The retired Git CLI scanner entry points are
-removed. Process batches with malformed individual records retain explicit
-incomplete gaps rather than retrying the entire batch indefinitely.
+## Integration disposition
+
+| Component | Current boundary and decision |
+|---|---|
+| Sysmon / Windows Security Event Log | Keep Microsoft-signed OS process lifecycle events (Sysmon 1/5, audit 4689), scoped by configured user/SID and cutoff. Installed Sysmon version and OS log retention are not established by the source pin. Raw OS events may contain more information than the retained normalized representation. |
+| OpenTelemetry Collector Contrib 0.167.0 | Keep upstream Windows service/task and persistent delivery queue. The configured Windows receivers poll at 250 ms. Field transforms and source-specific loopback credentials precede host admission. Export queue uses file_storage with fsync, configured max_size 268435456, 8192 queue entries, one consumer, batches of 8-16 items and 200 ms flush. These are configuration limits, not measured occupancy or an end-to-end lossless guarantee. Host ACK follows commit. |
+| Tetragon 1.8.0 | Keep the existing root-owned guest systemd service, UID/namespace/root scope and field masking. Export files rotate; guest availability and retention can bound coverage. No second guest BEAM or new shipper. |
+| Watchexec 2.8.0 | Keep Windows direct OTP port and WSL user-owned units. Windows pending normalized buffer is bounded (256); upstream notifications and port mailbox load are not a durable delivery guarantee. WSL units write to dedicated journal namespace with configured 64 MiB and seven-day target, not a private spool. |
+| libsystemd adapter | Keep existing narrow reader, remove hidden process-dictionary port cache. Each enrolled WSL filesystem worker owns one framed port, requests at most 16 native rows / 262144 response bytes after read credit; idle interval is 1 second. Resume from the committed cursor, represent known discontinuities as gaps, and restart the worker on transport failure. No new executable or native rebuild. |
+| profile-security | Keep existing signed Win32 utility, separate from tray and acquisition. Owner ACL, no-reparse checks, share-exclusive lock and atomic private-file replacement are security requirements, not interchangeable with ordinary path-based file IO. |
+
+Source of pins and digests: `upstream.ps1`; OS scope, deployment and retention: `native-guest.sh`, `watchexec.args`, and the scripts in `../../scripts`. Host transport and normalization: `examples/desktop/lib/jarvis_host/{native_process_ingress,source_worker,workstation_page,watchexec,journal_watch,process}.ex` from repository root. The host passes bounded originals and explicit gaps to Jarvis; Jarvis owns committed receipts and authorization. No old pipe-based observation protocol remains.
+
+Upstream alternatives reviewed: the [pinned OTel journald receiver](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.167.0/receiver/journaldreceiver) uses Linux journalctl and its own cursor/storage configuration. Equivalence to the committed Jarvis cursor, guest namespace and rotation handling has not been established; a guest collector adds another runtime and queue. Do not introduce it just to unify transports. [systemd cursor semantics](https://www.freedesktop.org/software/systemd/man/262/sd_journal_test_cursor.html) require testing an exact cursor after seek, as the retained native reader does. [Win32 CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew) supplies no-reparse and sharing flags used by the private-file helper. No superior replacement established.
+
+Upstream references: [Sysmon](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon), [Tetragon](https://tetragon.io/docs/), [Watchexec](https://github.com/watchexec/watchexec), [OTel](https://github.com/open-telemetry/opentelemetry-collector-contrib). Pinned archive licenses/installed binary versions are not independently requalified in this source-only review; retain existing notices and binaries. No collector upgrades or provisioning in this increment. Actual reconnect, pause, rotation, mailbox/CPU and lag measurements need the installed workstation; do not infer them from configured limits.

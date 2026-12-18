@@ -88,6 +88,9 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
   def handle_info({port, {:exit_status, _}}, %{watch: %{port: port}} = s),
     do: {:stop, :normal, s}
 
+  def handle_info({port, {:exit_status, _}}, %{journal_watch: %{port: port}} = s),
+    do: {:stop, :normal, s}
+
   def handle_info(:watch_flush, %{watch: watch} = s) when is_map(watch) do
     {events, rest} = Enum.split(watch.pending, s.spec.items)
     if events == [] do
@@ -169,9 +172,9 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
             :ok ->
               ref = make_ref()
               mon = Process.monitor(pid)
-              Process.send_after(self(), {:process_expired, ref}, 4_000)
+              timer = Process.send_after(self(), {:process_expired, ref}, 4_000)
               status(s, :reading)
-              {:reply, {:ok, ref}, %{s | claim: %{ref: ref, owner: pid, monitor: mon, ticket: ticket}}}
+              {:reply, {:ok, ref}, %{s | claim: %{ref: ref, owner: pid, monitor: mon, ticket: ticket, timer: timer}}}
             error ->
               Jarvis.release_page(s.gate, ticket)
               {:reply, error, s}
@@ -217,6 +220,7 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
   def handle_cast(_, s), do: {:noreply, s}
 
   defp release_claim(%{claim: claim} = s) do
+    Process.cancel_timer(claim.timer)
     Process.demonitor(claim.monitor, [:flush])
     Jarvis.release_page(s.gate, claim.ticket)
     status(s, :idle)
