@@ -228,7 +228,7 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
         name in (allowed ++
                    @initial_files ++ ~w(identity.key journal-profile.json))
       end) and
-        Enum.all?(settings, &(&1 == digest <> ".json")) and valid_import_names?(c)
+        Enum.all?(settings, &(&1 == digest <> ".json"))
     else
       _ -> false
     end
