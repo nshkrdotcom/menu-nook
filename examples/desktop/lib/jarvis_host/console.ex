@@ -373,12 +373,17 @@ defmodule NookDesktop.JarvisHost.Console do
   end
 
   defp action_response({:timeline, timeline}, conn, session, _token, _project) do
+    targets = H.SourceManager.targets()
     respond(conn, 200, [
       "<h2>Recent activity</h2><p>Retained records from the last seven days, newest observation first. These labels describe the recorded evidence, not inferred actions or intent.</p>",
       if(timeline.entries == [], do: "<p>No visible records on this page.</p>", else: []),
       "<ol class='activity-list'>",
       Enum.map(timeline.entries, fn row ->
-        ["<li><strong>", e(activity_label(row)), "</strong>",
+        target = Enum.find_value(targets, %{}, fn {{_, source, _}, target} ->
+          if source == row.source, do: target
+        end)
+        ["<li data-source=\"", e(row.source || ""), "\" data-path=\"", e(get_in(row, [:filesystem, :path]) || ""), "\"><strong>", e(activity_label(row)), "</strong>",
+         "<span class='muted'>", e(Enum.join(Enum.reject([target["distribution"], target["root"] || target["account"]], &is_nil/1), " ")), "</span>",
          "<span class='muted'>Observed ", e(collection_time(row.occurred_us)), " UTC</span>",
          "<details><summary>Record details</summary><p>Saved ", e(collection_time(row.recorded_us)),
          " UTC &middot; ", e(row.origin), "</p><p>", e(row.kind), " &middot; ID ", e(row.id), "</p></details></li>"]
@@ -393,7 +398,7 @@ defmodule NookDesktop.JarvisHost.Console do
             "timeline",
             hidden("from_us", Integer.to_string(timeline.from_us)) <>
               hidden("until_us", Integer.to_string(timeline.until_us)) <>
-              hidden("cursor", timeline.next),
+              hidden("cursor", timeline.next) <> hidden("kind", timeline.kind),
             "Next page"
           ),
         else: ""
@@ -599,11 +604,14 @@ defmodule NookDesktop.JarvisHost.Console do
           {:ok, now - 604_800_000_000, now, nil}
       end
 
-    with {:ok, from, until, cursor} <- parsed,
+    filter = if kind == "timeline", do: Map.get(params, "kind", "all"), else: "all"
+
+    with true <- filter in ~w(all filesystem.events process.events),
+         {:ok, from, until, cursor} <- parsed,
          {:ok, timeline} <-
-           read.(token, "desktop", %{from_us: from, until_us: until, cursor: cursor}) do
+           read.(token, "desktop", %{from_us: from, until_us: until, cursor: cursor, kind: filter}) do
       {if(kind == "corpus", do: :corpus, else: :timeline),
-       Map.merge(timeline, %{from_us: from, until_us: until})}
+       Map.merge(timeline, %{from_us: from, until_us: until, kind: filter})}
     else
       _ -> {:error, :invalid_cursor}
     end
@@ -892,6 +900,7 @@ defmodule NookDesktop.JarvisHost.Console do
 
     executable <> " " <> verb <> outcome
   end
+  defp activity_label(%{filesystem: %{operation: operation, path: path}}), do: operation <> " " <> path
   defp activity_label(row), do: H.CollectionOverview.event_label(row.kind)
 
   defp collection_time(nil), do: "Never"
@@ -902,7 +911,8 @@ defmodule NookDesktop.JarvisHost.Console do
     end
   end
 
-  defp collection_scope(kind, _) when kind in ~w(windows-files ubuntu-files), do: "Watchexec filesystem notifications (provider must be running)"
+  defp collection_scope("windows-files", _), do: "Watchexec filesystem notifications (provider must be running)"
+  defp collection_scope("ubuntu-files", _), do: "Independent Watchexec notifications; bounded system journal"
   defp collection_scope("windows-processes", _), do: "Sysmon and Windows termination auditing (selected account)"
   defp collection_scope("ubuntu-processes", _), do: "Independent Tetragon lifecycle (selected root and namespace)"
   defp collection_scope(kind, _) when kind in ~w(runs agents gh), do: "Explicit instrumented publisher only"
@@ -921,6 +931,8 @@ defmodule NookDesktop.JarvisHost.Console do
         else: [
           ordinary_form(session, nil, "exact_answer", input("question", "Search saved evidence", 1024), "Find evidence"),
           ordinary_form(session, nil, "timeline", "", "Recent activity"),
+          ordinary_form(session, nil, "timeline", hidden("kind", "filesystem.events"), "Recent files"),
+          ordinary_form(session, nil, "timeline", hidden("kind", "process.events"), "Recent processes"),
           ordinary_form(session, nil, "corpus", "", "Inspect retained originals")
         ]
       ),

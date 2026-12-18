@@ -226,8 +226,22 @@ function Publish-NookRelease($Stage, [string]$ReuseNativeFrom) {
         Copy-Item -LiteralPath "$($Stage.Source)\out\menu-nook.exe" -Destination $tray
     }
     $tools = Join-Path $output 'desktop-provider\bin'
-    & "$($Stage.Source)\integrations\build-workstation.ps1" -Destination $tools
-    & "$PSScriptRoot\sign.ps1" -Path @("$tools\jarvis-publisher.exe")
+    $reuseTools = $null
+    if ($ReuseNativeFrom) {
+        & git -C $repo diff --quiet $oldManifest.Nook $Stage.Fields.Nook -- integrations/Publisher.cs integrations/build-publisher.ps1 integrations/observation/upstream.ps1
+        if ($LASTEXITCODE -eq 0) {
+            $candidate = Join-Path $old 'desktop-provider\bin'
+            if ((Test-Path -LiteralPath "$candidate\jarvis-publisher.exe" -PathType Leaf) -and
+                (Test-Path -LiteralPath "$candidate\watchexec.exe" -PathType Leaf)) { $reuseTools = $candidate }
+        } elseif ($LASTEXITCODE -ne 1) { throw 'Cannot compare workstation tool inputs.' }
+    }
+    if ($reuseTools) {
+        & "$($Stage.Source)\integrations\build-workstation.ps1" -Destination $tools -ReuseToolsFrom $reuseTools
+        Write-Host 'Reused unchanged tools from the verified signed pair.'
+    } else {
+        & "$($Stage.Source)\integrations\build-workstation.ps1" -Destination $tools
+        & "$PSScriptRoot\sign.ps1" -Path @("$tools\jarvis-publisher.exe")
+    }
     $Stage.Fields.Native = (Get-FileHash -LiteralPath $tray).Hash
     $Stage.Fields.Provider = Get-NookTreeDigest "$output\desktop-provider"
     $manifest = Join-Path $output 'pair.psd1'

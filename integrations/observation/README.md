@@ -3,10 +3,12 @@
 Pinned dependencies (version and archive digests in `upstream.ps1`): Watchexec 2.8.0,
 OpenTelemetry Collector Contrib 0.167.0, Tetragon 1.8.0. Sysmon is Microsoft-signed.
 
-- Windows and WSL filesystem notifications: upstream Watchexec, read by one
-  enrolled OTP source worker. No inventory scanner, Rust probe, Python service,
-  Git polling, or guest spool. Notifications are bounded, best-effort while the
-  Windows provider runs; gap records mark restarts and local overflow.
+- Windows filesystem notifications: Watchexec, read by the enrolled OTP worker.
+  WSL: one user-owned Watchexec unit per enrolled root, systemd supervision and
+  a dedicated persistent journal namespace (64 MiB target, seven-day retention).
+  A narrow unprivileged libsystemd reader uses the existing port framing and the
+  canonical committed Journal cursor. No inventory scanner, private queue or
+  database. Upstream notifications remain best-effort; gaps report known boundaries.
 - Process events: Sysmon and Windows audit plus scoped Tetragon export. The
   existing protected OpenTelemetry queue sends batches of at most 16 records.
   The host validates and commits a batch before acknowledging it.
@@ -18,8 +20,9 @@ Only the explicit privileged provisioner installs OS services or alters Windows
 process termination audit policy. Do not activate until the new filter and
 field-mask configuration and scope are qualified on the actual workstation.
 Windows native logging can continue outside Jarvis maintenance; WSL process
-collection can continue when the provider is offline. Filesystem notification
-coverage does not yet survive provider shutdown. No shell profile edits.
+and file collection can continue while WSL is running and the provider is offline.
+The owner pause stops the collection target and all enrolled guest units. Windows
+filesystem coverage remains host-connected. No shell profile edits.
 
 The Windows tray control and observation readers use persistent, caller-owned
 OTP ports (`packet: 4`) to the existing signed native executable. They keep

@@ -21,7 +21,7 @@ defmodule NookDesktop.JarvisHost.CollectionControl do
   def resume(%{dir: dir} = config) do
     if paused?(config) do
       with :ok <- File.rm(Path.join(dir, @pause)),
-           :ok <- service(config, "start") do
+           :ok <- service(config, "restart") do
         :ok
       else
         _ ->
@@ -53,7 +53,7 @@ defmodule NookDesktop.JarvisHost.CollectionControl do
            true <- map_size(doc) == 1 and is_binary(distro) and Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\z/, distro),
            exe = Path.join(System.fetch_env!("SystemRoot"), "System32/wsl.exe"),
            {:ok, _} <- H.Process.run(exe, ["--distribution", distro, "--user", "root", "--exec",
-               "/usr/bin/systemctl", verb, "jarvis-native-process.service"], timeout: 35_000) do
+               "/usr/bin/systemctl", verb, "jarvis-collection.target"], timeout: 35_000) do
         :ok
       else
         _ -> {:error, :unavailable}

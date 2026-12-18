@@ -1,4 +1,4 @@
-> **Greenfield collection iteration:** This tree removes the old checkout/World host, custom source probe and Python collectors. Windows and WSL filesystem observations now use scoped Watchexec through the host. Native process delivery uses upstream OTel batching; systemd owns the proposed WSL Tetragon service. These changed integrations require fresh paired qualification. Existing release instructions below do not establish that qualification. Git/revision inventory and independent durable filesystem delivery are not enabled by this iteration.
+> **Greenfield collection:** Windows uses scoped Watchexec and native process logging; WSL uses systemd-managed Watchexec and Tetragon. File notifications from WSL are replayed through libsystemd with a committed Journal cursor. Existing signed release instructions apply. Git/revision inventory is not enabled. Integrated independent file delivery requires workstation qualification.
 
 <p align="center">
   <img src="assets/nook_desktop.svg" alt="Nook Desktop" width="200" height="200" />

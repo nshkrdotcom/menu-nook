@@ -34,9 +34,9 @@ Implement the intended current architecture directly.
 
 - Menu Nook owns Windows acquisition, signed native helpers, host-side transport,
   profile provisioning and UI. Jarvis owns canonical Journal and purpose grants.
-  Independent Linux process acquisition uses upstream Tetragon; filesystem
-  acquisition currently uses the scoped Watchexec adapter. Its independent
-  durable delivery remains to be implemented; do not recreate a private spool.
+  Independent Linux acquisition uses Tetragon and Watchexec under systemd.
+  Filesystem replay uses a bounded native journal namespace and libsystemd; the
+  canonical Journal checkpoint owns the acknowledged cursor. No private spool.
 - Reserve authority before source reads and acknowledge only after canonical
   admission. Exact source targets and independent purpose grants control capture,
   retention, owner display, interpretation, indexing, memory and actions. No

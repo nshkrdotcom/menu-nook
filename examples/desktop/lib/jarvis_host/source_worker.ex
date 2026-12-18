@@ -31,7 +31,7 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     Process.monitor(opts.manager)
     Process.monitor(opts.gate)
     send(self(), :open)
-    {:ok, Map.merge(opts, %{lease: nil, cursor: nil, adapter_state: nil, process_key: nil, claim: nil, watch: nil})}
+    {:ok, Map.merge(opts, %{lease: nil, cursor: nil, adapter_state: nil, process_key: nil, claim: nil, watch: nil, journal_watch: nil})}
   end
 
   @impl true
@@ -40,15 +40,15 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
 
     with {:ok, token} <- H.SourceManager.delegate(s.gate, s.key),
          {:ok, lease, cursor} <- Jarvis.open_source(s.gate, token) do
-      if elem(s.key, 2) in ~w(windows-processes ubuntu-processes) do
-        case H.NativeProcessIngress.open(s.source.selection, s.source.config) do
-          {:ok, key} ->
-            status(s, :idle)
-            {:noreply, %{s | lease: lease, cursor: cursor, process_key: key}}
-          _ -> {:stop, :normal, s}
-        end
-      else
-        if elem(s.key, 2) in ~w(windows-files ubuntu-files) do
+      case elem(s.key, 2) do
+        kind when kind in ~w(windows-processes ubuntu-processes) ->
+          case H.NativeProcessIngress.open(s.source.selection, s.source.config) do
+            {:ok, key} ->
+              status(s, :idle)
+              {:noreply, %{s | lease: lease, cursor: cursor, process_key: key}}
+            _ -> {:stop, :normal, s}
+          end
+        "windows-files" ->
           case H.Watchexec.open(s.source.selection, s.source.config) do
             {:ok, watch} ->
               send(self(), :watch_flush)
@@ -56,16 +56,22 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
               {:noreply, %{s | lease: lease, cursor: cursor, watch: watch}}
             _ -> {:stop, :normal, s}
           end
-        else
-        case s.source.adapter.init(s.source, s.key, cursor) do
-          {:ok, adapter_state} ->
-            send(self(), :read)
-            {:noreply, %{s | lease: lease, cursor: cursor, adapter_state: adapter_state}}
-          error ->
-            H.DesktopTrace.source(s.key, error)
-            {:stop, :normal, s}
-        end
-        end
+        "ubuntu-files" ->
+          case H.JournalWatch.open(s.source.selection, cursor) do
+            {:ok, watch} ->
+              send(self(), :journal_read)
+              {:noreply, %{s | lease: lease, cursor: cursor, journal_watch: watch}}
+            _ -> {:stop, :normal, s}
+          end
+        _ ->
+          case s.source.adapter.init(s.source, s.key, cursor) do
+            {:ok, adapter_state} ->
+              send(self(), :read)
+              {:noreply, %{s | lease: lease, cursor: cursor, adapter_state: adapter_state}}
+            error ->
+              H.DesktopTrace.source(s.key, error)
+              {:stop, :normal, s}
+          end
       end
     else
       {:error, :busy} ->
@@ -146,6 +152,37 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     end
   end
 
+  # Journal storage owns recovery. A reader never advances its committed
+  # position until the same existing Jarvis admission transaction succeeds.
+  def handle_info(:journal_read, %{journal_watch: watch} = s) when is_map(watch) do
+    result =
+      case Jarvis.reserve_page(s.gate, s.lease, s.spec) do
+        {:ok, ticket} ->
+          try do
+            with :ok <- Jarvis.begin_read(s.gate, ticket) do
+              case H.JournalWatch.next(watch, s.spec.items) do
+                {:idle, next} -> {:idle, next}
+                {:ok, events, checkpoint, next} ->
+                  with {:ok, cursor} <- commit_events(s, ticket, events, "source_utc", checkpoint),
+                    do: {:ok, cursor, next}
+                error -> error
+              end
+            end
+          after
+            Jarvis.release_page(s.gate, ticket)
+          end
+        error -> error
+      end
+    case result do
+      {:ok, cursor, next} -> later(%{s | cursor: cursor, journal_watch: next}, :journal_read, 0, :committed)
+      {:idle, next} -> later(%{s | journal_watch: next}, :journal_read, 1000, :idle)
+      {:error, reason} when reason in [:busy, :capacity] -> later(s, :journal_read, 250, reason)
+      _ ->
+        status(s, :unavailable)
+        {:stop, :normal, s}
+    end
+  end
+
   def handle_info({:process_expired, ref}, %{claim: %{ref: ref}} = s), do: {:noreply, release_claim(s)}
   def handle_info({:process_expired, _}, s), do: {:noreply, s}
   def handle_info({:DOWN, mon, :process, pid, _}, %{claim: %{monitor: mon, owner: pid}} = s),
@@ -219,8 +256,9 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     %{s | claim: nil}
   end
 
-  defp commit_events(s, ticket, events, basis) do
+  defp commit_events(s, ticket, events, basis, checkpoint \\ nil) do
     with {:ok, page} <- H.WorkstationPage.build(s.key, s.spec, s.cursor, events, basis),
+         page = if(checkpoint, do: %{page | following: checkpoint}, else: page),
          {:ok, receipt} <- Jarvis.admit(s.gate, ticket, page.first, page.previous, page.following, page.items),
          {:ok, cursor} <- Jarvis.Contracts.RetainedReceipt.advance(receipt, page, s.cursor) do
       H.DesktopTrace.source(s.key, {:page, length(page.items)})

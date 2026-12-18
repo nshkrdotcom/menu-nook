@@ -294,6 +294,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Native WSL service installation failed.' }
     & wsl.exe -d $Distribution -u root --exec /bin/bash $guestPath install-watchexec $watchArchive
     if ($LASTEXITCODE -ne 0) { throw 'Pinned WSL Watchexec installation failed.' }
+    & (Join-Path $PSScriptRoot 'install-jarvis-file-services.ps1') -Distribution $Distribution
     if (Test-SysmonInstalled) { throw 'Sysmon state changed during staging. Left unchanged.' }
     if ((Get-AuditSetting) -ne $s.audit_before) { throw 'Audit policy changed during staging. Left unchanged.' }
     $s.sysmon = $true; Write-Json $statePath $s

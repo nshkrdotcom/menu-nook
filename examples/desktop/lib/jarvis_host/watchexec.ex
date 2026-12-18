@@ -8,15 +8,11 @@ defmodule NookDesktop.JarvisHost.Watchexec do
   @ignored ~w(.git .env .ssh .aws .gnupg node_modules target _build deps appdata private build dist venv __pycache__ htmlcov)
 
   def open(%{"kind" => kind, "target" => target} = selection, config)
-      when kind in ~w(windows-files ubuntu-files) do
+      when kind == "windows-files" do
     with true <- H.WorkstationTarget.valid?(kind, target),
          {:ok, exe, prefix} <- executable(target, config) do
-      # Let Watchexec apply project/VCS ignores and terminate when its
-      # owning port closes stdin. Keep the admission-side scope check below.
-      ignores = Enum.flat_map(@ignored, &["--ignore", "**/" <> &1])
-      args = prefix ++ ["--watch", target["root"], "--workdir", target["root"], "--no-meta",
-                        "--only-emit-events", "--emit-events-to=json-stdio",
-                        "--no-global-ignore", "--no-follow-symlinks", "--postpone", "--stdin-quit"] ++ ignores
+      args = prefix ++ ["@" <> Path.join(Path.dirname(exe), "watchexec.args"),
+                        "--watch", target["root"], "--workdir", target["root"], "--stdin-quit"]
       port = Port.open({:spawn_executable, String.to_charlist(exe)},
         [:binary, :exit_status, :hide, :use_stdio, {:line, 16_384},
          args: Enum.map(args, &String.to_charlist/1)])
@@ -35,12 +31,7 @@ defmodule NookDesktop.JarvisHost.Watchexec do
       root -> Path.join(root, "bin")
     end
     path = Path.join(directory, "watchexec.exe")
-    if File.regular?(path), do: {:ok, path, []}, else: {:error, :unavailable}
-  end
-
-  defp executable(%{"environment" => "wsl", "distribution" => distro}, _) do
-    exe = Path.join(System.fetch_env!("SystemRoot"), "System32/wsl.exe")
-    if File.regular?(exe), do: {:ok, exe, ["--distribution", distro, "--exec", "/usr/local/lib/jarvis-native-process/watchexec"]}, else: {:error, :unavailable}
+    if File.regular?(path) and File.regular?(Path.join(directory, "watchexec.args")), do: {:ok, path, []}, else: {:error, :unavailable}
   end
 
   defp executable(_, _), do: {:error, :unavailable}
@@ -98,8 +89,8 @@ defmodule NookDesktop.JarvisHost.Watchexec do
   defp operation(fs), do: fs["simple"]
 
   defp relative(path, %{"root" => root, "environment" => env}) when is_binary(path) do
-    path = String.replace(path, "\\", "/")
-    root = String.trim_trailing(String.replace(root, "\\", "/"), "/") <> "/"
+    path = platform_path(path, env)
+    root = String.trim_trailing(platform_path(root, env), "/") <> "/"
     # Compare path components instead of slicing case-folded Unicode bytes.
     parts = String.split(path, "/")
     roots = String.split(String.trim_trailing(root, "/"), "/")
@@ -107,13 +98,24 @@ defmodule NookDesktop.JarvisHost.Watchexec do
     equal = if env == "windows", do: Enum.map(prefix, &String.downcase/1) == Enum.map(roots, &String.downcase/1), else: prefix == roots
     if equal and tail != [] do
       rel = Enum.join(tail, "/")
-      if byte_size(rel) <= 512 and String.valid?(rel) and not Regex.match?(~r/[\x00-\x1f\x7f:]/, rel) and
+      if byte_size(rel) <= 512 and String.valid?(rel) and not String.contains?(rel, "\\") and not Regex.match?(~r/[\x00-\x1f\x7f:]/, rel) and
            Enum.all?(String.split(rel, "/"), &allowed_segment?/1), do: {:ok, rel}, else: :excluded
     else
       :excluded
     end
   end
   defp relative(_, _), do: :excluded
+
+  # Rust/Win32 may return an extended-length local drive path. Never accept
+  # device/UNC aliases, and never turn a literal Linux backslash into a separator.
+  defp platform_path(path, "windows") do
+    value = String.replace(path, "\\", "/")
+    case value do
+      "//?/" <> rest -> if Regex.match?(~r/\A[A-Za-z]:\//, rest), do: rest, else: value
+      _ -> value
+    end
+  end
+  defp platform_path(path, _), do: path
 
   defp allowed_segment?(name) do
     lower = String.downcase(name)
