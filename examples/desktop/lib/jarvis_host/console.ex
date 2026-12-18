@@ -185,8 +185,18 @@ defmodule NookDesktop.JarvisHost.Console do
     project = params["project"]
 
     case {params["action"], dispatch_action(params, project, token)} do
-      {action, :ok} when action in ["pause", "resume"] ->
+      {action, result}
+      when (action in ["pause", "resume"] and result == :ok) or
+             (action == "pause" and result == {:error, :persistence_pending}) ->
+        # Pause fences admission immediately; durable disarm and the new
+        # browser binding settle asynchronously. Do not render the old session.
         conn |> put_resp_header("location", "/jarvis") |> send_resp(303, "") |> halt()
+
+      {"pause", {:error, :guest_pause_failed}} ->
+        respond(conn, 503, "<p>Maintenance requested, but the pause marker or guest producer shutdown could not be confirmed. Check maintenance and guest service state before continuing.</p><p><a href='/jarvis'>Refresh Jarvis</a></p>")
+
+      {"pause", _} ->
+        respond(conn, 503, "<p>Maintenance could not be confirmed. Check the current collection state before retrying.</p><p><a href='/jarvis'>Refresh Jarvis</a></p>")
 
       {_, outcome} ->
         conn = put_private(conn, :jarvis_owner, token)
