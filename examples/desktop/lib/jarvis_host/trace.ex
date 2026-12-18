@@ -18,7 +18,7 @@ defmodule NookDesktop.JarvisHost.Trace do
       for {label, name} <- [
             {"profile_owner", H.ProfileOwner},
             {"source_manager", H.SourceManager},
-            {"activity", H.Activity},
+            {"collection", H.Collection},
             {"session", H.Session},
             {"trace", Jarvis.Diagnostics}
           ],
@@ -27,7 +27,7 @@ defmodule NookDesktop.JarvisHost.Trace do
 
     Jarvis.Diagnostics.snapshot(limit)
     |> Map.put("processes", processes)
-    |> Map.put("desktop", H.DesktopTrace.snapshot())
+
   end
 
   @doc false

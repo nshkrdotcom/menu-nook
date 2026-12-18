@@ -63,7 +63,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
      %{
        cap: cap,
        gate: gate,
-       native: nil,
+       controller: nil,
        lock: lock,
        journal: journal,
        config: config,
@@ -99,10 +99,10 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
 
   def handle_call(:bind, {pid, _}, s) do
     cond do
-      pid != Process.whereis(H.Activity) ->
+      pid != Process.whereis(H.Collection) ->
         {:reply, {:error, :denied}, s}
 
-      s.native == pid ->
+      s.controller == pid ->
         {:reply, {:ok, s.gate}, s}
 
       is_nil(s.cap) ->
@@ -118,7 +118,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
                Process.whereis(H.SourceManager),
                pid
              ) do
-          :ok -> {:reply, {:ok, s.gate}, %{s | cap: nil, native: pid}}
+          :ok -> {:reply, {:ok, s.gate}, %{s | cap: nil, controller: pid}}
           {:error, :denied} -> {:reply, :retry, s}
         end
     end
@@ -419,7 +419,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
 
   @impl true
   def handle_info({:register_gate, gate, cap}, %{gate: gate} = s),
-    do: {:noreply, %{s | cap: cap, native: nil}}
+    do: {:noreply, %{s | cap: cap, controller: nil}}
 
   def handle_info(
         {:maintenance_result, token, pid, result},

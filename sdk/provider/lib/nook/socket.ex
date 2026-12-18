@@ -14,17 +14,6 @@ defmodule Nook.Provider.Socket do
       {:ok, %{"type" => "ping"}} ->
         {:push, {:text, ~s({"type":"pong"})}, config}
 
-      {:ok, %{"type" => "capture_batch"} = batch} ->
-        if function_exported?(config.handler, :handle_capture, 1) do
-          try do
-            config.handler.handle_capture(batch)
-          rescue
-            _ -> :ok
-          end
-        end
-
-        {:ok, config}
-
       _ ->
         {:ok, config}
     end

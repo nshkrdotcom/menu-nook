@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Generic, [switch]$Test, [switch]$NativeTest, [switch]$Dialyzer,
+param([switch]$Generic, [switch]$Test, [switch]$Dialyzer,
     [string]$CacheDirectory, [string]$ReuseNativeFrom)
 $ErrorActionPreference = 'Stop'
 if ($ReuseNativeFrom -and ($Test -or $Generic)) { throw 'Native reuse applies to signed paired releases.' }
@@ -18,24 +18,6 @@ try {
     }
     $env:MIX_TARGET = if ($Generic) { 'generic' } else { 'host' }
     $env:MIX_ENV = if ($Test) { 'test' } else { 'prod' }
-    if ($NativeTest -and (!$Test -or $Generic)) { throw "Use -NativeTest with -Test." }
-    if ($NativeTest) {
-        $previous = Get-NookReusableNative $root
-        # The fixture is development output, never part of a signed release.
-        # Rebuild it from the current test sources even when native is reused.
-        & (Join-Path $root 'tests\jarvis_focus_check.ps1')
-        $env:NOOK_TEST_FOCUS_HELPER = Join-Path $root 'out\jarvis-focus-check.exe'
-        if (!(Test-Path -LiteralPath $env:NOOK_TEST_FOCUS_HELPER -PathType Leaf)) {
-            throw 'Native focus fixture missing after build.'
-        }
-        if ($previous) {
-            $env:NOOK_TEST_HELPER = Join-Path $previous 'menu-nook.exe'
-            Write-Host 'Using verified unchanged signed native helper with current focus fixture.'
-        } else {
-            $env:NOOK_TEST_HELPER = Join-Path $root 'out\menu-nook.exe'
-            & (Join-Path $root 'build.ps1')
-        }
-    }
     if ($Test -or $Generic) {
         $path = & "$PSScriptRoot\stage-desktop.ps1" -Generic:$Generic
         $output = Join-Path $root 'out'
@@ -61,8 +43,7 @@ try {
         & mix deps.get --check-locked
         if ($LASTEXITCODE) { throw 'Locked dependency resolution failed.' }
         if ($Test) {
-            if ($NativeTest) { & mix test --warnings-as-errors --include live --exclude slow --exclude hindsight }
-            else { & mix test --warnings-as-errors }
+            & mix test --warnings-as-errors
             if ($LASTEXITCODE) { throw 'Desktop tests failed.' }
         } else {
             & mix compile --warnings-as-errors

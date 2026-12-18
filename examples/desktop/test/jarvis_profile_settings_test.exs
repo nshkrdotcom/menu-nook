@@ -39,91 +39,16 @@ defmodule NookDesktop.JarvisProfileSettingsTest do
     assert {:error, :clock_uncertain} = ExpiryClock.effective(anchor, 10, 1_000_102, 1_000_104, 8)
   end
 
-  if match?({:win32, _}, :os.type()) do
-    @tag :tmp_dir
-    test "provisioned purpose arrays survive PowerShell and select only the granted live route",
-         %{tmp_dir: dir} do
-      path = Path.join(dir, "purposes.json")
-      stream = {"desktop", "native", "live"}
-      grants = [%{"stream" => Tuple.to_list(stream), "purposes" => ["interpret"]}]
-      File.write!(path, JSON.encode!(grants))
-      digest = String.duplicate("a", 64)
-      shell = System.find_executable("pwsh") || System.find_executable("powershell")
-
-      {raw, 0} =
-        System.cmd(shell, [
-          "-NoProfile",
-          "-NonInteractive",
-          "-File",
-          Path.expand("../scripts/jarvis-profile.ps1", __DIR__),
-          "-Git",
-          "git.exe",
-          "-RetainDesktopActivity",
-          "-SourcePurposes",
-          path,
-          "-Model",
-          "qwen3:14b",
-          "-StructuredReview",
-          "-ContextModelDigest",
-          digest
-        ])
-
-      settings = JSON.decode!(raw)
-      assert settings["structured_review"]
-      assert settings["source_purposes"] == grants
-      assert settings["editors"] == [] and settings["exports"] == []
-      config = %{dir: dir, helper: nil, models: ["qwen3:14b"], qualified_models: ["qwen3:14b"]}
-      profile = JournalProfile.configured(config, settings)
-      assert %{interpret: %{route: %{model_digest: ^digest}}} = profile.live_grants[stream]
-      measured = {"desktop", "native", "measured"}
-      assert profile.sources[measured].retain_activity
-      refute JournalProfile.configured(config, %{}).sources[measured].retain_activity
-
-      assert_raise MatchError, fn ->
-        JournalProfile.configured(config, %{"retain_desktop_activity" => "true"})
-      end
-
-      refute profile.live_grants[measured][:interpret]
-      refute profile.live_grants[stream].project
-      refute profile.live_grants[stream].saved_read
-
-      for purpose <- ["project", "saved_read", "answer"] do
-        assert_raise MatchError, fn ->
-          JournalProfile.configured(config, %{
-            "source_purposes" => [
-              %{"stream" => Tuple.to_list(stream), "purposes" => [purpose]}
-            ]
-          })
-        end
-      end
-    end
-  end
-
-  test "service selection and purpose enrollment are independent" do
-    stream = {"desktop", "native", "measured"}
-
-    config =
-      JournalProfile.configured(
-        %{dir: "/fixture", helper: nil, model: nil, models: [], qualified_models: []},
-        %{}
-      )
-
-    live = {"desktop", "native", "live"}
-
-    assert %{live_apply: true, capture: %{locator: :foreground, items: 1}} =
-             config.live_grants[live]
-
-    refute Map.has_key?(config.live_grants[live], :retain)
-    refute Enum.any?(config.descriptors, &(&1.stream == live))
-
-    assert %{saved_read: false, interpret_granted: false, project: false} =
-             config.live_grants[stream]
-
-    {_, grants} =
-      JournalProfile.source_purposes(config.descriptors, config.live_grants, [
-        %{"stream" => Tuple.to_list(stream), "purposes" => ["saved_read"]}
-      ])
-
-    assert %{saved_read: true, interpret_granted: false, project: false} = grants[stream]
+  test "source purposes remain explicit and no native source is implicit" do
+    id = String.duplicate("a", 32)
+    selection = %{"kind" => "ubuntu-files", "id" => id, "binding" => id,
+      "target" => %{"environment" => "wsl", "distribution" => "fixture", "root" => "/home/fixture/project"}}
+    config = %{dir: "/fixture", helper: nil, model: nil, models: [], qualified_models: []}
+    profile = JournalProfile.configured(config, %{"continuous_sources" => [selection]})
+    key = {"desktop", id, "ubuntu-files"}
+    assert Map.keys(profile.sources) == [key]
+    refute profile.live_grants[key].interpret_granted
+    refute profile.live_grants[key].saved_read
+    assert_raise MatchError, fn -> JournalProfile.configured(config, %{}) end
   end
 end

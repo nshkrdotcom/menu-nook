@@ -7,89 +7,14 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
   @format 1
   # Native service selection and maintenance marker are provisioned before first startup.
   # They are current-format control files, not Journal identity or evidence.
-  @initial_files ~w(profile.json profile.lock wire.key hindsight.key settings delivery imports jobs backups guest-collection.paused native-collection.json)
+  @initial_files ~w(profile.json profile.lock hindsight.key settings delivery jobs backups guest-collection.paused native-collection.json)
 
   def configured(config, settings) do
-    key = {"desktop", "native", "measured"}
-
-    descriptor =
-      descriptor(
-        key,
-        "desktop",
-        "desktop",
-        "desktop.measured",
-        ~w(capture retain owner_display extract)
-      )
-
-    spec = %{
-      scope: "desktop",
-      locator: "desktop",
-      representation: "desktop.measured",
-      wire: 65_536,
-      decoded: 131_072,
-      items: 32
-    }
-
-    {descriptors, grants, sources} =
-      H.ApprovedExport.enrollment(config, Map.get(settings, "exports", []))
-
-    {editor_descriptors, editor_grants, editor_sources} =
-      H.EditorSource.enrollment(config, Map.get(settings, "editors", []))
-
-    true =
-      MapSet.disjoint?(
-        MapSet.new(Map.keys(grants), &elem(&1, 1)),
-        MapSet.new(Map.keys(editor_grants), &elem(&1, 1))
-      )
-
-    {continuous_descriptors, continuous_grants, continuous_sources} =
-      H.ContinuousSources.enrollment(config, Map.get(settings, "continuous_sources", []))
-
-    true =
-      MapSet.disjoint?(
-        MapSet.new(Map.keys(continuous_grants)),
-        MapSet.new(Map.keys(grants) ++ Map.keys(editor_grants))
-      )
-
-    descriptors = descriptors ++ editor_descriptors ++ continuous_descriptors
-    grants = grants |> Map.merge(editor_grants) |> Map.merge(continuous_grants)
-    sources = sources |> Map.merge(editor_sources) |> Map.merge(continuous_sources)
-
-    grants =
-      Map.put(grants, key, %{capture: spec, retain: true, owner_display: true, extract: true})
-
-    live = {"desktop", "native", "live"}
-
-    activity = %{
-      capture: %{
-        scope: "desktop",
-        locator: :foreground,
-        representation: "activity.events",
-        wire: 1024,
-        decoded: 4096,
-        items: 1
-      },
-      live_apply: true,
-      owner_display: true
-    }
-
-    {descriptors, grants} =
-      source_purposes(
-        [descriptor | descriptors],
-        Map.put(grants, live, activity),
-        Map.get(settings, "source_purposes", [])
-      )
-
+    {descriptors, grants, sources} = H.ContinuousSources.enrollment(config, Map.get(settings, "continuous_sources", []))
+    true = descriptors != []
+    {descriptors, grants} = source_purposes(descriptors, grants, Map.get(settings, "source_purposes", []))
     {grants, route} = context_route(config, grants, settings["context_model_digest"])
     memory = memory_route(config, settings["hindsight"])
-    retain = Map.get(settings, "retain_desktop_activity", false)
-    true = is_boolean(retain)
-
-    sources =
-      sources
-      |> Map.put(key, %{adapter: H.NativeSource, retain_activity: retain})
-      |> Map.put(live, %{adapter: H.NativeSource})
-
     Map.merge(config, %{
       memory: memory,
       context_route: route,
@@ -147,15 +72,6 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
 
     {ds, gs}
   end
-
-  defp allowed_purposes(_, %{live_apply: true}), do: ["interpret"]
-
-  defp allowed_purposes({"desktop", "native", "measured"}, _),
-    do: ~w(interpret project saved_read answer)
-
-  defp allowed_purposes(_, %{capture: %{representation: r}})
-       when r in ~w(desktop.content desktop.visual workspace.events audio.chunks),
-       do: ~w(interpret project saved_read answer)
 
   defp allowed_purposes(_, %{capture: %{representation: rep}}),
     do:
@@ -404,17 +320,8 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
       Enum.all?(entries, &(&1 in @initial_files)) and
         Enum.all?(~w(settings jobs), fn name ->
           File.ls(Path.join(c.dir, name)) == {:ok, []}
-        end) and valid_import_names?(c)
+        end)
     else
-      _ -> false
-    end
-  end
-
-  defp valid_import_names?(c) do
-    allowed = for {_key, %{adapter: H.ApprovedExport, id: id}} <- c.sources, do: id <> ".json"
-
-    case File.ls(Path.join(c.dir, "imports")) do
-      {:ok, names} -> Enum.all?(names, &(&1 in allowed))
       _ -> false
     end
   end
@@ -607,8 +514,6 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
             Map.take(c.memory, [:image, :openapi, :fingerprint])
             |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
         ),
-      "retain_desktop_activity" => c.sources[{"desktop", "native", "measured"}].retain_activity,
-      "live_interpret" => c.live_grants[{"desktop", "native", "live"}].interpret_granted,
       "context_route" => if(c.context_route, do: Jarvis.Cognition.Route.public(c.context_route)),
       "streams" =>
         Enum.map(c.descriptors, fn d ->
@@ -620,20 +525,10 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
             "rules" => JSON.decode!(d.rules)
           }
         end),
-      "exports" =>
-        for(
-          {_key, %{adapter: H.ApprovedExport, id: id, digest: digest}} <- Enum.sort(c.sources),
-          do: %{"id" => id, "digest" => digest}
-        ),
       "continuous_sources" =>
         for(
-          {_key, %{adapter: H.ContinuousSource, selection: selection}} <- Enum.sort(c.sources),
+          {_key, %{selection: selection}} <- Enum.sort(c.sources),
           do: selection
-        ),
-      "editors" =>
-        for(
-          {_key, %{adapter: H.EditorSource, id: id, uri: uri}} <- Enum.sort(c.sources),
-          do: %{"id" => id, "uri" => uri}
         )
     }
 

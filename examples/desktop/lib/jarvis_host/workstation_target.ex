@@ -2,16 +2,12 @@ defmodule NookDesktop.JarvisHost.WorkstationTarget do
   @moduledoc "Protected profile selections; external payloads cannot choose targets."
 
   def valid?(kind, %{"root" => root, "environment" => env} = t)
-      when kind in ~w(windows-files gh runs agents) and map_size(t) == 2,
+      when kind == "windows-files" and map_size(t) == 2,
       do: env == "windows" and windows_root?(root)
 
   def valid?("ubuntu-files", %{"root" => root,
                               "environment" => "wsl", "distribution" => distro} = t)
       when map_size(t) == 3,
-      do: linux_root?(root) and identifier?(distro)
-
-  def valid?(kind, %{"root" => root, "environment" => "wsl", "distribution" => distro} = t)
-      when kind in ~w(runs) and map_size(t) == 3,
       do: linux_root?(root) and identifier?(distro)
 
   # Windows native termination records have no CWD. This is an explicit
@@ -28,30 +24,6 @@ defmodule NookDesktop.JarvisHost.WorkstationTarget do
   def valid?("ubuntu-processes", %{"root" => root, "environment" => "wsl",
       "distribution" => distro, "uid" => uid} = t) when map_size(t) == 4,
     do: linux_root?(root) and identifier?(distro) and is_integer(uid) and uid in 1..4_294_967_295
-
-  def valid?(kind, %{"origin" => origin, "environment" => "windows"} = t)
-      when kind in ~w(chrome-navigation chrome-interaction chrome-document) and map_size(t) == 2 do
-    with true <- is_binary(origin) and byte_size(origin) <= 512,
-         {:ok,
-          %URI{scheme: scheme, host: host, userinfo: nil, path: path, query: nil, fragment: nil}} <-
-           URI.new(origin) do
-      scheme in ~w(http https) and is_binary(host) and path in [nil, "", "/"]
-    else
-      _ -> false
-    end
-  end
-
-  def valid?(kind, %{"occurrence" => occurrence} = t) when kind == "notepad" do
-    is_binary(occurrence) and
-      Regex.match?(
-        ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{16}-[0-9a-fA-F]{16}-[0-9a-fA-F]{16}\z/,
-        occurrence
-      ) and
-      valid?(kind, Map.delete(t, "occurrence"))
-  end
-
-  def valid?(kind, %{"application" => app, "environment" => "windows"} = t) when map_size(t) == 2,
-    do: {kind, app} == {"notepad", "notepad.exe"}
 
   def valid?(_, _), do: false
 

@@ -17,7 +17,7 @@ function Invoke-NookProcessCredentialHelper([string]$Helper,[string]$Directory,$
         $Directory -match '["\r\n]') { throw 'Invalid publication target.' }
     $psi = [Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $Helper
-    $psi.Arguments = '--jarvis-private-' + $Mode + ' "' + $Directory + '" publication-' + $Source.id
+    $psi.Arguments = '--private-' + $Mode + ' "' + $Directory + '" publication-' + $Source.id
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $proc = [Diagnostics.Process]::Start($psi)

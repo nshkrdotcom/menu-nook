@@ -10,11 +10,7 @@ defmodule NookDesktop.JarvisHost.CollectionControl do
   def paused?(_), do: false
 
   def pause(%{dir: dir} = config) do
-    if configured?(config) do
-      with :ok <- mark(dir), do: service(config, "stop")
-    else
-      :ok
-    end
+    with :ok <- mark(dir), do: service(config, "stop")
   end
   def pause(_), do: :ok
 

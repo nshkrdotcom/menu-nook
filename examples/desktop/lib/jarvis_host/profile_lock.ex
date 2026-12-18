@@ -9,7 +9,7 @@ defmodule NookDesktop.JarvisHost.ProfileLock do
             {:line, 64},
             :exit_status,
             :use_stdio,
-            {:args, [~c"--jarvis-profile-lock", String.to_charlist(dir)]}
+            {:args, [~c"--profile-lock", String.to_charlist(dir)]}
           ])
 
         receive do

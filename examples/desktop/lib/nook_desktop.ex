@@ -3,7 +3,6 @@ defmodule NookDesktop do
   use Application
   @behaviour Nook.Provider
   require Logger
-  alias NookDesktop.CaptureStore
 
   @impl Application
   def start(_type, _args) do
@@ -18,14 +17,12 @@ defmodule NookDesktop do
           start:
             {Agent, :start_link,
              [
-               fn -> %{count: 0, desktop: nil, capture_count: 0, last_ev: nil} end,
+               fn -> %{count: 0, desktop: nil} end,
                [name: __MODULE__]
              ]}
         },
         {Phoenix.PubSub, name: NookDesktop.PubSub},
-        CaptureStore,
         {Nook.Provider, handler: __MODULE__, token: token, port: port, instance: instance},
-        {Nook.CapturePipe, handler: __MODULE__, name: NookDesktop.CapturePipe},
         Supervisor.child_spec(NookDesktop.DashboardEndpoint,
           start: {__MODULE__, :start_dashboard, []}
         )
@@ -52,16 +49,12 @@ defmodule NookDesktop do
     snapshot =
       Agent.get(__MODULE__, fn %{
                                  count: count,
-                                 desktop: desktop,
-                                 capture_count: cap,
-                                 last_ev: last
+                                 desktop: desktop
                                } ->
-        cap_part = if cap > 0, do: " | Cap: #{cap} (#{last})", else: ""
-
         status =
           case desktop do
             nil ->
-              "Count: #{count}#{cap_part}"
+              "Count: #{count}"
 
             %{
               "x" => x,
@@ -71,7 +64,7 @@ defmodule NookDesktop do
               "monitor_width" => mw,
               "monitor_height" => mh
             } ->
-              "Count: #{count}#{cap_part} | Ptr #{x},#{y} | Win #{w}x#{h} | Mon #{mw}x#{mh}"
+              "Count: #{count} | Ptr #{x},#{y} | Win #{w}x#{h} | Mon #{mw}x#{mh}"
           end
 
         %{
@@ -116,24 +109,6 @@ defmodule NookDesktop do
 
   defp dashboard_status(nil), do: "LiveView unavailable"
   defp dashboard_status(port), do: "LiveView: http://127.0.0.1:#{port}/"
-
-  @impl Nook.Provider
-  def handle_capture(%{"events" => events} = batch) when is_list(events) do
-    case List.last(events) do
-      %{"t" => last_type} ->
-        Agent.update(__MODULE__, fn s ->
-          %{s | capture_count: s.capture_count + length(events), last_ev: last_type}
-        end)
-
-      _ ->
-        :ok
-    end
-
-    CaptureStore.ingest(batch)
-    :ok
-  end
-
-  def handle_capture(_), do: :ok
 
   @impl Nook.Provider
   def invoke("counter.increment", nil) do

@@ -2,8 +2,6 @@ defmodule Nook.Provider do
   @moduledoc "Expose a snapshot and a set of actions from an independently running OTP app."
   @callback snapshot() :: %{status: String.t(), actions: [map()]}
   @callback invoke(String.t(), map() | nil) :: :ok | {:error, term()}
-  @callback handle_capture(map()) :: :ok
-  @optional_callbacks [handle_capture: 1]
 
   use GenServer
   require Logger

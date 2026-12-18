@@ -27,18 +27,13 @@ defmodule Nook.Provider.Router do
   defp dispatch(%{method: "GET", path_info: ["nook", "v1", "views"]} = conn, config) do
     %{status: status, actions: actions} = snapshot = config.handler.snapshot()
 
-    capabilities =
-      if function_exported?(config.handler, :handle_capture, 1),
-        do: ["stream", "capture_sink"],
-        else: ["stream"]
-
     view = %{
       version: 1,
       instance: config.instance,
       boot: config.boot,
       status: status,
       runtime: runtime_summary(config.handler),
-      capabilities: capabilities,
+      capabilities: ["stream"],
       actions: actions
     }
 

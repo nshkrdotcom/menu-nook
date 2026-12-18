@@ -8,7 +8,7 @@ defmodule NookDesktop.JarvisHost.PrivateFiles do
     with {:ok, path} <- path(root, selector) do
       case :os.type() do
         {:win32, _} ->
-          H.Process.run(config.helper, ["--jarvis-private-read", root, selector], timeout: 2_000)
+          H.Process.run(config.helper, ["--private-read", root, selector], timeout: 2_000)
 
         _ ->
           local_read(path)
@@ -66,20 +66,8 @@ defmodule NookDesktop.JarvisHost.PrivateFiles do
     "hindsight.key"
   end
 
-  defp file_name("editor-" <> id) do
-    if Regex.match?(~r/\A[0-9a-f]{32}\z/, id), do: "delivery/editor-" <> id <> ".page"
-  end
-
-  defp file_name("workstation-" <> id) do
-    if Regex.match?(~r/\A[0-9a-f]{32}\z/, id), do: "delivery/workstation-" <> id <> ".page"
-  end
-
   defp file_name("publication-" <> id) do
     if Regex.match?(~r/\A[0-9a-f]{32}\z/, id), do: "delivery/publication-" <> id <> ".page"
-  end
-
-  defp file_name("export-" <> id) do
-    if Regex.match?(~r/\A[0-9a-f]{32}\z/, id), do: "imports/" <> id <> ".json"
   end
 
   defp file_name(digest) do
@@ -131,7 +119,7 @@ defmodule NookDesktop.JarvisHost.PrivateFiles do
   end
 
   defp publish_windows(config, root, selector, bytes) do
-    case H.Process.run(config.helper, ["--jarvis-private-write", root, selector],
+    case H.Process.run(config.helper, ["--private-write", root, selector],
            input: Integer.to_string(byte_size(bytes)) <> "\n" <> bytes,
            timeout: 3_000
          ) do

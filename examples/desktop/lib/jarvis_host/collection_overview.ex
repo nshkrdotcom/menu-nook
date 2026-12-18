@@ -3,35 +3,28 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
 
   @groups [
     {"Windows and WSL files", ~w(windows-files ubuntu-files),
-     "Watchexec notifications in selected folders while the provider runs. No file contents or historical inventory."},
+     "Watchexec notifications in selected folders. WSL collection is independent while the distribution runs. No file contents or historical inventory."},
     {"Ubuntu processes", ~w(ubuntu-processes),
      "Native executions and exits in the selected Ubuntu roots. No shell built-ins, arguments or output."},
     {"Windows processes", ~w(windows-processes),
-     "Account-scoped native executions and termination observations. Project context when available. Sysmon and Windows auditing continue independently of Jarvis maintenance; raw command lines can remain in native Windows logs."},
-    {"Chrome", ~w(chrome-navigation chrome-interaction chrome-document),
-     "Only selected, armed Chrome tabs and approved sites. Not your full browsing history."},
-    {"Documents", ~w(notepad),
-     "Selected document text and bounded text revisions. Not all open documents."},
-    {"Git and development tools", ~w(agents runs gh),
-     "Instrumented tool activity. Not complete diffs, conversations or command history."}
+     "Account-scoped native executions and termination observations. Project context when available. Sysmon and Windows auditing continue independently of Jarvis maintenance; raw command lines can remain in native Windows logs."}
   ]
 
-  def render(status, targets, counts, desktop, _now_ms, review \\ []) do
+  def render(status, targets, counts, review \\ []) do
     entries = Enum.sort_by(targets, fn {{_, _, kind}, target} -> {kind, scope(target)} end)
     known = Enum.flat_map(@groups, fn {_, kinds, _} -> kinds end)
     other = Enum.reject(entries, fn {{_, _, kind}, _} -> kind in known end)
-    flags = field(desktop, :configured) || %{}
 
     [
       "<div class='overview' aria-label='Collection overview'>",
       "<div class='overview-header'><div><p class='eyebrow'>Your workstation</p>",
       "<h2>What Jarvis is doing</h2></div><nav class='overview-nav' aria-label='Page controls'><a href='/jarvis'>Refresh</a><a href='#maintenance'>Manage recording</a></nav></div>",
       "<div class='overview-grid status-grid'>",
-      desktop_card(status, desktop),
-      intelligence_card(flags),
+      collection_card(status),
+      intelligence_card(status),
       "</div><section class='overview-card saved-summary'><h2>Saved evidence</h2>",
       saved_totals(entries, counts),
-      "<p class='muted'>These are saved originals from the listed sources, not a count of everything you did. Windows desktop replay is stored separately.</p>",
+      "<p class='muted'>These are saved originals from the listed sources, not a count of everything you did.</p>",
       gap_notice(entries, counts),
       "</section>",
       review,
@@ -46,50 +39,28 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
     ]
   end
 
-  defp desktop_card(status, desktop) do
-    recorder = field(desktop, :replay) || %{}
-    flags = field(desktop, :configured) || %{}
-    age = field(desktop, :sample_age_ms)
-
-    {label, tone, note} =
-      cond do
-        status.host_paused ->
-          {"Maintenance mode", "neutral", "Finish maintenance below to resume recording."}
-
-        status.phase != :armed or field(desktop, :state) in [:disconnected, "disconnected"] or
-            not is_integer(age) or age < 0 or age > 2_000 ->
-          {"Desktop status unavailable", "attention", "Windows recording is not confirmed. Independent process sensors may continue."}
-
-        field(flags, :retain) == false ->
-          {"Desktop retention off", "neutral", "Desktop activity is not being retained under the current configuration."}
-
-        field(flags, :retain) == true and field(recorder, :state) in [:recording, "recording"] ->
-          {"Recording", "good", "Window and input activity signals are being recorded. This is not a recording of all screen text or conversations."}
-
-        true ->
-          {"Desktop recording not confirmed", "attention", "Open technical details to inspect the last recorder status."}
-      end
-
-    ["<section class='overview-card'><h2>Windows desktop</h2>", state(label, tone),
-     "<p>", e(note), "</p>",
-     if(is_integer(field(recorder, :known_lost)) and field(recorder, :known_lost) > 0,
-       do: "<p class='muted'>The recorder has reported lost observations.</p>", else: []),
-     "</section>"]
+  defp collection_card(status) do
+    {label, tone, note} = cond do
+      status.host_paused -> {"Maintenance", "neutral", "Journal admission is paused."}
+      status.phase == :armed -> {"Collection active", "good", "Upstream source workers operate under BEAM authority."}
+      true -> {"Collection unavailable", "attention", "No active admission authority."}
+    end
+    ["<section class='overview-card'><h2>Collection</h2>", state(label, tone), "<p>", e(note), "</p></section>"]
   end
 
-  defp intelligence_card(flags) do
-    interpretation = field(flags, :interpret)
-    memory = field(flags, :memory)
+  defp intelligence_card(status) do
+    interpretation = Map.get(status, :interpret)
+    memory = Map.get(status, :memory)
 
     {label, note} =
       if interpretation == false and memory == false do
-        {"Recorder mode", "Desktop AI interpretation and local memory are off. Jarvis is not yet a personal assistant."}
+        {"Recorder mode", "AI interpretation and local memory are off. Jarvis is not yet a personal assistant."}
       else
         {"Limited understanding", "Configuration alone does not establish that Jarvis can understand or answer questions about your work."}
       end
 
     ["<section class='overview-card'><h2>Assistant</h2>", state(label, "neutral"),
-     "<p>", e(note), "</p><p class='muted'>Desktop interpretation: ", e(flag(interpretation)),
+     "<p>", e(note), "</p><p class='muted'>Interpretation: ", e(flag(interpretation)),
      " &middot; Local memory: ", e(flag(memory)), "</p></section>"]
   end
 
@@ -163,30 +134,12 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
   defp source_label("ubuntu-processes"), do: "Ubuntu processes"
   defp source_label("windows-processes"), do: "Windows processes"
   defp source_label("windows-files"), do: "Windows filesystem"
-  defp source_label("chrome-navigation"), do: "Chrome navigation"
-  defp source_label("chrome-interaction"), do: "Chrome interactions"
-  defp source_label("chrome-document"), do: "Chrome document text"
-  defp source_label("notepad"), do: "Notepad"
-  defp source_label("gh"), do: "GitHub CLI"
-  defp source_label("agents"), do: "Development agents"
-  defp source_label("runs"), do: "Development runs"
+  defp source_label("ubuntu-files"), do: "WSL filesystem"
   defp source_label(_), do: "Selected integration"
 
   @doc "Translate a recorded evidence kind, without claiming intent or a specific action."
   def event_label("filesystem.events"), do: "Filesystem observation"
-  def event_label("filesystem.content"), do: "File text revision"
   def event_label("process.events"), do: "Process lifecycle observation"
-  def event_label("browser.navigation"), do: "Browser navigation observation"
-  def event_label("browser.interaction"), do: "Browser interaction observation"
-  def event_label("browser.document"), do: "Browser document observation"
-  def event_label("desktop.document"), do: "Document observation"
-  def event_label("desktop.explorer"), do: "Explorer observation"
-  def event_label("desktop.measured"), do: "Desktop activity observation"
-  def event_label("desktop.lifecycle"), do: "Desktop recording lifecycle"
-  def event_label("editor.change"), do: "Editor change"
-  def event_label("repository.events"), do: "Repository observation"
-  def event_label("runner.events"), do: "Development run observation"
-  def event_label("agent.events"), do: "Development agent observation"
   def event_label(_), do: "Other retained record"
 
   defp scope(target) do
@@ -211,7 +164,6 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
 
   defp state(label, tone), do: ["<p class='state ", tone, "'>", e(label), "</p>"]
 
-  defp field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
 
   defp number(n) when is_integer(n), do: Regex.replace(~r/\B(?=(\d{3})+(?!\d))/, Integer.to_string(n), ",")
   defp number(_), do: "Unavailable"

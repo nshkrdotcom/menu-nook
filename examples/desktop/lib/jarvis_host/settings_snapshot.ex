@@ -43,7 +43,7 @@ defmodule NookDesktop.JarvisHost.SettingsSnapshot do
 
         NookDesktop.JarvisHost.Process.run(
           config.helper,
-          ["--jarvis-settings-read", config.dir, digest],
+          ["--private-read", config.dir, digest],
           timeout: 2_000
         )
 

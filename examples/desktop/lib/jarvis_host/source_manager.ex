@@ -1,5 +1,5 @@
 defmodule NookDesktop.JarvisHost.SourceManager do
-  @moduledoc "Own the configured source worker set under the current native arm binding."
+  @moduledoc "Own the configured source worker set under the current BEAM collection authority."
   use GenServer
 
   @impl true
@@ -9,19 +9,16 @@ defmodule NookDesktop.JarvisHost.SourceManager do
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
   def delegate(gate, key), do: GenServer.call(__MODULE__, {:delegate, gate, key})
 
-  def observe(frame, gate, transport \\ nil),
-    do: GenServer.cast(__MODULE__, {:observe, self(), frame, gate, transport})
+  def activate(gate, boot, epoch), do: GenServer.cast(__MODULE__, {:activate, self(), gate, boot, epoch})
+  def deactivate, do: GenServer.cast(__MODULE__, {:deactivate, self()})
 
   def targets, do: GenServer.call(__MODULE__, :targets)
   def status, do: GenServer.call(__MODULE__, :status)
-  def editor_authority(id), do: GenServer.call(__MODULE__, {:editor_authority, id})
-  def editor_reader(id), do: GenServer.call(__MODULE__, {:editor_reader, id})
   def process_worker(id), do: GenServer.call(__MODULE__, {:process_worker, id})
 
   @impl true
   def init(config) do
     Process.flag(:sensitive, true)
-    Process.send_after(self(), :sweep, 250)
 
     {:ok,
      %{
@@ -29,46 +26,24 @@ defmodule NookDesktop.JarvisHost.SourceManager do
        sources: Map.get(config, :sources, %{}),
        workers: %{},
        binding: nil,
-       deadline: nil,
-       retry: %{},
-       transport: nil
+       controller: nil,
+       controller_ref: nil,
+       retry: %{}
      }}
   end
 
   @impl true
   def handle_call({:delegate, gate, {scope, source, stream} = key}, {pid, _}, s) do
-    s = expire(s)
     active = match?(%{pid: ^pid}, s.workers[key]) and match?({^gate, _, _}, s.binding)
-    manual = match?(%{reader: ^pid}, s.grants[key]) and not Map.has_key?(s.sources, key)
 
-    if Map.has_key?(s.grants, key) and (active or manual) and gate == H.ProfileOwner.instance() do
+    if Map.has_key?(s.grants, key) and active and gate == H.ProfileOwner.instance() do
       {:reply, Jarvis.delegate_source(gate, pid, scope, source, stream), s}
     else
       {:reply, {:error, :denied}, s}
     end
   end
 
-  def handle_call({kind, id}, {pid, _}, s) when kind in [:editor_authority, :editor_reader] do
-    s = expire(s)
-    key = {"desktop", id, "editor"}
-
-    result =
-      if (pid == Process.whereis(H.EditorRelay) and s.binding) &&
-           match?(%{adapter: H.EditorSource}, s.sources[key]) do
-        case {kind, s.transport, s.workers[key]} do
-          {:editor_authority, %{key: secret}, %{pid: _}} -> {:ok, s.binding, secret}
-          {:editor_reader, _, %{pid: reader}} -> {:ok, s.binding, reader}
-          _ -> {:error, :denied}
-        end
-      else
-        {:error, :denied}
-      end
-
-    {:reply, result, s}
-  end
-
   def handle_call({:process_worker, id}, _, s) do
-    s = expire(s)
     result = Enum.find_value(~w(windows-processes ubuntu-processes), {:error, :unavailable}, fn kind ->
       case s.workers[{"desktop", id, kind}] do
         %{pid: pid} -> {:ok, pid}
@@ -89,7 +64,6 @@ defmodule NookDesktop.JarvisHost.SourceManager do
   end
 
   def handle_call(:status, _, s) do
-    s = expire(s)
 
     {:reply,
      Map.new(s.sources, fn {key, _} ->
@@ -104,30 +78,22 @@ defmodule NookDesktop.JarvisHost.SourceManager do
   end
 
   @impl true
-  def handle_cast({:observe, native, frame, gate, transport}, s) do
-    if native == Process.whereis(H.Activity) do
-      case frame do
-        %{state: :armed, boot: boot, epoch: epoch} ->
-          binding = {gate, boot, epoch}
-          s = apply_binding(s, binding)
-
-          {:noreply,
-           ensure_workers(%{s | binding: binding, deadline: now() + 2_000, transport: transport})}
-
-        _ ->
-          {:noreply, stop_all(s)}
-      end
+  def handle_cast({:activate, pid, gate, boot, epoch}, s) do
+    if pid == Process.whereis(H.Collection) and gate == H.ProfileOwner.instance() do
+      s = stop_all(s)
+      {:noreply, ensure_workers(%{s | binding: {gate, boot, epoch}, controller: pid, controller_ref: Process.monitor(pid)})}
     else
       {:noreply, s}
     end
   end
-
-  @impl true
-  def handle_info(:sweep, s) do
-    Process.send_after(self(), :sweep, 250)
-    {:noreply, s |> expire() |> ensure_workers()}
+  def handle_cast({:deactivate, pid}, s) do
+    {:noreply, if(pid == Process.whereis(H.Collection), do: stop_all(s), else: s)}
   end
 
+  @impl true
+  def handle_info(:restart_workers, s), do: {:noreply, ensure_workers(s)}
+  def handle_info({:DOWN, ref, :process, pid, _}, %{controller_ref: ref, controller: pid} = s),
+    do: {:noreply, stop_all(s)}
   def handle_info({:source_status, pid, key, status}, s) do
     case s.workers[key] do
       %{pid: ^pid} = worker ->
@@ -143,6 +109,7 @@ defmodule NookDesktop.JarvisHost.SourceManager do
   def handle_info({:DOWN, ref, :process, pid, _}, s) do
     case Enum.find(s.workers, fn {_, w} -> w.ref == ref and w.pid == pid end) do
       {key, _} ->
+        Process.send_after(self(), :restart_workers, 5_000)
         {:noreply,
          %{s | workers: Map.delete(s.workers, key), retry: Map.put(s.retry, key, now() + 5_000)}}
 
@@ -154,14 +121,6 @@ defmodule NookDesktop.JarvisHost.SourceManager do
   def handle_info(_, s), do: {:noreply, s}
 
   defp now, do: System.monotonic_time(:millisecond)
-  defp expire(%{binding: nil} = s), do: s
-
-  defp expire(%{binding: {gate, _, _}} = s) do
-    if now() >= s.deadline or not Process.alive?(gate) or is_nil(Process.whereis(H.Activity)),
-      do: stop_all(s),
-      else: s
-  end
-
   defp stop_all(s) do
     for {_, w} <- s.workers do
       Process.demonitor(w.ref, [:flush])
@@ -169,7 +128,8 @@ defmodule NookDesktop.JarvisHost.SourceManager do
       Process.exit(w.pid, :shutdown)
     end
 
-    %{s | workers: %{}, binding: nil, deadline: nil, retry: %{}, transport: nil}
+    if s.controller_ref, do: Process.demonitor(s.controller_ref, [:flush])
+    %{s | workers: %{}, binding: nil, controller: nil, controller_ref: nil, retry: %{}}
   end
 
   defp ensure_workers(%{binding: nil} = s), do: s
@@ -186,7 +146,7 @@ defmodule NookDesktop.JarvisHost.SourceManager do
           key: key,
           boot: boot,
           epoch: epoch,
-          source: Map.merge(source, %{transport: acc.transport, boot: boot, epoch: epoch}),
+          source: source,
           spec: grant.capture
         }
 
@@ -205,16 +165,13 @@ defmodule NookDesktop.JarvisHost.SourceManager do
     end
   end
 
-  defp apply_binding(s, binding) do
-    if s.binding == binding, do: s, else: stop_all(s)
-  end
-
   defp start_worker(opts, acc, key) do
     case DynamicSupervisor.start_child(H.SourceSupervisor, {H.SourceWorker, opts}) do
       {:ok, pid} ->
         put_in(acc.workers[key], %{pid: pid, ref: Process.monitor(pid), status: :opening})
 
       _ ->
+        Process.send_after(self(), :restart_workers, 5_001)
         put_in(acc.retry[key], now() + 5_000)
     end
   end

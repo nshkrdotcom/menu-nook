@@ -72,7 +72,7 @@ foreach ($root in $linuxRoots) {
     $sources += New-Source 'ubuntu-processes' @{environment='wsl';distribution=$Distribution;uid=[int64]$uid;root=$root}
 }
 $dir = Join-Path $env:LOCALAPPDATA 'Menu Nook\Jarvis'
-$targets = @($dir,"$dir.guard","$dir.replay")
+$targets = @($dir,"$dir.guard")
 foreach ($path in $targets) { Assert-DiscardTree $path }
 if (!$ResetRecorder -and @($targets | Where-Object {Test-Path -LiteralPath $_}).Count) { throw 'Recorder exists. Explicit -ResetRecorder is required.' }
 Assert-OrdinaryPath $WorkDirectory

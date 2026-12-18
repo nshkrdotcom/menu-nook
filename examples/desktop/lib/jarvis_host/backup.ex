@@ -609,7 +609,7 @@ defmodule NookDesktop.JarvisHost.Backup do
 
   defp protected(c, root) do
     if match?({:win32, _}, :os.type()) do
-      case H.Process.run(c.helper, ["--jarvis-profile-check", root], timeout: 3_000) do
+      case H.Process.run(c.helper, ["--profile-check", root], timeout: 3_000) do
         {:ok, "OK"} -> :ok
         _ -> {:error, :unsafe_directory}
       end

@@ -9,7 +9,7 @@ defmodule Nook.Provider.MixProject do
       app: :nook_provider,
       version: @version,
       elixir: "~> 1.18",
-      description: "Decoupled Elixir/OTP provider SDK and Named Pipe capture consumer for Menu Nook.",
+      description: "Decoupled Elixir/OTP provider SDK for Menu Nook.",
       package: package(),
       docs: docs(),
       deps: deps()
@@ -46,8 +46,7 @@ defmodule Nook.Provider.MixProject do
         "LICENSE": [title: "License"]
       ],
       groups_for_modules: [
-        "Provider Core": [Nook.Provider, Nook.Provider.Router, Nook.Provider.Socket],
-        "Desktop Capture": [Nook.CapturePipe]
+        "Provider Core": [Nook.Provider, Nook.Provider.Router, Nook.Provider.Socket]
       ]
     ]
   end

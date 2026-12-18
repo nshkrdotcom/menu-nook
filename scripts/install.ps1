@@ -71,8 +71,7 @@ if ((Get-FileHash $artifact).Hash -ne (Get-FileHash -LiteralPath $nook.Tray).Has
 
 if ($fresh) {
     $options = @{
-        Git = (Get-Command git.exe -ErrorAction Stop).Source
-        RetainDesktopActivity = $true
+        ProfileHelper = (Join-Path $selected 'bin\profile-security.exe')
         ContinuousSources = $ContinuousSources
     }
     & (Join-Path $PSScriptRoot 'enable-jarvis.ps1') @options
@@ -91,8 +90,7 @@ if ($Demo) {
         instance='desktop-example'; name='Desktop Lab (Elixir)'; port=$port
         token=$token; desktop_context='1'; desktop_hotkey='1'
         release_root=$nook.Release
-        stream='1'; capture_stream='0'
-        capture_keys='0'; capture_mouse='0'; capture_windows='0'; capture_system='0'
+        stream='1'
         console_cmd=('powershell.exe -NoExit -ExecutionPolicy Bypass -File "{0}" -ReplaceDemo' -f $iexScript)
     }.GetEnumerator() | ForEach-Object {
         if (![NookLifecycle]::WritePrivateProfileString($section, $_.Key, $_.Value, $nook.Ini)) {
@@ -116,7 +114,7 @@ $shortcut.WorkingDirectory = $nook.Install
 $shortcut.IconLocation = "$($nook.Tray),0"
 $shortcut.Save()
 
-$startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Menu Nook Jarvis.lnk'
+$startup = Join-Path ([Environment]::GetFolderPath('Startup')) 'Menu Nook.lnk'
 if ($paired) {
     $login = $shell.CreateShortcut($startup)
     $login.TargetPath = $nook.Tray

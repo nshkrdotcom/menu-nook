@@ -508,12 +508,6 @@ defmodule NookDesktop.JarvisHost.Console do
     ])
   end
 
-  defp action_response({:originals, rows}, conn, session, _token, _project) do
-    conn
-    |> put_private(:jarvis_owner, session.token)
-    |> respond(200, [editor_rows(rows), "<a href='/jarvis'>Back to current work</a>"])
-  end
-
   defp action_response({:work_answer, id}, conn, _session, _token, _project) do
     conn
     |> put_resp_header("location", "/jarvis?answer=" <> id)
@@ -733,15 +727,8 @@ defmodule NookDesktop.JarvisHost.Console do
     end
   end
 
-  defp action("search_editor", _, %{"terms" => terms}, token) do
-    case H.Session.history(token, terms) do
-      {:ok, rows} -> {:originals, rows}
-      _ -> {:error, :search_unavailable}
-    end
-  end
-
-  defp action("pause", _, _, _), do: H.Activity.pause()
-  defp action("resume", _, _, _), do: H.Activity.resume()
+  defp action("pause", _, _, _), do: H.Collection.pause()
+  defp action("resume", _, _, _), do: H.Collection.resume()
 
   defp action(_, _, _, _), do: {:error, :unknown_action}
 
@@ -834,12 +821,6 @@ defmodule NookDesktop.JarvisHost.Console do
         _ -> %{}
       end
 
-    desktop = H.DesktopTrace.snapshot()
-    recorder = desktop[:replay] || desktop["replay"] || %{}
-    flags = desktop[:configured] || desktop["configured"] || %{}
-    native_state = if is_integer(desktop[:sample_age_ms]) and desktop[:sample_age_ms] <= 2_000,
-      do: recorder[:state] || recorder["state"] || :unavailable, else: :stale_or_unavailable
-
     targets = H.SourceManager.targets()
 
     rows =
@@ -857,22 +838,14 @@ defmodule NookDesktop.JarvisHost.Console do
 
     details = [
       "<details class='technical' id='collection-diagnostics'><summary>Technical collection diagnostics</summary>",
-      "<p>Desktop recorder: <strong>", e(native_state),
-      "</strong>. Native committed observations: ", e(recorder[:committed] || recorder["committed"] || "unavailable"),
-      "; known lost: ", e(recorder[:known_lost] || recorder["known_lost"] || "unavailable"),
-      "; queued bytes: ", e(recorder[:queued_bytes] || recorder["queued_bytes"] || "unavailable"),
-      ". These are separate native replay counters, not Journal originals.</p>",
-      "<p>Desktop retention: ", e(Map.get(flags, :retain, Map.get(flags, "retain", :unknown))),
-      " · Interpretation: ", e(Map.get(flags, :interpret, Map.get(flags, "interpret", :unknown))),
-      " · Memory: ", e(Map.get(flags, :memory, Map.get(flags, "memory", :unknown))), "</p>",
       "<p>Retained counts exclude forgotten, expired and derived material; permanent/pinned originals only. Recent means committed in the last 15 minutes. A quiet source is not necessarily broken. Gap rows are not lost-event counts.</p>",
       "<div class='table-scroll'><table><tr><th>Source / mechanism</th><th>Authorized scope</th><th>Worker</th>",
       "<th>Retained</th><th>Last 15 min</th><th>Last committed / observed (UTC)</th><th>Payload bytes</th><th>Gap reasons</th></tr>",
       rows, "</table></div>",
-      "<p>Filesystem notifications require a running provider. No inventory scans or file contents are collected by this lane. Native process sensors are separate and may continue logging until explicitly stopped.</p></details>"
+      "<p>Windows filesystem notifications require a running provider; WSL services collect independently while the distribution runs. No inventory scans or file contents are collected by this lane. Native process sensors are separate and may continue logging until explicitly stopped.</p></details>"
     ]
 
-    {H.CollectionOverview.render(status, targets, counts, desktop, System.system_time(:millisecond), review), details}
+    {H.CollectionOverview.render(status, targets, counts, review), details}
   end
 
   defp collection_counts(nil), do: "<td colspan='5'>Not available under current read authority</td>"
@@ -915,13 +888,10 @@ defmodule NookDesktop.JarvisHost.Console do
   defp collection_scope("ubuntu-files", _), do: "Independent Watchexec notifications; bounded system journal"
   defp collection_scope("windows-processes", _), do: "Sysmon and Windows termination auditing (selected account)"
   defp collection_scope("ubuntu-processes", _), do: "Independent Tetragon lifecycle (selected root and namespace)"
-  defp collection_scope(kind, _) when kind in ~w(runs agents gh), do: "Explicit instrumented publisher only"
-  defp collection_scope(kind, _) when kind in ~w(chrome-navigation chrome-interaction chrome-document), do: "Explicit armed tab and origin"
-  defp collection_scope("notepad", _), do: "Selected window occurrence"
   defp collection_scope(_, _), do: "Selected integration"
 
   defp render_retained(conn, session, notice) do
-    status = H.Activity.status()
+    status = H.Collection.status()
 
     review = [
       "<section class='overview-card review-card'><h2>Review saved evidence</h2>",
@@ -945,7 +915,7 @@ defmodule NookDesktop.JarvisHost.Console do
       if(notice != "", do: ["<p class='notice'>", e(notice), "</p>"], else: []),
       overview,
       "<details class='technical'><summary>Experimental work review and questions</summary>",
-      if(status.phase == :armed, do: live_summary(session), else: working_summary(session)),
+      working_summary(session),
       "</details>",
       diagnostics,
       "<details class='technical maintenance' id='maintenance'",
@@ -989,119 +959,6 @@ defmodule NookDesktop.JarvisHost.Console do
       ordinary_form(session, nil, "backup_create", "", "Create managed backup"),
       ordinary_form(session, nil, "backups", "", "Review managed backups")
     ]
-  end
-
-  defp measurement(%{role: :gap, observed_us: time}),
-    do: ["<p>Foreground unavailable at ", TaskReview.time(time), ".</p>"]
-
-  defp measurement(%{role: :focus, window: window, observed_us: time}),
-    do: [
-      "<p>Foreground window ",
-      e(String.slice(window, 0, 12)),
-      " at ",
-      TaskReview.time(time),
-      ".</p>"
-    ]
-
-  defp measurement(%{role: :invoke, window: window, observed_us: time}),
-    do: [
-      "<p>Control invoked in window ",
-      e(String.slice(window, 0, 12)),
-      " at ",
-      TaskReview.time(time),
-      ". Outcome unknown.</p>"
-    ]
-
-  defp measurement(%{role: role, observed_us: time}) when role in [:blocker, :queue_ack] do
-    status = if role == :blocker, do: "blocked or failed", else: "queued"
-    ["<p>Control reported ", status, " at ", TaskReview.time(time), ".</p>"]
-  end
-
-  defp measurement(%{count: count, observed_us: time}),
-    do: ["<p>Observed ", e(count), " events through ", TaskReview.time(time), ".</p>"]
-
-  defp recent_observations([_]), do: []
-
-  defp recent_observations(rows) do
-    [
-      "<details><summary>Recent observations</summary><ol>",
-      Enum.map(rows, fn row ->
-        [
-          "<li>",
-          TaskReview.time(row.observed_us),
-          " ",
-          e(row.role),
-          " ",
-          e(String.slice(row.window, 0, 12)),
-          " (",
-          e(row.ref),
-          ")</li>"
-        ]
-      end),
-      "</ol></details>"
-    ]
-  end
-
-  defp model_note(%{model: :not_applicable}), do: []
-
-  defp model_note(row) do
-    [
-      "<small>Local model ",
-      e(row.model),
-      " · ",
-      e(Enum.join(row.refs ++ row.frame_refs, ", ")),
-      "</small>"
-    ]
-  end
-
-  defp live_summary(session) do
-    activity =
-      case H.Session.activity(session.token) do
-        {:ok, rows} when rows != [] ->
-          [
-            "<h2>Current activity</h2>",
-            Enum.map(rows, fn row ->
-              label =
-                case row.relation do
-                  :retry -> "Possible retry after a blocker. Completion unknown."
-                  :queued -> "Queue acknowledged. Completion unknown."
-                  :unresolved -> "Insufficient evidence to infer intent."
-                end
-
-              [
-                measurement(row.measured),
-                recent_observations(row.measured.recent),
-                "<p>",
-                label,
-                "</p>",
-                model_note(row)
-              ]
-            end)
-          ]
-
-        _ ->
-          []
-      end
-
-    history =
-      case H.Session.history(session.token) do
-        {:ok, rows} when rows != [] ->
-          [
-            ordinary_form(
-              session,
-              nil,
-              "search_editor",
-              "<label>Find saved editor words <input name='terms' maxlength='256' required></label>",
-              "Search"
-            ),
-            editor_rows(rows)
-          ]
-
-        _ ->
-          []
-      end
-
-    [working_summary(session), activity, history]
   end
 
   defp task_actions(session, task) do
@@ -1240,27 +1097,6 @@ defmodule NookDesktop.JarvisHost.Console do
     end
   end
 
-  defp editor_rows([]), do: "<p>No matching editor originals.</p>"
-
-  defp editor_rows(rows) do
-    [
-      "<h2>Editor originals</h2>",
-      Enum.map(rows, fn row ->
-        [
-          "<details><summary>",
-          e(row.id),
-          " · observed ",
-          e(row.occurred_us),
-          " · recorded ",
-          e(row.recorded_us),
-          " (UTC µs)</summary><pre>",
-          e(row.text),
-          "</pre></details>"
-        ]
-      end)
-    ]
-  end
-
   defp restore_losses([]), do: "<p>No new source positions since this backup.</p>"
 
   defp restore_losses(losses) do
@@ -1311,7 +1147,7 @@ defmodule NookDesktop.JarvisHost.Console do
   defp resource_options(_, []), do: ""
 
   defp resource_options(token, _) do
-    with %{phase: :armed} <- H.Activity.status(),
+    with %{phase: :armed} <- H.Collection.status(),
          {:ok, %{tasks: tasks}} <- H.Session.working(token, "desktop") do
       Enum.map_join(tasks, fn task ->
         title = IO.iodata_to_binary(TaskReview.title(task))
@@ -1380,7 +1216,7 @@ defmodule NookDesktop.JarvisHost.Console do
   end
 
   defp dispatch_action(params, project, token) do
-    if params["action"] in ~w(limits_review limits_confirm backups backup_create retire_preview retire_confirm restore_preview restore_confirm clock_preview clock_confirm exact_answer semantic_answer synthesize_answer search_editor correct_task link_resource select_memory resume_task pause resume forget_preview forget_confirm timeline corpus),
+    if params["action"] in ~w(limits_review limits_confirm backups backup_create retire_preview retire_confirm restore_preview restore_confirm clock_preview clock_confirm exact_answer semantic_answer synthesize_answer correct_task link_resource select_memory resume_task pause resume forget_preview forget_confirm timeline corpus),
       do: action(params["action"], project, params, token),
       else: {:error, :unsupported_command}
   end

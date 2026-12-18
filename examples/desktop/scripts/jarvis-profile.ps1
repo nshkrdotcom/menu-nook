@@ -1,13 +1,9 @@
 # Pure profile encoding. Parse the selected files before creating any profile state.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$Git,
     [string]$Model,
-    [string]$Editors,
-    [string]$Exports,
     [string]$SourcePurposes,
     [string]$ContinuousSources,
-    [switch]$RetainDesktopActivity,
     [string]$ContextModelDigest,
     [hashtable]$Hindsight,
     [switch]$StructuredReview
@@ -22,15 +18,11 @@ function Read-JarvisSelections([string]$Path) {
 }
 
 $profileData = @{
-    git = $Git
     model = $(if ($Model) { $Model } else { $null })
     journal_format = 1
-    retain_desktop_activity = [bool]$RetainDesktopActivity
     structured_review = [bool]$StructuredReview
     context_model_digest = $(if ($ContextModelDigest) { $ContextModelDigest } else { $null })
     hindsight = $Hindsight
-    editors = @(Read-JarvisSelections $Editors)
-    exports = @(Read-JarvisSelections $Exports)
     source_purposes = @(Read-JarvisSelections $SourcePurposes)
     continuous_sources = @(Read-JarvisSelections $ContinuousSources)
 }

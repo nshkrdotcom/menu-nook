@@ -12,7 +12,7 @@ defmodule NookDesktop.MixProject do
       elixirc_paths: source_paths(Mix.target()),
       test_pattern: test_pattern(Mix.target()),
       description:
-        "Desktop Lab reference provider and Phoenix LiveView telemetry dashboard for Menu Nook.",
+        "Reference BEAM provider and paired Jarvis host for Menu Nook.",
       aliases: [test: "test --no-start"],
       package: package(),
       docs: docs(),
@@ -23,10 +23,10 @@ defmodule NookDesktop.MixProject do
   def application, do: [mod: {NookDesktop, []}, extra_applications: [:logger, :crypto] ++ if(Mix.target() == :host, do: [:xmerl], else: [])]
 
   # Only the paired build supplies the private journal runtime.
-  defp source_paths(:generic), do: Path.wildcard("lib/{nook_desktop,dashboard_*,capture_*}.ex")
+  defp source_paths(:generic), do: Path.wildcard("lib/{nook_desktop,dashboard_*}.ex")
   defp source_paths(:host), do: ["lib"]
 
-  defp test_pattern(:generic), do: "{capture_*,generic}_test.exs"
+  defp test_pattern(:generic), do: "generic_test.exs"
   defp test_pattern(:host), do: "*_test.exs"
 
   defp deps do
@@ -47,8 +47,7 @@ defmodule NookDesktop.MixProject do
           {:telemetry, "1.4.3"},
           {:exqlite, "0.44.0"},
           {:ollixir, "0.2.1"},
-          {:req, "0.7.5"},
-          {:gen_lsp, "0.11.4"}
+          {:req, "0.7.5"}
         ]
 
       :generic ->
@@ -81,7 +80,6 @@ defmodule NookDesktop.MixProject do
       ],
       groups_for_modules: [
         Application: [NookDesktop],
-        "Capture & Store": [NookDesktop.CaptureEvent, NookDesktop.CaptureStore],
         "LiveView Dashboard": [
           NookDesktop.DashboardEndpoint,
           NookDesktop.DashboardRouter,

@@ -191,7 +191,7 @@ function Get-NookReusableNative([string]$Root) {
     & git -C $Root merge-base --is-ancestor $manifest.Nook $head
     if ($LASTEXITCODE -eq 1) { return }
     if ($LASTEXITCODE) { throw 'Cannot verify native ancestor.' }
-    $inputs = @('build.ps1','src','res','vendor','assets','protocol','app.manifest','scripts/sign.ps1')
+    $inputs = @('build.ps1','src','res','vendor','assets','protocol','app.manifest','scripts/sign.ps1','integrations/profile-security.c')
     & git -C $Root diff --quiet $manifest.Nook -- @inputs
     if ($LASTEXITCODE -eq 1) { return }
     if ($LASTEXITCODE) { throw 'Cannot compare native source inputs.' }
@@ -216,7 +216,7 @@ function Publish-NookRelease($Stage, [string]$ReuseNativeFrom) {
         $repo = Split-Path $outRoot
         & git -C $repo merge-base --is-ancestor $oldManifest.Nook $Stage.Fields.Nook
         if ($LASTEXITCODE) { throw 'Native reuse source is not an ancestor.' }
-        & git -C $repo diff --quiet $oldManifest.Nook $Stage.Fields.Nook -- build.ps1 src res vendor assets protocol app.manifest scripts/sign.ps1
+        & git -C $repo diff --quiet $oldManifest.Nook $Stage.Fields.Nook -- build.ps1 src res vendor assets protocol app.manifest scripts/sign.ps1 integrations/profile-security.c
         if ($LASTEXITCODE) { throw 'Native build inputs changed; build the native executable instead.' }
         Copy-Item -LiteralPath "$old\menu-nook.exe" -Destination $tray
         if ((Get-FileHash -LiteralPath $tray).Hash -cne $oldManifest.Native) { throw 'Reused native executable mismatch.' }
@@ -227,21 +227,21 @@ function Publish-NookRelease($Stage, [string]$ReuseNativeFrom) {
     }
     $tools = Join-Path $output 'desktop-provider\bin'
     $reuseTools = $null
-    if ($ReuseNativeFrom) {
-        & git -C $repo diff --quiet $oldManifest.Nook $Stage.Fields.Nook -- integrations/Publisher.cs integrations/build-publisher.ps1 integrations/observation/upstream.ps1
-        if ($LASTEXITCODE -eq 0) {
-            $candidate = Join-Path $old 'desktop-provider\bin'
-            if ((Test-Path -LiteralPath "$candidate\jarvis-publisher.exe" -PathType Leaf) -and
-                (Test-Path -LiteralPath "$candidate\watchexec.exe" -PathType Leaf)) { $reuseTools = $candidate }
-        } elseif ($LASTEXITCODE -ne 1) { throw 'Cannot compare workstation tool inputs.' }
+    $pointer = Join-Path (Split-Path $output) 'paired-release.txt'
+    if (Test-Path -LiteralPath $pointer -PathType Leaf) {
+        $id = [IO.File]::ReadAllText($pointer).Trim()
+        if ($id -cmatch '^[a-f0-9]{12}$') {
+            $previous = Join-Path (Split-Path $output) "pair-$id"
+            Assert-NookRelease $previous
+            $candidate = Join-Path $previous 'desktop-provider\bin'
+            $old = Import-PowerShellDataFile -LiteralPath "$previous\pair.psd1"
+            & git -C (Split-Path (Split-Path $output)) diff --quiet $old.Nook $Stage.Fields.Nook -- integrations/observation/upstream.ps1
+            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath "$candidate\watchexec.exe")) { $reuseTools = $candidate }
+        }
     }
-    if ($reuseTools) {
-        & "$($Stage.Source)\integrations\build-workstation.ps1" -Destination $tools -ReuseToolsFrom $reuseTools
-        Write-Host 'Reused unchanged tools from the verified signed pair.'
-    } else {
-        & "$($Stage.Source)\integrations\build-workstation.ps1" -Destination $tools
-        & "$PSScriptRoot\sign.ps1" -Path @("$tools\jarvis-publisher.exe")
-    }
+    & "$($Stage.Source)\integrations\build-workstation.ps1" -Destination $tools -ReuseToolsFrom $reuseTools
+    $security = if ($ReuseNativeFrom) { Join-Path $ReuseNativeFrom 'desktop-provider\bin\profile-security.exe' } else { Join-Path $Stage.Source 'out\profile-security.exe' }
+    Copy-Item -LiteralPath $security -Destination $tools
     $Stage.Fields.Native = (Get-FileHash -LiteralPath $tray).Hash
     $Stage.Fields.Provider = Get-NookTreeDigest "$output\desktop-provider"
     $manifest = Join-Path $output 'pair.psd1'

@@ -1,6 +1,4 @@
 #include "resource.h"
 IDI_MENU_NOOK ICON "menu-nook.ico"
-IDI_JARVIS_PENDING ICON "jarvis-pending.ico"
-IDI_JARVIS_READY ICON "jarvis-ready.ico"
 
 #include <windows.h>

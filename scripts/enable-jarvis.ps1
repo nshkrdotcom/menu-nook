@@ -1,12 +1,9 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory=$true)][string]$Git,
+    [Parameter(Mandatory=$true)][string]$ProfileHelper,
     [string]$Model,
-    [string]$Exports,
-    [string]$Editors,
     [string]$SourcePurposes,
     [string]$ContinuousSources,
-    [switch]$RetainDesktopActivity,
     [string]$ContextModelDigest,
     [string]$HindsightImageDigest,
     [string]$HindsightOpenApiDigest,
@@ -24,8 +21,6 @@ if (!(Test-Path -LiteralPath $nook.Tray -PathType Leaf)) { throw 'Install the ma
 if (Get-NookTrayProcess (Get-NookTrayWindow)) { throw 'Stop the tray before provisioning Jarvis.' }
 $enrollment = Get-NookDemoEnrollment $nook
 if ($enrollment -and (Get-NookDemoListener $enrollment)) { throw 'Stop Desktop Lab before provisioning Jarvis.' }
-$gitExe = (Resolve-Path -LiteralPath $Git).Path
-if ((Split-Path $gitExe -Leaf) -ine 'git.exe' -or !(Test-Path -LiteralPath $gitExe -PathType Leaf)) { throw 'Select the trusted installed Git for Windows executable.' }
 if ($Model -and ($Model.Length -gt 128 -or $Model -notmatch '^[A-Za-z0-9][A-Za-z0-9_.:/, -]*$')) { throw 'Enter an exact installed local model name.' }
 $knownModels = @('qwen3:8b', 'qwen3:14b', 'qwen3-vl:8b-instruct', 'esc-qwen3:14b-nothink')
 $names = @()
@@ -42,13 +37,9 @@ if ($HindsightImageDigest -or $HindsightOpenApiDigest -or $HindsightKeyFile) {
     $memory = @{ image = $HindsightImageDigest; openapi = $HindsightOpenApiDigest }
 }
 $options = @{
-    Git = $gitExe
     Model = $Model
-    Editors = $Editors
-    Exports = $Exports
     SourcePurposes = $SourcePurposes
     ContinuousSources = $ContinuousSources
-    RetainDesktopActivity = $RetainDesktopActivity
     ContextModelDigest = $ContextModelDigest
     Hindsight = $memory
     StructuredReview = [bool]$StructuredReviewQualified
@@ -85,7 +76,7 @@ if (!(Test-Path -LiteralPath $dir)) {
 }
 # Do not repair existing broad permissions silently; the native checker must
 # accept every existing DB and credential before any write.
-$check = Start-Process -FilePath $nook.Tray -ArgumentList @('--jarvis-profile-check', ('"{0}"' -f $dir)) -Wait -PassThru -WindowStyle Hidden
+$check = Start-Process -FilePath $ProfileHelper -ArgumentList @('--profile-check', ('"{0}"' -f $dir)) -Wait -PassThru -WindowStyle Hidden
 if ($check.ExitCode -ne 0) { throw 'Profile ACL, ownership, location or existing file validation failed. No configuration written.' }
 # Current-format provisioning is a fresh operation. Never overwrite an existing profile.
 if (Test-Path -LiteralPath (Join-Path $dir 'profile.json')) { throw 'Existing profile requires current-format recovery, not provisioning.' }
@@ -96,7 +87,7 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
 } else {
     [void][IO.FileSystemAclExtensions]::CreateDirectory($acl, $guardDir)
 }
-foreach ($name in @('settings','delivery','imports','jobs','backups')) {
+foreach ($name in @('settings','delivery','jobs','backups')) {
     $child = Join-Path $dir $name
     if (Test-Path -LiteralPath $child) { throw 'Unexpected existing private directory.' }
     [void][IO.Directory]::CreateDirectory($child)
@@ -109,6 +100,6 @@ if ($memory) {
     $key = $null
 }
 [IO.File]::WriteAllText($configPath, $config, [Text.UTF8Encoding]::new($false))
-$check = Start-Process -FilePath $nook.Tray -ArgumentList @('--jarvis-profile-check', ('"{0}"' -f $dir)) -Wait -PassThru -WindowStyle Hidden
+$check = Start-Process -FilePath $ProfileHelper -ArgumentList @('--profile-check', ('"{0}"' -f $dir)) -Wait -PassThru -WindowStyle Hidden
 if ($check.ExitCode -ne 0) { throw 'Configuration created but native validation failed. Keep the profile stopped.' }
 'Jarvis profile provisioned. Start the matching tray and Desktop Lab using Menu Nook Control.'

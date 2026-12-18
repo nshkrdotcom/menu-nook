@@ -90,11 +90,6 @@ defmodule NookDesktop.JarvisHost.Session do
   def clock_confirm(token, id),
     do: GenServer.call(__MODULE__, {:clock_confirm, token, id}, 15_000)
 
-  def activity(token), do: GenServer.call(__MODULE__, {:view, token, :activity})
-
-  def history(token, query \\ nil),
-    do: GenServer.call(__MODULE__, {:view, token, {:editor, query}}, 15_000)
-
   def view(token, handle), do: GenServer.call(__MODULE__, {:view, token, handle})
   def get(server \\ __MODULE__, token), do: GenServer.call(server, {:get, token})
   def invalidate_previews, do: GenServer.call(__MODULE__, :invalidate_previews)
@@ -106,13 +101,12 @@ defmodule NookDesktop.JarvisHost.Session do
 
     {:ok,
      %{
-       activity: Keyword.get(opts, :activity, H.Activity),
+       activity: Keyword.get(opts, :activity, H.Collection),
        session: nil,
        previews: %{},
        binding: nil,
-       deadline: nil,
        gate: nil,
-       native: nil,
+       controller: nil,
        requests: %{}
      }}
   end
@@ -132,8 +126,8 @@ defmodule NookDesktop.JarvisHost.Session do
 
   defp expire(s) do
     s =
-      if s.deadline && (now() >= s.deadline or not Process.alive?(s.native)) do
-        revoke_previews(%{s | binding: nil, deadline: nil, gate: nil})
+      if s.controller && (not Process.alive?(s.controller) or (is_pid(s.gate) and not Process.alive?(s.gate))) do
+        revoke_previews(%{s | binding: nil, gate: nil, controller: nil})
       else
         s
       end
@@ -163,8 +157,7 @@ defmodule NookDesktop.JarvisHost.Session do
   end
 
   def handle_info(message, s) do
-    # Match the response before expiry abandons its request alias. Heartbeats
-    # and session revocation remain responsive while the gate reads evidence.
+    # Match the response before expiry abandons its request alias. Session revocation remain responsive while the gate reads evidence.
     matched =
       Enum.find_value(s.requests, fn {id, pending} ->
         case :gen_server.check_response(message, id) do
@@ -199,14 +192,14 @@ defmodule NookDesktop.JarvisHost.Session do
   @impl true
   def handle_call({:observe, frame, gate}, {pid, _}, s) do
     if GenServer.whereis(s.activity) == pid do
-      observe_native(frame, gate, pid, expire(s))
+      observe_controller(frame, gate, pid, expire(s))
     else
       {:reply, {:error, :denied}, s}
     end
   end
 
   # A local browser can reopen the same desktop without invalidating other tabs.
-  # The native binding owns the lifetime of forms and pending operations.
+  # The collection binding owns the lifetime of forms and pending operations.
   def handle_call(:open, _, s) do
     case expire(s) do
       %{binding: nil} = next ->
@@ -349,10 +342,6 @@ defmodule NookDesktop.JarvisHost.Session do
 
   defp valid?(_, _), do: false
 
-  defp view_request(:activity, _actor, _nonce) do
-    :current_activity
-  end
-
   defp view_request({:collection, scope}, _actor, _nonce), do: {:collection, scope}
 
   defp view_request({:working, scope}, _actor, _nonce) do
@@ -366,10 +355,6 @@ defmodule NookDesktop.JarvisHost.Session do
   defp view_request({kind, scope, question}, actor, nonce)
        when kind in [:semantic_answer, :synthesize_answer] do
     {kind, scope, question, actor, nonce}
-  end
-
-  defp view_request({:editor, query}, _actor, _nonce) do
-    {:editor_history, query}
   end
 
   defp view_request({:correct_task, _, _, _, _} = handle, _actor, _nonce) do
@@ -392,13 +377,13 @@ defmodule NookDesktop.JarvisHost.Session do
     {:view, handle}
   end
 
-  defp observe_native(frame, gate, pid, s) do
+  defp observe_controller(frame, gate, pid, s) do
     if is_nil(frame) or frame.state in [:locked, :stopping, :arming] do
-      {:reply, :ok, revoke_previews(%{s | binding: nil, deadline: nil, gate: nil})}
+      {:reply, :ok, revoke_previews(%{s | binding: nil, gate: nil, controller: nil})}
     else
       binding = {pid, gate, frame.boot, frame.epoch, frame.state}
       s = update_binding(s, binding)
-      {:reply, :ok, %{s | binding: binding, gate: gate, native: pid, deadline: now() + 2_000}}
+      {:reply, :ok, %{s | binding: binding, gate: gate, controller: pid}}
     end
   end
 

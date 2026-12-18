@@ -37,46 +37,4 @@ defmodule NookDesktop.JarvisHost.WorkstationProbe do
     }
   end
 
-  # Accept only a user-approved gh JSON result, not arbitrary command output.
-  def gh_result(%{"number" => number, "state" => state}, operation)
-      when is_integer(number) and number > 0 and operation in ~w(pr issue) do
-    case state do
-      value when value in ["OPEN", "CLOSED", "MERGED"] ->
-        {:ok,
-         %{
-           "operation" => operation,
-           "object" => Integer.to_string(number),
-           "state" => value,
-           "outcome" => "unknown"
-         }}
-
-      _ ->
-        {:error, :invalid_result}
-    end
-  end
-
-  def gh_result(_, _), do: {:error, :invalid_result}
-
-  def run_result(status) when is_integer(status) and status in -2_147_483_648..2_147_483_647,
-    do: %{
-      "operation" => "result",
-      "exit_code" => status,
-      "outcome" => if(status == 0, do: "success", else: "failure")
-    }
-
-  # The direct agent adapters should map only documented event names and IDs;
-  # no transcript, hidden prompt, tool arguments, or private output by default.
-  def codex_kind(%{"type" => type}) do
-    case type do
-      "thread.started" -> {:ok, "open"}
-      "turn.started" -> {:ok, "turn"}
-      "turn.completed" -> {:ok, "result"}
-      "turn.failed" -> {:ok, "result"}
-      "item.started" -> {:ok, "tool"}
-      "item.completed" -> {:ok, "result"}
-      _ -> {:error, :unsupported_event}
-    end
-  end
-
-  def codex_kind(_), do: {:error, :invalid_event}
 end

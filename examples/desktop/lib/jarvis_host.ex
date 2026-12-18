@@ -1,5 +1,5 @@
 defmodule NookDesktop.JarvisHost do
-  @moduledoc "Opt-in private desktop profile. No connection to diagnostic capture."
+  @moduledoc "Opt-in private profile and BEAM collection supervisor."
   require Logger
   import Bitwise, only: [band: 2]
 
@@ -7,7 +7,7 @@ defmodule NookDesktop.JarvisHost do
     installed_config()
   rescue
     _ ->
-      Logger.warning("Private Jarvis profile unavailable; diagnostics remain enabled")
+      Logger.warning("Private Jarvis profile unavailable; generic provider remains available")
       :recovery_required
   end
 
@@ -37,7 +37,7 @@ defmodule NookDesktop.JarvisHost do
       do: raise("Jarvis profile requires an existing absolute private directory")
 
     helper =
-      Path.join(System.fetch_env!("LOCALAPPDATA"), "Programs/Menu Nook/menu-nook.exe")
+      Path.join(System.fetch_env!("RELEASE_ROOT"), "bin/profile-security.exe")
 
     # Windows opens no private store until native validation succeeds.
     check_installation(path, helper, dir)
@@ -55,7 +55,6 @@ defmodule NookDesktop.JarvisHost do
     config = %{
       path: path,
       dir: dir,
-      git: settings["git"],
       model: settings["model"],
       models: models,
       qualified_models: qualified,
@@ -87,13 +86,13 @@ defmodule NookDesktop.JarvisHost do
   defp load_profile(helper, dir) do
     with {:ok, data} <- __MODULE__.PrivateFiles.read(%{helper: helper}, dir, "profile"),
          true <- byte_size(data) <= 65_536,
-         {:ok, %{"git" => git, "model" => model} = config} <- JSON.decode(data),
+         {:ok, %{"model" => model} = config} <- JSON.decode(data),
          true <-
            Enum.all?(
              Map.keys(config),
-             &(&1 in ~w(git model structured_review journal_format exports editors context_model_digest hindsight source_purposes retain_desktop_activity continuous_sources))
+             &(&1 in ~w(model structured_review journal_format context_model_digest hindsight source_purposes continuous_sources))
            ) and
-             config["journal_format"] == 1 and is_binary(git) and
+             config["journal_format"] == 1 and
              (is_nil(model) or is_binary(model)) and
              is_boolean(Map.get(config, "structured_review", false)) do
       config
@@ -105,7 +104,7 @@ defmodule NookDesktop.JarvisHost do
   defp check_installation(path, helper, dir) do
     if match?({:win32, _}, :os.type()) do
       unless Path.basename(path) == "jarvis.sqlite3" and is_binary(helper) and
-               __MODULE__.Process.run(helper, ["--jarvis-profile-check", dir]) == {:ok, "OK"},
+               __MODULE__.Process.run(helper, ["--profile-check", dir]) == {:ok, "OK"},
              do: raise("Jarvis private profile validation failed")
     else
       unless match?(
@@ -129,7 +128,7 @@ defmodule NookDesktop.JarvisHost.Supervisor do
         result
 
       _ ->
-        Logger.warning("Private Jarvis runtime unavailable; diagnostics remain enabled")
+        Logger.warning("Private Jarvis runtime unavailable; generic provider remains available")
         :ignore
     end
   end
@@ -137,19 +136,14 @@ defmodule NookDesktop.JarvisHost.Supervisor do
   @impl true
   def init(%{journal_format: 1} = config), do: children(config)
 
-  def init(%{helper: nil, exchange: exchange} = config) when is_function(exchange, 2),
-    do: children(config)
-
   defp children(config) do
     children = [
       {Jarvis.Diagnostics, []},
-      {H.DesktopTrace, config: config},
       {H.ProfileOwner, config},
       {DynamicSupervisor, strategy: :one_for_one, name: H.SourceSupervisor},
       {H.SourceManager, config},
-      {H.EditorRelay, config},
       H.Session,
-      {H.Activity, config}
+      {H.Collection, config}
     ]
 
     Supervisor.init(children, strategy: :rest_for_one, max_restarts: 3, max_seconds: 30)

@@ -263,7 +263,7 @@ if (@(Get-ChildItem -LiteralPath (Join-Path $base 'queue') -Force).Count -or
 # Stage keys were private validation-only values, never published. Read the
 # real keys through the signed owner-file checker, with no elevated writes.
 foreach ($source in $plan.sources) {
-    $plan.keys.($source.id) = Read-NookProcessCredential $nook.Tray $profile $source
+    $plan.keys.($source.id) = Read-NookProcessCredential (Join-Path $nook.Release 'bin\profile-security.exe') $profile $source
 }
 $plan.cutoff = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ',[Globalization.CultureInfo]::InvariantCulture)
 $pendingPlan = Join-Path $base 'plan-enable.json'
