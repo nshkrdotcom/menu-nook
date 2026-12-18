@@ -91,6 +91,59 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     assert {:ok, %{revision: 1}} = H.Session.limits_review(next.token)
   end
 
+  @tag timeout: 30_000
+  unless System.get_env("NOOK_TEST_HELPER") do
+    @tag skip: true
+  end
+  test "protected OTLP ingress rejects permanent input, admits valid input and never ACKs after pause" do
+    base = fixture()
+    id = H.id()
+    key = String.duplicate("a", 64)
+    selection = %{
+      "kind" => "windows-processes", "id" => id, "binding" => H.id(),
+      "target" => %{"environment" => "windows", "account" => "TEST\\Owner",
+        "sid" => "S-1-5-21-1-2-3-1001", "project_root" => "C:/projects"}
+    }
+    config = JournalProfile.configured(base, %{"continuous_sources" => [selection]})
+    assert :ok = H.PrivateFiles.write(config, config.dir, "publication-" <> id,
+      JSON.encode!(%{"id" => id, "kind" => "windows-processes", "key" => key}))
+    start_supervised!({H.Supervisor, config})
+    assert %{phase: :armed} = H.Collection.status()
+    assert {:ok, _worker} = H.SourceManager.process_worker(id)
+    stream = {"desktop", id, "windows-processes"}
+    max = H.NativeProcess.max_bytes()
+    assert config.live_grants[stream].capture.wire == max
+
+    request = fn body ->
+      conn = Plug.Test.conn(:post, "http://127.0.0.1/jarvis/otlp/#{id}/v1/logs", body)
+      %{conn | remote_ip: {127, 0, 0, 1}}
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+      |> Plug.Conn.put_req_header("content-length", Integer.to_string(byte_size(body)))
+      |> Plug.Conn.put_req_header("authorization", "Bearer " <> key)
+      |> H.NativeProcessIngress.call([])
+    end
+
+    assert %{status: 400} = request.("{")
+    assert %{status: 400} = request.(String.duplicate(" ", max))
+    assert %{status: 413} = request.(String.duplicate(" ", max + 1))
+
+    xml = """
+    <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>
+    <Provider Name='Microsoft-Windows-Sysmon'/><EventID>1</EventID><EventRecordID>101</EventRecordID>
+    <TimeCreated SystemTime='2026-12-17T22:00:00.1234567Z'/><Channel>Microsoft-Windows-Sysmon/Operational</Channel><Computer>fixture</Computer>
+    </System><EventData><Data Name='User'>test\\owner</Data><Data Name='Image'>C:/Tools/git.exe</Data>
+    <Data Name='CurrentDirectory'>C:/projects/Repo</Data><Data Name='ProcessId'>42</Data>
+    <Data Name='ProcessGuid'>{12345678-1234-1234-1234-123456789abc}</Data></EventData></Event>
+    """
+    body = JSON.encode!(%{"resourceLogs" => [%{"resource" => %{"attributes" => []},
+      "scopeLogs" => [%{"logRecords" => [%{"body" => %{"stringValue" => xml}}]}]}]})
+    assert %{status: 200} = request.(body)
+    assert {:ok, session} = H.Session.open()
+    assert {:ok, %{^stream => %{total: 1}}} = H.Session.collection(session.token, "desktop")
+    assert H.Collection.pause() in [:ok, {:error, :persistence_pending}]
+    assert %{status: 503} = request.(body)
+  end
+
   @tag @profile_tags
   test "expiry confirmation binds one session and advances the protected floor" do
     config = paused_fixture()

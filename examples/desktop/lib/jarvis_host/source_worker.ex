@@ -18,6 +18,7 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     :committed,
     :retired,
     :coverage_gap,
+    :rejected,
     :exhausted
   ]
   def status?(state), do: state in @statuses
@@ -153,8 +154,6 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     end
   end
 
-  def handle_info({:process_expired, ref}, %{claim: %{ref: ref}} = s), do: {:noreply, release_claim(s)}
-  def handle_info({:process_expired, _}, s), do: {:noreply, s}
   def handle_info({:DOWN, mon, :process, pid, _}, %{claim: %{monitor: mon, owner: pid}} = s),
     do: {:noreply, release_claim(s)}
   def handle_info({:DOWN, _, :process, _, _}, s), do: {:stop, :normal, s}
@@ -163,29 +162,24 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
   # A single HTTP request claims a source's bounded read credit before its body
   # is consumed. OTel retains unacknowledged data; this path has no second queue.
   @impl true
-  def handle_call({:process_claim, key}, {pid, _}, %{process_key: expected, claim: nil} = s)
-      when is_binary(expected) and is_binary(key) and byte_size(key) == 64 do
+  def handle_call({:process_claim, ref, key}, {pid, _}, %{process_key: expected, claim: nil} = s)
+      when is_reference(ref) and is_binary(expected) and is_binary(key) and byte_size(key) == 64 do
     if :crypto.hash_equals(key, expected) do
-      case Jarvis.reserve_page(s.gate, s.lease, s.spec) do
+      case Jarvis.reserve_page(s.gate, s.lease, s.spec, pid) do
         {:ok, ticket} ->
-          case Jarvis.begin_read(s.gate, ticket) do
-            :ok ->
-              ref = make_ref()
-              mon = Process.monitor(pid)
-              timer = Process.send_after(self(), {:process_expired, ref}, 4_000)
-              status(s, :reading)
-              {:reply, {:ok, ref}, %{s | claim: %{ref: ref, owner: pid, monitor: mon, ticket: ticket, timer: timer}}}
-            error ->
-              Jarvis.release_page(s.gate, ticket)
-              {:reply, error, s}
-          end
+          # The HTTP process activates its own raw holder before read_body.
+          # A call timeout cannot release the active request's credit.
+          mon = Process.monitor(pid)
+          status(s, :reading)
+          {:reply, {:ok, s.gate, ticket, s.spec.wire},
+           %{s | claim: %{ref: ref, owner: pid, monitor: mon, ticket: ticket}}}
         error -> {:reply, error, s}
       end
     else
       {:reply, {:error, :denied}, s}
     end
   end
-  def handle_call({:process_claim, _}, _, s), do: {:reply, {:error, :busy}, s}
+  def handle_call({:process_claim, _, _}, _, s), do: {:reply, {:error, :busy}, s}
 
   def handle_call({:process_deliver, ref, body}, {pid, _}, %{claim: %{ref: ref, owner: pid, ticket: ticket}} = s) do
     result =
@@ -202,8 +196,11 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
       {:ok, cursor} ->
         status(s, :committed)
         {:reply, :committed, %{next | cursor: cursor}}
-      {:error, reason} when reason in [:busy, :capacity, :invalid_page, :invalid_event, :invalid_process_payload] ->
-        status(s, :busy)
+      {:error, reason} when reason in [:invalid_process_payload, :invalid_page, :invalid_event, :invalid_item, :invalid_gap, :identity_conflict] ->
+        status(s, :rejected)
+        {:reply, {:error, reason}, next}
+      {:error, reason} when reason in [:busy, :capacity] ->
+        status(s, reason)
         {:reply, {:error, reason}, next}
       _ ->
         # Reopen the durable frontier on any uncertain commit. A response lost
@@ -217,10 +214,15 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
   @impl true
   def handle_cast({:process_release, ref, pid}, %{claim: %{ref: ref, owner: pid}} = s),
     do: {:noreply, release_claim(s)}
+
+  def handle_cast({:process_reject, ref, pid}, %{claim: %{ref: ref, owner: pid}} = s) do
+    next = release_claim(s)
+    status(next, :rejected)
+    {:noreply, next}
+  end
   def handle_cast(_, s), do: {:noreply, s}
 
   defp release_claim(%{claim: claim} = s) do
-    Process.cancel_timer(claim.timer)
     Process.demonitor(claim.monitor, [:flush])
     Jarvis.release_page(s.gate, claim.ticket)
     status(s, :idle)

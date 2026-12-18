@@ -40,3 +40,23 @@ Source of pins and digests: `upstream.ps1`; OS scope, deployment and retention: 
 Upstream alternatives reviewed: the [pinned OTel journald receiver](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.167.0/receiver/journaldreceiver) uses Linux journalctl and its own cursor/storage configuration. Equivalence to the committed Jarvis cursor, guest namespace and rotation handling has not been established; a guest collector adds another runtime and queue. Do not introduce it just to unify transports. [systemd cursor semantics](https://www.freedesktop.org/software/systemd/man/262/sd_journal_test_cursor.html) require testing an exact cursor after seek, as the retained native reader does. [Win32 CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew) supplies no-reparse and sharing flags used by the private-file helper. No superior replacement established.
 
 Upstream references: [Sysmon](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon), [Tetragon](https://tetragon.io/docs/), [Watchexec](https://github.com/watchexec/watchexec), [OTel](https://github.com/open-telemetry/opentelemetry-collector-contrib). Pinned archive licenses/installed binary versions are not independently requalified in this source-only review; retain existing notices and binaries. No collector upgrades or provisioning in this increment. Actual reconnect, pause, rotation, mailbox/CPU and lag measurements need the installed workstation; do not infer them from configured limits.
+
+### Current native-process ingress bounds
+
+The pinned, uncompressed OTLP/HTTP JSON sender uses known-length HTTP requests.
+Each process stream reserves 512 KiB encoded input and 128 KiB normalized
+admission capacity before reading; the persistent WSL file reader reserves its
+256 KiB response maximum plus 128 KiB normalized capacity. The Gate admits at
+most four pages and 1 MiB of combined declared capacity. A nominated HTTP
+request PID retains its reservation until release or monitored termination,
+independently of worker/lease expiry. Permanent invalid envelopes and pages are
+rejected with 400, oversized bodies with 413, and transient unavailability with
+503. Valid selected originals require a durable commit before success; malformed
+members in a valid batch retain the existing explicit incomplete-gap treatment.
+
+The sender's 8-16 item batch is not a JSON byte-size guarantee. Large ordinary
+native batches exceeding the limit may be rejected permanently; that loss is not
+an observed fact or an accepted retention limitation. Bandit, VM/OS buffers,
+JSON/XML parser allocations and the Watchexec mailbox are not globally bounded
+by these admission reservations. Sender-size and source-pressure disposition,
+durable filtered checkpoints and complete coverage accounting remain open.

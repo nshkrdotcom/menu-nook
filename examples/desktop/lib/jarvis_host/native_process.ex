@@ -3,6 +3,9 @@ defmodule NookDesktop.JarvisHost.NativeProcess do
   alias NookDesktop.JarvisHost, as: H
   alias Jarvis.Core.Workstation, as: W
 
+  @max_bytes 524_288
+  def max_bytes, do: @max_bytes
+
   @sysmon "Microsoft-Windows-Sysmon/Operational"
   @event_namespace ~c"http://schemas.microsoft.com/win/2004/08/events/event"
   @data_names ~w(User Image CurrentDirectory ProcessGuid ParentProcessGuid ProcessId ProcessName Status SubjectUserSid)
@@ -11,7 +14,7 @@ defmodule NookDesktop.JarvisHost.NativeProcess do
   # The bearer and exact selection are supplied by the host, not the telemetry.
   # Namespace/boot resource attributes must be set by that distro's managed
   # exporter; native event inodes must independently agree with them.
-  def decode(bytes, selection, limit) when is_binary(bytes) and byte_size(bytes) <= 524_288 do
+  def decode(bytes, selection, limit) when is_binary(bytes) and byte_size(bytes) in 1..@max_bytes do
     with {:ok, %{"resourceLogs" => resources}} when is_list(resources) <- JSON.decode(bytes),
          {:ok, records} <- records(resources, limit) do
       events = Enum.flat_map(records, fn {body, attrs} ->

@@ -65,7 +65,7 @@ defmodule NookDesktop.JarvisHost.CollectionControl do
     with :paused <- intent(config),
          :ok <- File.rm(Path.join(dir, @pause)),
          :running <- intent(config),
-         :ok <- command(config, "restart"),
+         :ok <- command(config, "start"),
          :ok <- verify(config, :active) do
       :ok
     else
@@ -98,7 +98,10 @@ defmodule NookDesktop.JarvisHost.CollectionControl do
 
   defp command(config, verb) do
     if configured?(config) do
-      case systemctl(config, [verb, @target], 35_000) do
+      # A target stop may enqueue PartOf jobs without waiting for each of them.
+      # Name every enrolled unit so systemctl waits for the actual producer jobs.
+      # No detached jobs, extra controller or polling loop.
+      case systemctl(config, ["--no-ask-password", verb | units(config)], 35_000) do
         {:ok, _} -> :ok
         {:error, reason} ->
           Logger.warning("Guest #{verb} command failed: #{inspect(reason)}")
@@ -111,7 +114,7 @@ defmodule NookDesktop.JarvisHost.CollectionControl do
 
   defp verify(config, expected) do
     if configured?(config) do
-      units = [@target, "jarvis-native-process.service" | file_units(config)]
+      units = units(config)
       args = ["show", "--all", "--no-pager", "--property=Id,LoadState,ActiveState,SubState,MainPID,ControlPID" | units]
 
       case systemctl(config, args, 5_000) do
@@ -131,6 +134,8 @@ defmodule NookDesktop.JarvisHost.CollectionControl do
       :ok
     end
   end
+
+  defp units(config), do: [@target, "jarvis-native-process.service" | file_units(config)]
 
   defp file_units(config) do
     for {{_, id, "ubuntu-files"}, _} <- Map.get(config, :sources, %{}),

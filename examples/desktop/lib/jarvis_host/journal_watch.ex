@@ -4,6 +4,7 @@ defmodule NookDesktop.JarvisHost.JournalWatch do
   alias Jarvis.Core.Workstation
   @prefix "journal:"
   @max_response 262_144
+  def max_bytes, do: @max_response
 
   def open(%{"kind" => "ubuntu-files", "id" => id, "target" => target} = selection, cursor) do
     with true <- H.WorkstationTarget.valid?("ubuntu-files", target),

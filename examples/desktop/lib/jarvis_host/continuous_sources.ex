@@ -27,7 +27,7 @@ defmodule NookDesktop.JarvisHost.ContinuousSources do
         scope: elem(key, 0),
         locator: locator,
         representation: representation,
-        wire: 65_536,
+        wire: wire_bound(elem(key, 2)),
         decoded: 131_072,
         items: 32
       }
@@ -38,6 +38,11 @@ defmodule NookDesktop.JarvisHost.ContinuousSources do
        Map.put(ss, key, Map.put(source, :config, Map.take(config, [:dir, :helper])))}
     end)
   end
+
+  defp wire_bound(kind) when kind in ~w(windows-processes ubuntu-processes), do: H.NativeProcess.max_bytes()
+  defp wire_bound("ubuntu-files"), do: H.JournalWatch.max_bytes()
+  # Watchexec remains a best-effort streaming source, not a raw mailbox bound.
+  defp wire_bound("windows-files"), do: 65_536
 
   defp selection!(%{"kind" => kind, "id" => id, "binding" => binding} = s)
        when kind in ~w(windows-files ubuntu-files windows-processes ubuntu-processes) and map_size(s) == 4 do
