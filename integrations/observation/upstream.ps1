@@ -52,7 +52,7 @@ function New-NookWindowsReceiver([string]$Channel,[int[]]$Events,[string]$Field,
     $query = '<QueryList><Query Id="0" Path="' + $Channel + '"><Select Path="' + $Channel + '">' + [Security.SecurityElement]::Escape($xpath) + '</Select></Query></QueryList>'
     @{query=$query;start_at='beginning';poll_interval='250ms';storage='file_storage';suppress_rendering_info=$true;raw=$true;max_reads=32;retry_on_failure=@{enabled=$true;max_elapsed_time='0s'}}
 }
-function Write-NookCollectorConfig($Plan,[string]$Path) {
+function Write-NookCollectorConfig($Plan,[string]$OutputFile) {
     $win = @($Plan.sources | Where-Object {$_.kind -ceq 'windows-processes'})
     $linux = @($Plan.sources | Where-Object {$_.kind -ceq 'ubuntu-processes'})
     if ($win.Count -ne 1 -or $linux.Count -lt 1 -or $linux.Count -gt 8) { throw 'Invalid native process selection.' }
@@ -68,16 +68,29 @@ function Write-NookCollectorConfig($Plan,[string]$Path) {
         'windows_event_log/sysmon' = (New-NookWindowsReceiver 'Microsoft-Windows-Sysmon/Operational' @(1,5) 'User' $w.account $Plan.cutoff)
         'windows_event_log/exit' = (New-NookWindowsReceiver 'Security' @(4689) 'SubjectUserSid' $w.sid $Plan.cutoff)
         'filelog/tetragon' = @{
-            include=@(([string]$Plan.spool).Replace('\','/') + '/events*.jsonl');start_at='beginning';storage='file_storage';include_file_path=$false;include_file_name=$false;poll_interval='250ms';max_log_size='16KiB';retry_on_failure=@{enabled=$true;max_elapsed_time='0s'}
+            include=@(([string]$Plan.spool).Replace('\','/') + '/events*.jsonl');start_at='beginning';storage='file_storage';include_file_path=$false;include_file_name=$false;poll_interval='250ms';max_log_size='16KiB';max_log_size_behavior='truncate';retry_on_failure=@{enabled=$true;max_elapsed_time='0s'}
             operators=@(
                 @{type='add';field='resource["jarvis.distribution"]';value=$linux[0].target.distribution},
-                @{type='json_parser';on_error='drop';parse_to='body';parse_ints=$true}
+                @{type='json_parser';on_error='send_quiet';parse_to='body';parse_ints=$true}
             )
         }
     }
     $argPattern = '(?s)<Data\s+Name=[''\"](?:CommandLine|ParentCommandLine)[''\"]>[^<]*</Data>'
     $encoded = ConvertTo-Json -InputObject $argPattern -Compress
     $processors = @{'transform/windows_arguments'=@{error_mode='propagate';log_statements=@('replace_pattern(log.body, ' + $encoded + ', "")')}}
+    # The shared export contains only selected process exec/exit records. An
+    # unparseable or unscopable record is uncertainty for every enrolled WSL
+    # process scope. Discard its contents before it reaches any persistent
+    # exporter queue; the existing host decoder turns the marker into a gap.
+    # These type guards are also used before indexing a parsed body in filters.
+    $shape=@(foreach ($event in @('process_exec','process_exit')) {
+        $bodyPath='log.body["'+$event+'"]'
+        '(IsMap(log.body) and IsMap('+$bodyPath+') and IsMap('+$bodyPath+'["process"]) and IsString('+$bodyPath+'["process"]["cwd"]))'
+    })
+    $processors['transform/tetragon_incomplete']=@{
+        error_mode='propagate'
+        log_statements=@('set(log.body, "jarvis:incomplete") where not ('+($shape -join ' or ')+')')
+    }
     $exports=@{}; $pipelines=@{}
     foreach ($source in (@($win) + @($linux))) {
         $id = [string]$source.id
@@ -95,13 +108,14 @@ function Write-NookCollectorConfig($Plan,[string]$Path) {
         } else {
             $pattern=ConvertTo-Json -InputObject ('^'+[Regex]::Escape($source.target.root)+'(/|$)') -Compress
             $conditions=@(foreach ($event in @('process_exec','process_exit')) {
-                '(log.body["'+$event+'"] != nil and IsMatch(log.body["'+$event+'"]["process"]["cwd"], '+$pattern+'))'
+                $bodyPath='log.body["'+$event+'"]'
+                '(IsMap(log.body) and IsMap('+$bodyPath+') and IsMap('+$bodyPath+'["process"]) and IsString('+$bodyPath+'["process"]["cwd"]) and IsMatch('+$bodyPath+'["process"]["cwd"], '+$pattern+'))'
             })
             $proc='filter/'+$id
-            $processors[$proc]=@{error_mode='ignore';log_conditions=@('not ('+($conditions -join ' or ')+')')}
-            $pipelines['logs/'+$id]=@{receivers=@('filelog/tetragon');processors=@($proc);exporters=@($exp)}
+            $processors[$proc]=@{error_mode='propagate';log_conditions=@('log.body != "jarvis:incomplete" and not ('+($conditions -join ' or ')+')')}
+            $pipelines['logs/'+$id]=@{receivers=@('filelog/tetragon');processors=@('transform/tetragon_incomplete',$proc);exporters=@($exp)}
         }
     }
     $config=@{extensions=@{file_storage=@{directory=[string]$Plan.storage;fsync=$true;max_size=268435456}};receivers=$receivers;processors=$processors;exporters=$exports;service=@{extensions=@('file_storage');telemetry=@{metrics=@{level='none'};logs=@{level='error'}};pipelines=$pipelines}}
-    [IO.File]::WriteAllText($Path,(ConvertTo-Json -InputObject $config -Depth 25 -Compress),[Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($OutputFile,(ConvertTo-Json -InputObject $config -Depth 25 -Compress),[Text.UTF8Encoding]::new($false))
 }

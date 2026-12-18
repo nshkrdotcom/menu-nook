@@ -80,6 +80,8 @@ defmodule NookDesktop.JarvisNativeProcessTest do
     refute other["fields"]["execution"] == start["fields"]["execution"]
     bad_node = linux("process_exec") |> String.replace(@node, "missing-epoch")
     assert {:ok, [%{"gap" => "incomplete"}]} = H.NativeProcess.decode(packet([bad_node], @attrs), @linux, 4)
+    assert {:ok, [%{"gap" => "incomplete"}, ^start]} =
+      H.NativeProcess.decode(packet(["jarvis:incomplete", linux("process_exec")], @attrs), @linux, 4)
     assert {:ok, [zero]} = H.NativeProcess.decode(packet([linux("process_exit")], @attrs), @linux, 4)
     assert zero["fields"]["exit_code"] == 0
     assert {:ok, [signal]} = H.NativeProcess.decode(packet([linux("process_exit", %{"signal" => "SIGTERM", "status" => 15})], @attrs), @linux, 4)
