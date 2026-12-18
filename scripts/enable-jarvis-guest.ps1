@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][string]$Distribution)
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\owner-token.ps1"
+Assert-NookOwnerCreationToken
 if ($Distribution -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$') { throw 'Invalid distribution' }
 $dir = Join-Path $env:LOCALAPPDATA 'Menu Nook\Jarvis'
 $profile = Join-Path $dir 'profile.json'

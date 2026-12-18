@@ -334,9 +334,12 @@ excluded. Filesystem reconciliation is not a complete event audit.
 
 Shell wrappers and profile editing have been removed. Native process capture uses
 qualified Sysmon, Windows Security 4689, Tetragon, and OpenTelemetry.
-Fresh provisioning requires elevated **owner** PowerShell and both explicit
-`-ResetRecorder -EnableAccountProcessAudit` when replacing a recorder. It stages
-and validates the pinned configuration before discarding the old recorder.
+Fresh provisioning runs in **non-administrator owner** PowerShell and requires
+both explicit `-ResetRecorder -EnableAccountProcessAudit` when replacing a
+recorder. It requests elevation only for native sensor staging and activation.
+The pinned configuration is validated before discarding the old recorder.
+Profile and publication credentials are created by the ordinary owner token;
+the privileged phase reads verified credentials without writing profile files.
 This enrolls all processes for the selected Windows account and processes in
 three selected WSL project roots. Sysmon retains command lines in its native
 Windows log; enabling exit auditing changes one system-wide success bit.

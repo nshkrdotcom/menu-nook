@@ -5,6 +5,8 @@ param([switch]$ResetRecorder,
     [string]$WindowsRoot = 'C:\Users\Home\projects',
     [string]$Distribution = 'ubuntu26-dev')
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\owner-token.ps1"
+Assert-NookOwnerCreationToken
 if (!$EnableAccountProcessAudit) { throw 'Explicit -EnableAccountProcessAudit required for native Windows process services.' }
 $repo = Split-Path $PSScriptRoot
 . (Join-Path $PSScriptRoot 'nook-lifecycle.ps1')
@@ -13,6 +15,13 @@ $manifest = Import-PowerShellDataFile -LiteralPath (Join-Path $release 'pair.psd
 $head = & git.exe -C $repo rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $manifest.Nook -cne $head) { throw 'Build the current signed pair before provisioning.' }
 if ($Distribution -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$') { throw 'Invalid distribution.' }
+function Invoke-NookNativeElevation([ValidateSet('Stage','Enable')][string]$Action,[string]$SelectionPath) {
+    $serviceScript = Join-Path $PSScriptRoot 'native-process-services.ps1'
+    $parameters = @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"' + $serviceScript + '"'),'-Action',$Action,'-Distribution',$Distribution,'-EnableAccountProcessAudit')
+    if ($Action -ceq 'Stage') { $parameters += @('-Selection',('"' + $SelectionPath + '"')) }
+    $proc = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList $parameters -Verb RunAs -Wait -PassThru
+    try { if ($proc.ExitCode -ne 0) { throw "Privileged native $Action failed; leave profile paused." } } finally { $proc.Dispose() }
+}
 function Assert-OrdinaryPath([string]$Path) {
     for ($p = $Path; $p; $p = Split-Path $p -Parent) {
         if (Test-Path -LiteralPath $p) {
@@ -81,7 +90,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Current Linux probe installation failed.' }
 $selection = Join-Path $env:TEMP ('jarvis-sources-' + [guid]::NewGuid().ToString('N') + '.json')
 [IO.File]::WriteAllText($selection,(ConvertTo-Json -InputObject $sources -Depth 8 -Compress),[Text.UTF8Encoding]::new($false))
 try {
-    & (Join-Path $PSScriptRoot 'native-process-services.ps1') -Action Stage -Selection $selection -Distribution $Distribution -EnableAccountProcessAudit
+    Invoke-NookNativeElevation Stage $selection
     $old = New-NookContext $repo
     Stop-NookTray $old
     Stop-NookDemo $old (Get-NookDemoEnrollment $old)
@@ -103,7 +112,8 @@ try {
     if (@($p.continuous_sources).Count -ne $sources.Count -or $p.model -or $p.hindsight) { throw 'Unexpected fresh profile.' }
     if (!(Test-Path -LiteralPath (Join-Path $dir 'guest-collection.paused'))) { throw 'Expected explicit maintenance pause.' }
     Write-Host "FRESH WORKSTATION INSTALLED: $($sources.Count) real sources. No migration." -ForegroundColor Green
-    & (Join-Path $PSScriptRoot 'native-process-services.ps1') -Action Enable -Distribution $Distribution -EnableAccountProcessAudit
+    & (Join-Path $PSScriptRoot 'prepare-jarvis-native-process.ps1') -Distribution $Distribution
+    Invoke-NookNativeElevation Enable
     Write-Host 'Choose Finish maintenance in Jarvis. Native process delivery and WSL acquisition then resume.'
     Start-Process 'http://127.0.0.1:47291/jarvis'
 } finally {

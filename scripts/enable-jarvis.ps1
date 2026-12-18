@@ -15,6 +15,8 @@ param(
     [switch]$StructuredReviewQualified
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\owner-token.ps1"
+Assert-NookOwnerCreationToken
 # Explicit local user opt-in. Stop Desktop Lab and the tray first, and install
 # the matching built executable/release before running this script.
 . (Join-Path $PSScriptRoot 'nook-lifecycle.ps1')

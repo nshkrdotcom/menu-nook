@@ -7,6 +7,10 @@ $nook = New-NookContext $root
 $artifact = Join-Path $root 'out\menu-nook.exe'
 if ($Generic -and !$Demo) { throw 'Use -Generic with -Demo.' }
 $paired = $Demo -and !$Generic
+if ($paired) {
+    . "$PSScriptRoot\owner-token.ps1"
+    Assert-NookOwnerCreationToken
+}
 $profileDir = Join-Path $env:LOCALAPPDATA 'Menu Nook\Jarvis'
 $fresh = $paired -and !(Test-Path -LiteralPath $profileDir)
 if (($ContinuousSources -or $GuestDistribution) -and !$fresh) { throw 'Source selection requires a fresh profile.' }

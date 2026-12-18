@@ -121,7 +121,14 @@ actual default WSL UID, using explicit Windows PowerShell 5.1 array enumeration.
 `tests/native_process_selection_check.ps1` exercises the full mixed selection
 and rejects mismatched owner, SID, UID, distribution and duplicate IDs. A private
 per-source bearer key is published using the signed native helper while the
-recorder is paused. No personal configuration changes are required.
+recorder is paused, under the ordinary user token. `prepare-jarvis-native-process.ps1`
+creates or verifies those immutable credentials before activation. The privileged
+phase reads the exact credentials with the signed helper, generates and validates
+the actual collector config, and sets the enrollment cutoff at activation. It
+never creates profile files. The fresh provisioner elevates only Stage and Enable;
+`enable-jarvis.ps1`, guest consent and paired install refuse an elevated or
+wrong-default-owner token. Tests cover selection and credential identity.
+No personal configuration changes are required.
 
 Windows uses Sysmon create/terminate and Security 4689 queries scoped to the
 selected account/SID, with a fixed enrollment cutoff. The native Sysmon event

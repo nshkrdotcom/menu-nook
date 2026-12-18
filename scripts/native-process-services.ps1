@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 . (Join-Path $PSScriptRoot 'nook-lifecycle.ps1')
 . (Join-Path $PSScriptRoot 'native-process-selection.ps1')
+. (Join-Path $PSScriptRoot 'native-process-credentials.ps1')
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (!([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Use an elevated Windows PowerShell session of the recorder owner.' }
 if ($Distribution -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$') { throw 'Invalid WSL distribution.' }
@@ -118,25 +119,9 @@ function New-Key {
     try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
     return [BitConverter]::ToString($bytes).Replace('-','').ToLowerInvariant()
 }
-function Publish-Key($Source,[string]$Key,[string]$Helper) {
-    $bytes = $utf8.GetBytes((@{id=$Source.id;kind=$Source.kind;key=$Key} | ConvertTo-Json -Compress))
-    $psi = [Diagnostics.ProcessStartInfo]::new()
-    $psi.FileName = $Helper; $psi.Arguments = '--jarvis-private-write "' + $profile + '" publication-' + $Source.id
-    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
-    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
-    $p = [Diagnostics.Process]::Start($psi)
-    try {
-        $prefix = [Text.Encoding]::ASCII.GetBytes("$($bytes.Length)`n")
-        $p.StandardInput.BaseStream.Write($prefix,0,$prefix.Length)
-        $p.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
-        $p.StandardInput.Close()
-        $result = $p.StandardOutput.ReadToEnd(); [void]$p.StandardError.ReadToEnd()
-        $p.WaitForExit()
-        if ($p.ExitCode -ne 0 -or ($result | ConvertFrom-Json).key -cne $Key) { throw 'Protected publication key creation failed.' }
-    } finally { $p.Dispose() }
-}
 function Get-OwnedState {
     Assert-Private $base @('S-1-5-18','S-1-5-32-544')
+    Assert-Private $statePath @('S-1-5-18','S-1-5-32-544')
     $s = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
     if ($s.version -ne 1 -or $s.owner -cne $identity.User.Value -or $s.distribution -cne $Distribution -or $s.profile -cne $profile) { throw 'Native state not owned by this enrollment.' }
     return $s
@@ -249,7 +234,9 @@ if ($Action -eq 'Stage') {
 # Enable only the exact staged enrollment, after the signed fresh profile exists.
 $s = Get-OwnedState
 if ($s.enabled -or $s.task -or $s.sysmon -or $s.guest -or $s.audit_changed) { throw 'Existing/partial native activation; remove owned state explicitly first.' }
+Assert-Private $planPath @('S-1-5-18','S-1-5-32-544')
 $plan = Get-Content -LiteralPath $planPath -Raw | ConvertFrom-Json
+if ($plan.spool -cne $spool -or $plan.storage -cne (Join-Path $base 'queue')) { throw 'Unexpected staged storage locations.' }
 $doc = Get-Content -LiteralPath (Join-Path $profile 'profile.json') -Raw | ConvertFrom-Json
 if (!(Test-Path -LiteralPath (Join-Path $profile 'guest-collection.paused'))) { throw 'Fresh recorder must remain in maintenance until native setup succeeds.' }
 $guestUid = @(& wsl.exe -d $Distribution --exec id -u)
@@ -258,12 +245,39 @@ $actual = @(Read-NookNativeProcessSelection (ConvertTo-Json -InputObject @($doc.
 if ($actual.Count -ne @($plan.sources).Count) { throw 'Staged process selections do not match the profile.' }
 foreach ($source in $plan.sources) {
     $match = @($actual | Where-Object {$_.id -ceq $source.id -and $_.kind -ceq $source.kind -and $_.binding -ceq $source.binding})
-    if ($match.Count -ne 1) { throw 'Staged process identity mismatch.' }
+    if ($match.Count -ne 1 -or @($match[0].target.PSObject.Properties).Count -ne @($source.target.PSObject.Properties).Count) { throw 'Staged process identity mismatch.' }
     foreach ($property in $source.target.PSObject.Properties) { if ($match[0].target.($property.Name) -cne $property.Value) { throw 'Staged process scope mismatch.' } }
 }
-$helper = (New-NookContext $repo).Tray
+# The already installed signed executable must match the selected release.
+$nook = New-NookContext $repo
+if ($nook.Release -cne (Join-Path (Get-NookPairedRelease $repo) 'desktop-provider')) { throw 'Installed pair mismatch.' }
+Assert-NookActivation $nook
+Assert-Private $spool @('S-1-5-18',$identity.User.Value)
+Assert-Private (Join-Path $base 'queue') @('S-1-5-18','S-1-5-32-544')
+Assert-Private $configPath @('S-1-5-18','S-1-5-32-544')
+if (@(Get-ChildItem -LiteralPath (Join-Path $base 'queue') -Force).Count -or
+    @(Get-ChildItem -LiteralPath $spool -Force).Count) { throw 'Native data already exists; activation refused.' }
+# Stage keys were private validation-only values, never published. Read the
+# real keys through the signed owner-file checker, with no elevated writes.
+foreach ($source in $plan.sources) {
+    $plan.keys.($source.id) = Read-NookProcessCredential $nook.Tray $profile $source
+}
+$plan.cutoff = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ',[Globalization.CultureInfo]::InvariantCulture)
+$pendingPlan = Join-Path $base 'plan-enable.json'
+$pendingConfig = Join-Path $base 'collector-enable.json'
+if ((Test-Path -LiteralPath $pendingPlan) -or (Test-Path -LiteralPath $pendingConfig)) { throw 'Interrupted collector preparation; inspect owned stage.' }
 try {
-    foreach ($source in $plan.sources) { Publish-Key $source $plan.keys.($source.id) $helper }
+    Write-Json $pendingPlan $plan
+    Invoke-Python @($production,'config',$pendingPlan,$pendingConfig)
+    $p = Start-Process -FilePath $collector -ArgumentList @('validate','--config',('"' + $pendingConfig + '"')) -NoNewWindow -Wait -PassThru -RedirectStandardOutput (Join-Path $base 'enable-validate.out') -RedirectStandardError (Join-Path $base 'enable-validate.err')
+    try { if ($p.ExitCode -ne 0) { Invoke-Python @($production,'diagnose',(Join-Path $base 'enable-validate.err')); throw 'Owner-credential OTel config validation failed.' } } finally { $p.Dispose() }
+    [IO.File]::Replace($pendingConfig,$configPath,[NullString]::Value)
+} finally {
+    foreach ($path in @($pendingPlan,$pendingConfig)) { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force } }
+}
+Write-Host "Validated collector configuration with $($actual.Count) owner-created credentials. No profile ownership changes."
+if (!(Test-Path -LiteralPath (Join-Path $profile 'guest-collection.paused') -PathType Leaf)) { throw 'Profile must remain paused.' }
+try {
     $linux = @($actual | Where-Object {$_.kind -ceq 'ubuntu-processes'})
     $guestPlan = Join-Path $spool 'owner-install.json'
     Write-Json $guestPlan @{uid=$linux[0].target.uid;roots=@($linux | ForEach-Object {$_.target.root});profile=(Map-Guest (Join-Path $profile 'profile.json'));profile_sha256=(Get-FileHash -LiteralPath (Join-Path $profile 'profile.json') -Algorithm SHA256).Hash.ToLowerInvariant();spool=(Map-Guest $spool)}
