@@ -16,7 +16,6 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     :capacity,
     :unavailable,
     :committed,
-    :volatile,
     :retired,
     :coverage_gap,
     :exhausted

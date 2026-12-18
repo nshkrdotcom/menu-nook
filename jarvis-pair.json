@@ -1,9 +1,9 @@
 {
-    "commit":  "72cff49a7f2f17f2263895089cc649d22a3d224f",
     "contract":  {
-                     "package":  "0.1.0",
+                     "package":  "0.2.0",
                      "journal":  1,
                      "evidence":  1,
                      "receipt":  1
-                 }
+                 },
+    "commit":  "3a0b8f4b37fd9b4b1dfc259d52ffd88baa549c54"
 }

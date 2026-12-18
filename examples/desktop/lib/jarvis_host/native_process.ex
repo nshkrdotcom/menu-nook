@@ -274,7 +274,7 @@ defmodule NookDesktop.JarvisHost.NativeProcess do
 
   defp event(selection, session, native_id, time, fields) do
     with {:ok, ctx} <- H.WorkstationProbe.context(selection, session, fields["execution"] || native_id, fields["mechanism"]) do
-      {:ok, %{"id" => native_id, "occurred_us" => time, "fields" => Map.merge(Map.put(fields, "native_event", native_id), ctx.fields), "text" => nil}}
+      {:ok, %{"id" => native_id, "occurred_us" => time, "fields" => Map.merge(Map.put(fields, "native_event", native_id), ctx.fields)}}
     end
   end
 

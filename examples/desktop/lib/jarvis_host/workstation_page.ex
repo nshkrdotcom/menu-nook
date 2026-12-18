@@ -51,24 +51,20 @@ defmodule NookDesktop.JarvisHost.WorkstationPage do
   defp item(
          %{representation: rep, locator: locator},
          seq,
-         %{"id" => id, "occurred_us" => time, "fields" => fields, "text" => text} = event,
+         %{"id" => id, "occurred_us" => time, "fields" => fields} = event,
          basis
        )
-       when map_size(event) == 4 and is_binary(id) and time in 0..9_223_372_036_854_775_807 and
+       when map_size(event) == 3 and is_binary(id) and time in 0..9_223_372_036_854_775_807 and
               is_map(fields) do
     if valid_id?(rep, id, basis) and Workstation.representation?(rep) and
-         fields["binding"] == locator and
-         valid_text?(text) do
+         fields["binding"] == locator do
       resource = Workstation.resource_id(locator, fields)
       true = SourceItem.resource_allowed?(rep, locator, resource)
-      parts = if is_nil(text), do: [], else: [
-        %{key: "text", media: "text/plain", fidelity: "source_text", bytes: text, extent: nil}
-      ]
       {:ok, %EvidenceIdentity{
         kind: rep, schema: 1, upstream_key: id, upstream_rev: "1",
         resource: resource, representation: rep, occurred_us: time, time_basis: basis,
         uncertainty_us: if(basis == "source_utc", do: nil, else: 1_000_000),
-        origins: origins(rep, fields, seq, id, time), fields: fields, parts: parts
+        origins: origins(rep, fields, seq, id, time), fields: fields, parts: []
       }}
     else
       {:error, :invalid_event}
@@ -85,8 +81,6 @@ defmodule NookDesktop.JarvisHost.WorkstationPage do
     do: [[fields["session"], 0, 0, {:bytes, Base.decode16!(id, case: :lower)}, time, time + 1]]
 
   defp origins(_, fields, seq, _, time), do: [[fields["session"], seq, seq, nil, time, time + 1]]
-
-  defp valid_text?(text), do: is_nil(text) or (is_binary(text) and byte_size(text) <= 16_384)
 
   defp valid_item?(%Jarvis.Contracts.EvidenceIdentity.Gap{}, _), do: true
 

@@ -18,7 +18,11 @@ defmodule NookDesktop.JarvisWorkstationTest do
     assert [event] = H.Watchexec.normalize(packet, selection, @env)
     assert event["fields"]["path"] == "a.txt"
     assert event["fields"]["operation"] == "modify"
-    assert event["text"] == nil
+    refute Map.has_key?(event, "text")
+    assert {:ok, "filesystem.events"} = H.ContinuousSources.representation("windows-files")
+    assert {:ok, "process.events"} = H.ContinuousSources.representation("windows-processes")
+    assert {:ok, "process.events"} = H.ContinuousSources.representation("ubuntu-processes")
+    assert :error = H.ContinuousSources.representation("chrome-navigation")
     cursor = %{generation: 1, next_seq: 1, checkpoint: nil}
     assert {:ok, %{first: 1, last: 2, items: [_, item]}} =
       H.WorkstationPage.build(key, spec, cursor, [%{"gap" => "source_restart"}, event], "observed_by_host")

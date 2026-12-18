@@ -2,6 +2,10 @@ defmodule NookDesktop.JarvisHost.ContinuousSources do
   @moduledoc "Opt-in current-profile streams; no model-initiated capture or root selection."
   alias NookDesktop.JarvisHost, as: H
 
+  def representation(kind) when kind in ~w(windows-files ubuntu-files), do: {:ok, "filesystem.events"}
+  def representation(kind) when kind in ~w(windows-processes ubuntu-processes), do: {:ok, "process.events"}
+  def representation(_), do: :error
+
   def enrollment(selections), do: enrollment(%{}, selections)
 
   def enrollment(config, selections) when is_list(selections) and length(selections) <= 24 do
@@ -40,7 +44,7 @@ defmodule NookDesktop.JarvisHost.ContinuousSources do
     true = Regex.match?(~r/\A[0-9a-f]{32}\z/, id) and Regex.match?(~r/\A[0-9a-f]{32}\z/, binding)
     true = Enum.all?(Map.keys(s), &(&1 in ~w(kind id binding target)))
     true = H.WorkstationTarget.valid?(kind, s["target"])
-    {:ok, rep} = Jarvis.Core.Workstation.representation(kind)
+    {:ok, rep} = representation(kind)
     {{"desktop", id, kind}, "workstation", id, rep, %{selection: s}}
   end
 
