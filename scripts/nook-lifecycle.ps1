@@ -192,7 +192,13 @@ function Start-NookDemo($Nook, $Enrollment) {
     if (!$Enrollment) { throw 'Desktop Lab is not enrolled. Install the desktop example with -Demo first.' }
     Invoke-NookDemoLifecycle {
         $view = Get-NookDemoView $Enrollment
-        if ($view) { return $view }
+        if ($view) {
+            $owners = @(Get-NookDemoListener $Enrollment)
+            if ($owners.Count -ne 1 -or !(Test-NookPackagedDemo $Nook (Get-Process -Id $owners[0] -ErrorAction SilentlyContinue))) {
+                throw 'The responding provider is not the selected packaged release.'
+            }
+            return $view
+        }
         if (Get-NookDemoListener $Enrollment) {
             throw "Provider port $($Enrollment.Port) is occupied. Close the application using that port first."
         }
@@ -200,14 +206,38 @@ function Start-NookDemo($Nook, $Enrollment) {
         Assert-NookActivation $Nook
         $release = Join-Path $Nook.Release 'bin\nook_desktop.bat'
         if (!(Test-Path -LiteralPath $release -PathType Leaf)) { throw 'Build the Desktop Lab release in out\desktop-provider first.' }
-        $output = Join-Path $Nook.Root 'out\desktop-provider.log'
-        $errors = Join-Path $Nook.Root 'out\desktop-provider-errors.log'
+        # A previous child may still hold its inherited stderr handle. Never
+        # truncate or reopen a previous launch's log files during a new launch.
+        $logs = Join-Path $Nook.Root 'out\provider-startup'
+        $attempt = Join-Path $logs ('start-' + [guid]::NewGuid().ToString('N'))
+        [void](New-Item -ItemType Directory -Path $attempt -ErrorAction Stop)
+        $output = Join-Path $attempt 'stdout.log'
+        $errors = Join-Path $attempt 'stderr.log'
+        # Only retire our own old log files, best effort; never remove a live log.
+        Get-ChildItem -LiteralPath $logs -Directory | Where-Object {
+            $_.Name -cmatch '^start-[a-f0-9]{32}$' -and
+            -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+        } | Sort-Object CreationTimeUtc -Descending | Select-Object -Skip 4 | ForEach-Object {
+            foreach ($name in 'stdout.log','stderr.log') {
+                $file = Join-Path $_.FullName $name
+                if (Test-Path -LiteralPath $file -PathType Leaf) {
+                    Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue
+                }
+            }
+            if (!@(Get-ChildItem -LiteralPath $_.FullName -Force).Count) {
+                Remove-Item -LiteralPath $_.FullName -ErrorAction SilentlyContinue
+            }
+        }
         $start = [Diagnostics.ProcessStartInfo]::new()
         $start.FileName = $env:ComSpec
         $start.Arguments = '/d /s /v:off /c ""%MENU_NOOK_RELEASE%" start 1>"%MENU_NOOK_OUTPUT%" 2>"%MENU_NOOK_ERRORS%""'
         $start.WorkingDirectory = $Nook.Root
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
+        # A packaged release must not inherit another release's boot paths.
+        foreach ($key in @($start.EnvironmentVariables.Keys)) {
+            if ($key -match '^RELEASE_') { $start.EnvironmentVariables.Remove($key) }
+        }
         $start.EnvironmentVariables['MENU_NOOK_RELEASE'] = $release
         $start.EnvironmentVariables['MENU_NOOK_OUTPUT'] = $output
         $start.EnvironmentVariables['MENU_NOOK_ERRORS'] = $errors
@@ -216,24 +246,51 @@ function Start-NookDemo($Nook, $Enrollment) {
         $start.EnvironmentVariables['MENU_NOOK_TRACE_DIR'] = Join-Path $Nook.Root 'out'
         $start.EnvironmentVariables['NOOK_EXAMPLE_PORT'] = [string]$Enrollment.Port
         $start.EnvironmentVariables['NOOK_EXAMPLE_INSTANCE'] = 'desktop-example'
+        $start.EnvironmentVariables['NOOK_LIVEVIEW_PORT'] = '47291'
         $start.EnvironmentVariables['ERL_AFLAGS'] = '+S 2:2 +SDcpu 1'
+        Write-Host "Provider startup logs: $attempt"
         $process = [Diagnostics.Process]::Start($start)
+        $outcome = 'readiness deadline exceeded'
         try {
-            for ($i = 0; $i -lt 25; $i++) {
+            $deadline = [DateTime]::UtcNow.AddSeconds(20)
+            do {
                 $view = Get-NookDemoView $Enrollment
-                if ($view) { return $view }
-                if ($process.HasExited) { break }
+                if ($view) {
+                    $owners = @(Get-NookDemoListener $Enrollment)
+                    if ($owners.Count -eq 1 -and (Test-NookPackagedDemo $Nook (Get-Process -Id $owners[0] -ErrorAction SilentlyContinue))) {
+                        return $view
+                    }
+                    $outcome = 'unexpected listener identity'
+                    break
+                }
+                if ($process.HasExited) {
+                    $outcome = "launcher exited with code $($process.ExitCode)"
+                    break
+                }
                 Start-Sleep -Milliseconds 200
-            }
+            } while ([DateTime]::UtcNow -lt $deadline)
             if (!$process.HasExited) {
                 # Roll back only the command process and descendants from this failed launch.
                 $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
                 & $taskkill /PID $process.Id /T /F 2>$null | Out-Null
+                [void]$process.WaitForExit(2000)
             }
         } finally {
             $process.Dispose()
         }
-        throw "Desktop Lab did not start. Check $errors."
+        Write-Host "Provider startup failed: $outcome"
+        foreach ($path in $output,$errors) {
+            if (Test-Path -LiteralPath $path -PathType Leaf) {
+                Write-Host "=== $(Split-Path $path -Leaf) ($((Get-Item -LiteralPath $path).Length) bytes) ==="
+                # Return startup diagnostics, never arbitrary captured evidence.
+                Get-Content -LiteralPath $path -Tail 80 | Where-Object {
+                    $_ -match 'jarvis_trace|error|failed|exception|crash|panic|cannot|could not|not found|denied|boot|pipe|^Usage:|^\*\* \('
+                } | ForEach-Object {
+                    Write-Host ($_.Replace($Enrollment.Token, '[redacted]'))
+                }
+            } else { Write-Host "No launch log created: $(Split-Path $path -Leaf)" }
+        }
+        throw "Desktop Lab did not start ($outcome). See $attempt."
     }
 }
 
