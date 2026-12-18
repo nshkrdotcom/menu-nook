@@ -274,7 +274,7 @@ defmodule NookDesktop.JarvisHost.Backup do
 
   # Only stopped maintenance owns this operation. The active store stays intact
   # until the new store has been fully reconciled, sealed and verified.
-  def stage(c, p, guard, preview, floor) do
+  def stage(c, p, guard, preview) do
     with true <- id?(preview.backup),
          {:ok, current} <- Recovery.state(p),
          {:ok, backup} <-
@@ -310,7 +310,7 @@ defmodule NookDesktop.JarvisHost.Backup do
                p.digest,
                p.revision
              ),
-           :ok <- reconcile(path, p, backup, current, next, floor),
+           :ok <- reconcile(path, p, backup, current, next),
            :ok <- Database.seal(path),
            :ok <- protected(c, c.dir),
            :ok <-
@@ -342,15 +342,14 @@ defmodule NookDesktop.JarvisHost.Backup do
     _ -> {:error, :publication_uncertain}
   end
 
-  defp reconcile(path, p, backup, current, next, floor) do
+  defp reconcile(path, p, backup, current, next) do
     with {:ok, db} <- Database.open(path) do
       try do
         with {:ok, :restored} <-
                Recovery.restore(
                  %{p | db: db, store: backup.manifest["store"]},
                  current,
-                 next,
-                 floor
+                 next
                ),
              do: Database.reset_jobs(db)
       after

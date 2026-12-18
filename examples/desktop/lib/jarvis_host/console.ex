@@ -215,7 +215,7 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp action_response({:limits_review, review}, conn, session, _token, _project) do
     respond(conn, 200, [
-      "<h1>Profile storage and clock</h1><p>Settings revision ",
+      "<h1>Profile storage</h1><p>Settings revision ",
       e(review.revision),
       "</p>",
       budget_summary(review.usage),
@@ -228,7 +228,6 @@ defmodule NookDesktop.JarvisHost.Console do
       " bytes. Available to this user ",
       e(review.available),
       " bytes.</p>",
-      "<p>External memory usage and time to capacity are unknown.</p>",
       "<p>Changes apply to the whole profile. They do not grant source access or change retention periods. Recording resumes automatically when the profile reopens.</p>",
       ordinary_form(
         session,
@@ -318,39 +317,6 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp action_response({:ok, :restart_required}, conn, _session, _token, _project) do
     reconnect(conn)
-  end
-
-  defp action_response({:clock_preview, preview}, conn, session, _token, _project) do
-    respond(conn, 200, [
-      "<h1>Confirm protected clock</h1><p>Candidate UTC ",
-      e(DateTime.to_iso8601(DateTime.from_unix!(preview.candidate, :microsecond))),
-      ". Previous protected floor in UTC microseconds ",
-      e(preview.floor),
-      ".</p><p>Expiry would withdraw ",
-      e(preview.affected),
-      " records including originals and dependent records.</p>",
-      Enum.map(preview.due, fn [scope, class, count, bytes] ->
-        [
-          "<p>Due in ",
-          e(scope),
-          "/",
-          e(class),
-          ": ",
-          e(count),
-          " originals, ",
-          e(bytes),
-          " bytes.</p>"
-        ]
-      end),
-      ordinary_form(
-        session,
-        nil,
-        "clock_confirm",
-        hidden("clock_id", preview.id),
-        "Confirm this UTC time"
-      ),
-      "<p><a href='/jarvis'>Cancel</a></p>"
-    ])
   end
 
   defp action_response({:forget_preview, preview}, conn, session, _token, _project) do
@@ -475,8 +441,6 @@ defmodule NookDesktop.JarvisHost.Console do
       e(answer.basis),
       " &middot; ",
       e(answer.status),
-      " &middot; memory ",
-      e(answer.memory),
       " &middot; cut ",
       e(answer.cut),
       "</p>",
@@ -654,16 +618,6 @@ defmodule NookDesktop.JarvisHost.Console do
   defp action("restore_confirm", _, %{"restore_id" => id}, token),
     do: H.Session.restore_confirm(token, id)
 
-  defp action("clock_preview", _, _, token) do
-    case H.Session.clock_preview(token) do
-      {:ok, preview} -> {:clock_preview, preview}
-      error -> error
-    end
-  end
-
-  defp action("clock_confirm", _, %{"clock_id" => id}, token),
-    do: H.Session.clock_confirm(token, id)
-
   defp action(
          "link_resource",
          _,
@@ -694,18 +648,6 @@ defmodule NookDesktop.JarvisHost.Console do
     end
   end
 
-  defp action(
-         "select_memory",
-         _,
-         %{"task" => task, "revision" => revision, "claim" => claim},
-         token
-       ) do
-    case H.Session.select_memory(token, "desktop", task, revision, claim) do
-      {:ok, _} -> :ok
-      error -> error
-    end
-  end
-
   defp action("resume_task", _, %{"task" => task} = params, token) do
     with {:ok, cut, until_us} <- TaskReview.bounds(params, System.system_time(:microsecond)),
          {:ok, result} <- H.Session.resume_task(token, "desktop", task, cut, until_us),
@@ -714,13 +656,6 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp action("synthesize_answer", _, %{"question" => question}, token) do
     case H.Session.synthesize_answer(token, "desktop", question) do
-      {:ok, answer} -> {:exact_answer, answer}
-      error -> error
-    end
-  end
-
-  defp action("semantic_answer", _, %{"question" => question}, token) do
-    case H.Session.semantic_answer(token, "desktop", question) do
       {:ok, answer} -> {:exact_answer, answer}
       error -> error
     end
@@ -782,8 +717,7 @@ defmodule NookDesktop.JarvisHost.Console do
   defp limits_fields(limits) do
     labels = [
       {"metadata_bytes", "Metadata budget in bytes"},
-      {"maintenance_reserve_bytes", "Maintenance headroom in bytes"},
-      {"clock_jump_tolerance_us", "Clock jump tolerance in microseconds"}
+      {"maintenance_reserve_bytes", "Maintenance headroom in bytes"}
     ]
 
     Enum.map_join(labels, fn {name, label} ->
@@ -842,7 +776,7 @@ defmodule NookDesktop.JarvisHost.Console do
 
     details = [
       "<details class='technical' id='collection-diagnostics'><summary>Technical collection diagnostics</summary>",
-      "<p>Retained counts exclude forgotten, expired and derived material; permanent/pinned originals only. Recent means committed in the last 15 minutes. Idle means the reader is connected or waiting, not that filesystem watches are registered. A quiet source is not necessarily broken. Capacity means a file source stopped rather than accumulating more input; resolve storage capacity before pausing and resuming. Gap rows are not lost-event counts.</p>",
+      "<p>Retained counts exclude forgotten and derived material; permanent originals only. Recent means committed in the last 15 minutes. Idle means the reader is connected or waiting, not that filesystem watches are registered. A quiet source is not necessarily broken. Capacity means a source stopped rather than accumulating more input; resolve storage capacity before resuming. Integrity means an admission invariant failed; the source is stopped and its upstream request remains unacknowledged. Gap rows are not lost-event counts.</p>",
       "<div class='table-scroll'><table><tr><th>Source / mechanism</th><th>Authorized scope</th><th>Worker</th>",
       "<th>Retained</th><th>Last 15 min</th><th>Last committed / observed (UTC)</th><th>Payload bytes</th><th>Gap reasons</th></tr>",
       rows, "</table></div>",
@@ -946,7 +880,6 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp maintenance_forms(session) do
     [
-      ordinary_form(session, nil, "clock_preview", "", "Preview protected clock"),
       ordinary_form(
         session,
         nil,
@@ -959,7 +892,7 @@ defmodule NookDesktop.JarvisHost.Console do
         nil,
         "limits_review",
         "",
-        "Review storage and clock settings"
+        "Review storage settings"
       ),
       ordinary_form(session, nil, "backup_create", "", "Create managed backup"),
       ordinary_form(session, nil, "backups", "", "Review managed backups")
@@ -977,20 +910,7 @@ defmodule NookDesktop.JarvisHost.Console do
           "<label>Field <select name='field'><option>objective</option><option>activity</option><option>blocker</option><option>resource</option><option>significance</option><option>disposition</option></select></label>" <>
           input("correction", "Owner correction", 1024),
         "Save correction"
-      ),
-      for claim <- task.claims, claim.artifact in task.memory_choices do
-        ordinary_form(
-          session,
-          nil,
-          "select_memory",
-          hidden("task", task.id) <>
-            hidden("revision", task.revision) <> hidden("claim", claim.artifact),
-          if(claim.field == "resource",
-            do: "Select linked passage and label for authorized memory",
-            else: "Select " <> claim.field <> " for authorized memory"
-          )
-        )
-      end
+      )
     ]
   end
 
@@ -1035,23 +955,8 @@ defmodule NookDesktop.JarvisHost.Console do
               "</details>"
             ]
           end),
-          if view.memory_enabled do
-            ordinary_form(
-              session,
-              nil,
-              "semantic_answer",
-              input("question", "Search selected local memory", 1024),
-              "Send query to enrolled local memory service"
-            )
-          else
-            []
-          end,
           "<details><summary>Storage and source details</summary>",
           budget_summary(view.budget),
-          if(view.memory_enabled, do: "<h3>Memory projection</h3>", else: []),
-          Enum.map(view.memory, fn [state, count] ->
-            ["<p>", e(state), ": ", e(count), " segments</p>"]
-          end),
           "<h3>Retention capacity</h3>",
           Enum.map(view.retention, fn lane ->
             [
@@ -1066,10 +971,7 @@ defmodule NookDesktop.JarvisHost.Console do
               " originals. At capacity, ",
               e(lane.mode),
               ". ",
-              if(lane.ttl_us,
-                do: ["Keep for up to ", e(div(lane.ttl_us, 86_400_000_000)), " days. "],
-                else: "Keep until deleted. "
-              ),
+              "Keep until deleted. ",
               storage_outlook(lane),
               "</p>"
             ]
@@ -1221,7 +1123,7 @@ defmodule NookDesktop.JarvisHost.Console do
   end
 
   defp dispatch_action(params, project, token) do
-    if params["action"] in ~w(limits_review limits_confirm backups backup_create retire_preview retire_confirm restore_preview restore_confirm clock_preview clock_confirm exact_answer semantic_answer synthesize_answer correct_task link_resource select_memory resume_task pause resume forget_preview forget_confirm timeline corpus),
+    if params["action"] in ~w(limits_review limits_confirm backups backup_create retire_preview retire_confirm restore_preview restore_confirm exact_answer synthesize_answer correct_task link_resource resume_task pause resume forget_preview forget_confirm timeline corpus),
       do: action(params["action"], project, params, token),
       else: {:error, :unsupported_command}
   end

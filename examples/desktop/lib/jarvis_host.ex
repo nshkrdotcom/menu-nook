@@ -45,8 +45,9 @@ defmodule NookDesktop.JarvisHost do
       load_profile(helper, dir)
 
     {:ok, models} = NookDesktop.JarvisConfig.models(settings["model"])
-    # Qualification is explicit and applies only to one exact configured tag.
-    qualified =
+    # Owner selection is not a live model capability probe. Exact digest
+    # and provider checks remain required at execution.
+    structured =
       if Map.get(settings, "structured_review", false) and length(models) == 1,
         do: models,
         else: []
@@ -56,7 +57,7 @@ defmodule NookDesktop.JarvisHost do
       dir: dir,
       model: settings["model"],
       models: models,
-      qualified_models: qualified,
+      structured_models: structured,
       helper: helper
     }
 
@@ -77,7 +78,7 @@ defmodule NookDesktop.JarvisHost do
         names
       end)
 
-    NookDesktop.JarvisConfig.routes(models, Map.get(config, :qualified_models, []))
+    NookDesktop.JarvisConfig.routes(models, Map.get(config, :structured_models, []))
   end
 
   def id, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
@@ -89,9 +90,9 @@ defmodule NookDesktop.JarvisHost do
          true <-
            Enum.all?(
              Map.keys(config),
-             &(&1 in ~w(model structured_review journal_format context_model_digest hindsight source_purposes continuous_sources))
+             &(&1 in ~w(model structured_review journal_format context_model_digest source_purposes continuous_sources))
            ) and
-             config["journal_format"] == 1 and
+             config["journal_format"] == 2 and
              (is_nil(model) or is_binary(model)) and
              is_boolean(Map.get(config, "structured_review", false)) do
       config
@@ -125,7 +126,7 @@ defmodule NookDesktop.JarvisHost.Supervisor do
   end
 
   @impl true
-  def init(%{journal_format: 1} = config), do: children(config)
+  def init(%{journal_format: 2} = config), do: children(config)
 
   defp children(config) do
     children = [

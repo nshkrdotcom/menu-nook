@@ -36,20 +36,35 @@ defmodule NookDesktop.JarvisWorkstationTest do
     assert item.fields["mechanism"] == "watchexec"
     assert item.fields["coverage"] == "partial"
 
-    native = %{selection: selection, position: "-", initial: true}
+    run = String.duplicate("a", 32)
+    sequence_id = String.duplicate("b", 32)
+    first_cursor = "journal:#{run}:cursor-1"
+    second_cursor = "journal:#{run}:cursor-2"
+    third_cursor = "journal:#{run}:cursor-3"
+    alias_cursor = "journal:#{run}:alias-1"
+    native = %{selection: selection, position: "-", invocation: "-"}
     json = JSON.encode!(packet)
-    rows = "O\ncursor-1\t42\t#{json}\ncursor-2\t43\t#{json}\n"
-    assert {:ok, [%{"gap" => "source_restart"}, first], "journal:cursor-1", next} =
+    rows = "O\ncursor-1\t42\t#{sequence_id}\t1\t#{run}\t#{json}\ncursor-2\t43\t#{sequence_id}\t2\t#{run}\t#{json}\n"
+    assert {:ok, [%{"gap" => "source_restart"}, first], ^first_cursor, next} =
       H.JournalWatch.decode(rows, native, 2)
     assert first["occurred_us"] == 42
     assert first["fields"]["path"] == "a.txt"
-    assert {:ok, [second], "journal:cursor-2", _} =
-      H.JournalWatch.decode("O\ncursor-2\t43\t#{json}\n", next, 2)
+    assert {:ok, [second], ^second_cursor, _} =
+      H.JournalWatch.decode("O\ncursor-2\t43\t#{sequence_id}\t2\t#{run}\t#{json}\n", next, 2)
     refute first["id"] == second["id"]
-    assert {:ok, [_, ^first], "journal:cursor-1", _} =
+    assert {:ok, [_, ^first], ^first_cursor, _} =
       H.JournalWatch.decode(rows, native, 2)
     assert {:ok, %{items: [_, retained]}} =
       H.WorkstationPage.build(key, spec, cursor, [%{"gap" => "source_restart"}, first], "source_utc")
     assert retained.occurred_us == 42
+    alias_row = String.replace(rows, "cursor-1", "alias-1")
+    assert {:ok, [_, ^first], ^alias_cursor, _} = H.JournalWatch.decode(alias_row, native, 2)
+    filtered = JSON.encode!(%{"tags" => []})
+    assert {:ok, [%{"checkpoint" => true}], ^third_cursor, _} =
+      H.JournalWatch.decode("O\ncursor-3\t44\t#{sequence_id}\t3\t#{run}\t#{filtered}\n", next, 2)
+    new_run = String.duplicate("c", 32)
+    restarted_cursor = "journal:#{new_run}:cursor-3"
+    assert {:ok, [%{"gap" => "source_restart"}, _], ^restarted_cursor, _} =
+      H.JournalWatch.decode("O\ncursor-3\t44\t#{sequence_id}\t3\t#{new_run}\t#{json}\n", next, 2)
   end
 end

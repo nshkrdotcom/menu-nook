@@ -9,7 +9,6 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
   def bind, do: GenServer.call(__MODULE__, :bind)
   def resume_collection, do: GenServer.call(__MODULE__, :resume_collection, 115_000)
-  def clock(deadline), do: GenServer.call(__MODULE__, {:clock, deadline})
 
   def forget_preview(original),
     do: GenServer.call(__MODULE__, {:forget_preview, original}, 10_000)
@@ -25,14 +24,13 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
     # Finish queue shutdown before the Repo and its exclusive lock go away.
     Process.flag(:trap_exit, true)
 
-    1 = Map.fetch!(config, :journal_format)
+    2 = Map.fetch!(config, :journal_format)
     {:ok, lock} = H.ProfileLock.open(config)
     {:ok, opened} = H.JournalProfile.open(config)
     owner = self()
 
     journal =
       opened
-      |> Map.put(:expiry_clock, &__MODULE__.clock/1)
       |> Map.put(:available_bytes, fn -> GenServer.call(owner, :available_bytes, 2_000) end)
 
     cap = :crypto.strong_rand_bytes(32)
@@ -42,8 +40,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
         owner: self(),
         capability: cap,
         grants: Map.get(config, :live_grants, %{}),
-        journal: journal,
-        memory: Map.get(config, :memory)
+        journal: journal
       })
 
     Process.monitor(gate)
@@ -56,20 +53,9 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
        lock: lock,
        journal: journal,
        config: config,
-       clock: initial_clock(journal),
-       clock_high: 0,
-       clock_preview: nil,
        maintenance: nil
      }}
   end
-
-  # Use the local Windows clock for ordinary startup. The protected floor
-  # still prevents an earlier reading from resurrecting expired material.
-  defp initial_clock(%{limits: limits}) do
-    %{utc: wall(), mono: mono(), tolerance: limits["clock_jump_tolerance_us"]}
-  end
-
-  defp initial_clock(_), do: nil
 
   @impl true
   def handle_call(:bind, {pid, _}, s) do
@@ -100,7 +86,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
   end
 
   def handle_call(:resume_collection, {pid, _}, s) do
-    if pid == s.controller and is_nil(s.maintenance) and clock_closed?(s) do
+    if pid == s.controller and is_nil(s.maintenance) and maintenance_ready?(s) do
       {:reply, H.CollectionControl.resume(s.config), s}
     else
       {:reply, {:error, :maintenance_unavailable}, s}
@@ -114,34 +100,10 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
     end
   end
 
-  def handle_call(:clock_preview, {pid, _} = from, s) do
-    s = %{s | clock_preview: nil}
-
-    with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
-         :ok <- Jarvis.maintenance_enter(s.gate) do
-      maintenance(s, from, :clock_preview, fn -> preview_clock(s) end)
-    else
-      _ -> {:reply, {:error, :clock_unavailable}, s}
-    end
-  end
-
-  def handle_call({:clock_confirm, id}, {pid, _} = from, s) do
-    preview = s.clock_preview
-    s = %{s | clock_preview: nil}
-
-    with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
-         %{id: ^id} <- preview,
-         :ok <- Jarvis.maintenance_enter(s.gate) do
-      maintenance(s, from, :clock_confirm, fn -> confirm_clock(s, preview) end)
-    else
-      _ -> {:reply, {:error, :clock_uncertain}, s}
-    end
-  end
-
   def handle_call({:forget_preview, original}, {pid, _} = from, s) do
     s = Map.delete(s, :forget)
 
-    with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
+    with true <- pid == Process.whereis(H.Session) and maintenance_ready?(s),
          true <- is_binary(original) and Regex.match?(~r/\A[0-9a-f]{32}\z/, original),
          :ok <- Jarvis.maintenance_enter(s.gate) do
       maintenance(s, from, :forget_preview, fn ->
@@ -156,7 +118,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
     preview = Map.get(s, :forget)
     s = Map.delete(s, :forget)
 
-    with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
+    with true <- pid == Process.whereis(H.Session) and maintenance_ready?(s),
          %{id: ^id, expires: expires} <- preview,
          true <- mono() < expires,
          {:ok, guard} <- read_guard(s),
@@ -172,7 +134,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
   def handle_call(:limits_review, {pid, _} = from, s) do
     s = Map.delete(s, :limits_review)
 
-    with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
+    with true <- pid == Process.whereis(H.Session) and maintenance_ready?(s),
          {:ok, _} <- read_guard(s),
          :ok <- Jarvis.maintenance_enter(s.gate) do
       maintenance(s, from, :limits_review, fn -> H.ProfileStorage.review(s.config, s.journal) end)
@@ -184,7 +146,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
   def handle_call({:limits_confirm, id, limits}, {pid, _} = from, s) do
     {review, s} = Map.pop(s, :limits_review)
 
-    with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
+    with true <- pid == Process.whereis(H.Session) and maintenance_ready?(s),
          %{id: ^id, revision: revision, expires: expires} <- review,
          true <- mono() < expires and revision == s.journal.revision,
          true <- limits != s.journal.limits and Jarvis.Contracts.ProfileLimits.valid?(limits),
@@ -229,35 +191,16 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
     preview = Map.get(s, :restore)
     s = Map.delete(s, :restore)
 
-    with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
+    with true <- pid == Process.whereis(H.Session) and maintenance_ready?(s),
          %{id: ^id, expires: expires} <- preview,
          true <- mono() < expires,
          {:ok, guard} <- read_guard(s),
-         {:ok, floor} <-
-           H.ExpiryClock.effective(s.clock, guard["floor_us"], s.clock_high, wall(), mono()),
-         :ok <- persist_floor(s, guard, floor),
-         {:ok, guard} <- read_guard(s),
          :ok <- Jarvis.maintenance_enter(s.gate) do
       maintenance(s, from, :restore_confirm, fn ->
-        stage_restore(s, guard, preview, floor)
+        stage_restore(s, guard, preview)
       end)
     else
-      {:error, :clock_uncertain} -> {:reply, {:error, :clock_uncertain}, %{s | clock: nil}}
       _ -> {:reply, {:error, :maintenance_unavailable}, s}
-    end
-  end
-
-  def handle_call({:clock, _}, _, %{maintenance: job} = s) when not is_nil(job),
-    do: {:reply, {:error, :clock_uncertain}, s}
-
-  def handle_call({:clock, deadline}, _, s) when is_integer(deadline) do
-    with {:ok, guard} <- read_guard(s),
-         {:ok, cut} <-
-           H.ExpiryClock.effective(s.clock, guard["floor_us"], s.clock_high, wall(), mono()),
-         :ok <- if(cut >= deadline, do: persist_floor(s, guard, cut), else: :ok) do
-      {:reply, {:ok, cut}, %{s | clock_high: cut}}
-    else
-      _ -> {:reply, {:error, :clock_uncertain}, %{s | clock: nil}}
     end
   end
 
@@ -265,7 +208,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
   defp backup_operation(:backup_create, s), do: H.Backup.create(s.config, s.journal)
 
   defp backup_maintenance(s, {pid, _} = from, action, run) do
-    with true <- pid == Process.whereis(H.Session) and clock_closed?(s),
+    with true <- pid == Process.whereis(H.Session) and maintenance_ready?(s),
          {:ok, _guard} <- read_guard(s),
          :ok <- Jarvis.maintenance_enter(s.gate) do
       maintenance(s, from, action, run)
@@ -274,38 +217,10 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
     end
   end
 
-  defp preview_clock(s) do
-    with {:ok, guard} <- read_guard(s),
-         preview = H.ExpiryClock.preview(guard["floor_us"], wall(), mono()),
-         {:ok, review} <- Jarvis.Journal.Retention.preview(s.journal, preview.candidate) do
-      {:ok, Map.merge(preview, review)}
-    end
-  end
-
-  defp confirm_clock(s, %{digest: expected} = preview) do
-    with {:ok, guard} <- read_guard(s),
-         true <- preview.floor == guard["floor_us"] and preview.candidate >= s.clock_high,
-         {:ok, %{digest: ^expected}} <-
-           Jarvis.Journal.Retention.preview(s.journal, preview.candidate),
-         {:ok, anchor} <-
-           H.ExpiryClock.confirm(
-             preview,
-             wall(),
-             mono(),
-             s.journal.limits["clock_jump_tolerance_us"]
-           ),
-         :ok <- persist_floor(s, guard, preview.candidate) do
-      {:ok, anchor}
-    else
-      _ -> {:error, :clock_uncertain}
-    end
-  end
-
-  defp wall, do: System.system_time(:microsecond)
   defp mono, do: System.monotonic_time(:microsecond)
-  defp clock_closed?(%{maintenance: job}) when not is_nil(job), do: false
+  defp maintenance_ready?(%{maintenance: job}) when not is_nil(job), do: false
 
-  defp clock_closed?(s),
+  defp maintenance_ready?(s),
     do:
       match?(%{phase: :closed, persistence_pending: false, storage_busy: false, maintenance: false}, Jarvis.gate_health(s.gate)) and
         Enum.all?(H.SourceManager.status(), fn {_, state} -> state == :closed end) and
@@ -313,25 +228,14 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
 
   defp read_guard(s) do
     with {:ok, bytes} <- H.PrivateFiles.read(s.config, s.config.guard_dir, "guard"),
-         {:ok, %{"phase" => "stable", "token" => token, "floor_us" => floor} = guard} <-
+         {:ok, %{"phase" => "stable", "token" => token} = guard} <-
            JSON.decode(bytes),
-         true <- token == s.journal.guard and is_integer(floor) and floor >= 0 do
+         true <- token == s.journal.guard do
       {:ok, guard}
     else
-      _ -> {:error, :clock_uncertain}
+      _ -> {:error, :recovery_required}
     end
   end
-
-  defp persist_floor(_, %{"floor_us" => floor}, cut) when cut <= floor, do: :ok
-
-  defp persist_floor(s, guard, cut),
-    do:
-      H.PrivateFiles.write(
-        s.config,
-        s.config.guard_dir,
-        "guard",
-        JSON.encode!(%{guard | "floor_us" => cut})
-      )
 
   # ProfileOwner retains the exclusive gate/lock while one monitored operation
   # owns the expensive work. It can still receive lock loss and native binding
@@ -351,19 +255,6 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
       )
 
     {:noreply, %{s | maintenance: %{pid: pid, ref: ref, token: token, from: from, kind: kind}}}
-  end
-
-  defp complete_maintenance(%{kind: :clock_preview}, {:ok, preview}, s) do
-    {{:ok, Map.take(preview, [:id, :floor, :candidate, :due, :affected])},
-     %{s | clock_preview: preview}}
-  end
-
-  defp complete_maintenance(%{kind: :clock_confirm}, {:ok, anchor}, s) do
-    {:ok, %{s | clock: anchor, clock_high: anchor.utc}}
-  end
-
-  defp complete_maintenance(%{kind: :clock_confirm}, _, s) do
-    {{:error, :clock_uncertain}, %{s | clock: nil}}
   end
 
   defp complete_maintenance(%{kind: :forget_preview}, {:ok, plan}, s) do
@@ -496,8 +387,8 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
     end
   end
 
-  defp stage_restore(s, guard, preview, floor) do
-    case H.Backup.stage(s.config, s.journal, guard, preview, floor) do
+  defp stage_restore(s, guard, preview) do
+    case H.Backup.stage(s.config, s.journal, guard, preview) do
       {:ok, :restart_required} -> {:restart, {:ok, :restart_required}}
       {:error, :publication_uncertain} -> {:restart, {:error, :recovery_required}}
       error -> error

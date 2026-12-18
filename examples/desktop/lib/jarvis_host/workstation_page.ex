@@ -1,7 +1,7 @@
 defmodule NookDesktop.JarvisHost.WorkstationPage do
   @moduledoc "Convert a bounded batch of normalized upstream observations to Journal admission."
   alias Jarvis.Contracts.EvidenceIdentity
-  alias Jarvis.Contracts.EvidenceIdentity.Gap
+  alias Jarvis.Contracts.EvidenceIdentity.{Gap, Checkpoint}
   alias Jarvis.Core.{SourceItem, Workstation}
 
   # Host calls only after SourceWorker redeemed credit. No filesystem paths,
@@ -43,9 +43,12 @@ defmodule NookDesktop.JarvisHost.WorkstationPage do
     end
   end
 
+  defp item(%{representation: "filesystem.events"}, _, %{"checkpoint" => true} = event, "source_utc")
+       when map_size(event) == 1, do: {:ok, %Checkpoint{}}
+
   defp item(_, _, %{"gap" => reason} = event, _)
        when map_size(event) == 1 and
-              reason in ~w(overflow source_restart unavailable withheld paused locked suspended unattributed incomplete checkpoint),
+              reason in ~w(overflow source_restart unavailable withheld paused locked suspended unattributed incomplete),
        do: {:ok, %Gap{reason: reason, count: nil, start_us: nil, end_us: nil}}
 
   defp item(
@@ -61,7 +64,7 @@ defmodule NookDesktop.JarvisHost.WorkstationPage do
       resource = Workstation.resource_id(locator, fields)
       true = SourceItem.resource_allowed?(rep, locator, resource)
       {:ok, %EvidenceIdentity{
-        kind: rep, schema: 1, upstream_key: id, upstream_rev: "1",
+        kind: rep, schema: 2, upstream_key: id, upstream_rev: "1",
         resource: resource, representation: rep, occurred_us: time, time_basis: basis,
         uncertainty_us: if(basis == "source_utc", do: nil, else: 1_000_000),
         origins: origins(rep, fields, seq, id, time), fields: fields, parts: []
@@ -80,10 +83,14 @@ defmodule NookDesktop.JarvisHost.WorkstationPage do
   defp origins("process.events", fields, _, id, time),
     do: [[fields["session"], 0, 0, {:bytes, Base.decode16!(id, case: :lower)}, time, time + 1]]
 
-  defp origins(_, fields, seq, _, time), do: [[fields["session"], seq, seq, nil, time, time + 1]]
+  defp origins("filesystem.events", fields, _, id, time) do
+    occurrence = :crypto.hash(:sha256, Base.decode16!(id, case: :lower))
+    [[fields["session"], 0, 0, {:bytes, occurrence}, time, time + 1]]
+  end
 
-  defp valid_item?(%Jarvis.Contracts.EvidenceIdentity.Gap{}, _), do: true
+  defp valid_item?(%Gap{}, _), do: true
+  defp valid_item?(%Checkpoint{}, _), do: true
 
   defp valid_item?(item, spec),
-    do: SourceItem.valid?(item, Map.put(spec, :adapter, "workstation"))
+    do: SourceItem.valid?(item, spec)
 end

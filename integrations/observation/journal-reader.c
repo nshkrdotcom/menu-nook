@@ -34,6 +34,7 @@ static int read_batch(sd_journal *j, const char *cursor, size_t n) {
     if (r < 0) return reply("E\n", 2);
     r = sd_journal_next(j);
     out[0] = 'O'; out[1] = '\n';
+    if (n && r == 0) out[0] = 'G'; /* no exact entry survives */
     if (n && r > 0) {
         int same = sd_journal_test_cursor(j, cursor);
         if (same < 0) return reply("E\n", 2);
@@ -42,12 +43,22 @@ static int read_batch(sd_journal *j, const char *cursor, size_t n) {
     }
     for (int i = 0; r > 0 && i < ROWS_MAX; ++i) {
         char *position = NULL;
-        uint64_t time;
+        uint64_t time, sequence;
+        sd_id128_t sequence_id;
+        char sequence_text[SD_ID128_STRING_MAX], invocation[33] = "-";
         const void *data = NULL;
         size_t size = 0;
         if (sd_journal_get_cursor(j, &position) < 0 || !position ||
-            !token(position, strlen(position)) || sd_journal_get_realtime_usec(j, &time) < 0) {
+            !token(position, strlen(position)) || sd_journal_get_realtime_usec(j, &time) < 0 ||
+            sd_journal_get_seqnum(j, &sequence, &sequence_id) < 0) {
             free(position); return reply("E\n", 2);
+        }
+        sd_id128_to_string(sequence_id, sequence_text);
+        if (sd_journal_get_data(j, "_SYSTEMD_INVOCATION_ID", &data, &size) >= 0 &&
+            size == sizeof("_SYSTEMD_INVOCATION_ID=") - 1 + 32) {
+            const char *id = (const char *)data + sizeof("_SYSTEMD_INVOCATION_ID=") - 1;
+            char value[33]; memcpy(value, id, 32); value[32] = '\0';
+            if (strspn(value, "0123456789abcdef") == 32) memcpy(invocation, value, 33);
         }
         const char *message = "-";
         size_t length = 1;
@@ -60,8 +71,8 @@ static int read_batch(sd_journal *j, const char *cursor, size_t n) {
                 message = candidate; length = bytes;
             }
         }
-        if (used + strlen(position) + length + 32 >= sizeof(out)) { free(position); break; }
-        int prefix = snprintf(out + used, sizeof(out) - used, "%s\t%" PRIu64 "\t", position, time);
+        if (used + strlen(position) + length + 128 >= sizeof(out)) { free(position); break; }
+        int prefix = snprintf(out + used, sizeof(out) - used, "%s\t%" PRIu64 "\t%s\t%" PRIu64 "\t%s\t", position, time, sequence_text, sequence, invocation);
         free(position);
         if (prefix < 0 || (size_t)prefix >= sizeof(out) - used) return reply("E\n", 2);
         used += (size_t)prefix;

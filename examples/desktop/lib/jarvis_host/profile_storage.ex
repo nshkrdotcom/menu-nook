@@ -6,11 +6,8 @@ defmodule NookDesktop.JarvisHost.ProfileStorage do
 
   def forecast(:unknown), do: "Growth and time to capacity are unknown."
 
-  def forecast(%{bytes_per_hour: rate, seconds_to_cap: seconds, limiting: limit}) do
-    horizon = if limit == :time, do: " The retention period is shorter.", else: ""
-
-    "#{rate} net bytes per recording hour. At this rate, capacity is about #{duration(seconds)} away." <>
-      horizon
+  def forecast(%{bytes_per_hour: rate, seconds_to_cap: seconds}) do
+    "#{rate} net bytes per recording hour. At this rate, capacity is about #{duration(seconds)} away."
   end
 
   defp duration(s) when s < 60, do: "less than a minute"

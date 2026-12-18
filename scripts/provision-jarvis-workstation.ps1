@@ -95,7 +95,7 @@ try {
     if ($current.Release -cne (Join-Path $release 'desktop-provider')) { throw 'Installed release mismatch.' }
     Assert-NookActivation $current
     $p = Get-Content -LiteralPath (Join-Path $dir 'profile.json') -Raw | ConvertFrom-Json
-    if (@($p.continuous_sources).Count -ne $sources.Count -or $p.model -or $p.hindsight) { throw 'Unexpected fresh profile.' }
+    if (@($p.continuous_sources).Count -ne $sources.Count -or $p.model) { throw 'Unexpected fresh profile.' }
     if (!(Test-Path -LiteralPath (Join-Path $dir 'guest-collection.paused'))) { throw 'Expected explicit maintenance pause.' }
     Write-Host "FRESH WORKSTATION INSTALLED: $($sources.Count) real sources. No migration." -ForegroundColor Green
     & (Join-Path $PSScriptRoot 'prepare-jarvis-native-process.ps1') -Distribution $Distribution

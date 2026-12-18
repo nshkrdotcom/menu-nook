@@ -37,7 +37,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
 
     helper = System.fetch_env!("NOOK_TEST_HELPER")
 
-    for name <- ~w(settings delivery jobs backups) do
+    for name <- ~w(settings delivery backups) do
       path = Path.join(root, name)
       File.mkdir!(path)
     end
@@ -46,7 +46,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     File.write!(profile, "{}")
 
     JournalProfile.configured(
-      %{dir: root, helper: helper, model: nil, models: [], qualified_models: []},
+      %{dir: root, helper: helper, model: nil, models: [], structured_models: []},
       %{"continuous_sources" => [ %{"kind" => "windows-files", "id" => H.id(), "binding" => H.id(), "target" => %{"environment" => "windows", "root" => root}} ]}
     )
   end
@@ -139,7 +139,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       "scopeLogs" => [%{"logRecords" => [%{"body" => %{"stringValue" => xml}}]}]}]})
     assert %{status: 200} = request.(body)
     assert {:ok, session} = H.Session.open()
-    assert {:ok, %{^stream => %{total: 1}}} = H.Session.collection(session.token, "desktop")
+    assert {:ok, %{^stream => %{total: 1, gaps: %{"incomplete" => 3}}}} = H.Session.collection(session.token, "desktop")
     assert H.Collection.pause() in [:ok, {:error, :persistence_pending}]
     assert %{status: 503} = request.(body)
   end
@@ -163,27 +163,6 @@ defmodule NookDesktop.JarvisProfileCreationTest do
   end
 
   @tag @profile_tags
-  test "expiry confirmation binds one session and advances the protected floor" do
-    config = paused_fixture()
-    start_supervised!({H.SourceManager, config})
-    start_supervised!({H.ProfileOwner, config})
-    session = start_supervised!({H.Session, activity: self()})
-    assert {:ok, first} = NookDesktop.ControlFixture.desktop(session)
-    assert {:ok, now} = H.ProfileOwner.clock(1)
-    assert now > 0
-    assert {:ok, %{due: [], affected: 0} = stale} = H.Session.clock_preview(first.token)
-    refute Map.has_key?(stale, :digest)
-    assert {:ok, second} = NookDesktop.ControlFixture.desktop(session)
-    assert {:error, :denied} = H.Session.clock_confirm(second.token, stale.id)
-    assert {:ok, current} = H.Session.clock_preview(second.token)
-    assert :ok = H.Session.clock_confirm(second.token, current.id)
-    assert {:error, :denied} = H.Session.clock_confirm(second.token, current.id)
-    assert {:ok, cut} = H.ProfileOwner.clock(current.candidate)
-    assert cut >= current.candidate
-    assert {:ok, %{floor: ^cut}} = H.Session.clock_preview(second.token)
-  end
-
-  @tag @profile_tags
   test "stopped settings confirmation is session-bound and reopens the selected revision" do
     config = paused_fixture()
     start_supervised!({H.SourceManager, config})
@@ -193,7 +172,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     assert {:ok, review} = H.Session.limits_review(first.token)
     assert review.available > 0 and review.database > 0
     assert {:ok, second} = NookDesktop.ControlFixture.desktop(session)
-    changed = %{review.limits | "clock_jump_tolerance_us" => 40_000_000}
+    changed = %{review.limits | "metadata_bytes" => 536_870_912}
     assert {:error, :denied} = H.Session.limits_confirm(second.token, review.id, changed)
     assert {:ok, current} = H.Session.limits_review(second.token)
     ref = Process.monitor(owner)
@@ -287,7 +266,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     p = Map.put(opened, :available_bytes, fn -> H.ProfileLock.available(lock, config) end)
     assert {:ok, free} = p.available_bytes.()
     assert free > p.limits["maintenance_reserve_bytes"]
-    changed = %{p.limits | "clock_jump_tolerance_us" => 45_000_000}
+    changed = %{p.limits | "metadata_bytes" => 805_306_368}
     operation = H.id()
 
     assert {:error, :invalid_settings} =
@@ -302,7 +281,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     assert {:error, :conflict} =
              JournalProfile.activate_limits(config, p, H.id(), %{
                changed
-               | "clock_jump_tolerance_us" => 30_000_000
+               | "metadata_bytes" => 1_073_741_824
              })
 
     assert :ok = Database.close(p.db)
@@ -313,7 +292,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     assert {:ok, bytes} = H.PrivateFiles.read(config, config.guard_dir, "guard")
 
     assert {:ok, :restart_required} =
-             H.Backup.stage(config, next, JSON.decode!(bytes), preview, 0)
+             H.Backup.stage(config, next, JSON.decode!(bytes), preview)
 
     assert :ok = Database.close(next.db)
     assert {:ok, %{revision: 2, limits: ^changed} = restored} = JournalProfile.open(config)
@@ -445,13 +424,13 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     assert {:ok, %{losses: []} = stale} = H.Backup.preview(config, p, snapshot.id)
     assert {:ok, bytes} = H.PrivateFiles.read(config, guard, "guard")
     add_gap(config, p)
-    assert {:error, :stale_preview} = H.Backup.stage(config, p, JSON.decode!(bytes), stale, 0)
+    assert {:error, :stale_preview} = H.Backup.stage(config, p, JSON.decode!(bytes), stale)
 
     assert {:ok, %{losses: [%{first: 1, last: 6}]} = preview} =
              H.Backup.preview(config, p, snapshot.id)
 
     assert preview.cut == preview.current_cut
-    assert {:ok, :restart_required} = H.Backup.stage(config, p, JSON.decode!(bytes), preview, 0)
+    assert {:ok, :restart_required} = H.Backup.stage(config, p, JSON.decode!(bytes), preview)
     assert :ok = Database.close(p.db)
     assert {:ok, reopened} = JournalProfile.open(config)
 
@@ -482,7 +461,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       }
 
       deadline = System.monotonic_time(:millisecond) + 5_000
-      assert {:ok, _} = Journal.admit(profile, gen, 1, nil, "next", [gap], 51, deadline)
+      assert {:ok, _} = Journal.admit(profile, gen, 1, nil, "next", [gap], 51, deadline, false)
       assert {:ok, :ok} = Journal.disarm(profile, %{profile.stream => gen})
     after
       H.ProfileLock.close(lock)

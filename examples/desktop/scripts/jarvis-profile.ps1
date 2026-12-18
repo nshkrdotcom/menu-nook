@@ -5,7 +5,6 @@ param(
     [string]$SourcePurposes,
     [string]$ContinuousSources,
     [string]$ContextModelDigest,
-    [hashtable]$Hindsight,
     [switch]$StructuredReview
 )
 $ErrorActionPreference = 'Stop'
@@ -19,10 +18,9 @@ function Read-JarvisSelections([string]$Path) {
 
 $profileData = @{
     model = $(if ($Model) { $Model } else { $null })
-    journal_format = 1
+    journal_format = 2
     structured_review = [bool]$StructuredReview
     context_model_digest = $(if ($ContextModelDigest) { $ContextModelDigest } else { $null })
-    hindsight = $Hindsight
     source_purposes = @(Read-JarvisSelections $SourcePurposes)
     continuous_sources = @(Read-JarvisSelections $ContinuousSources)
 }

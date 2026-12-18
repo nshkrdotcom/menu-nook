@@ -12,8 +12,8 @@ defmodule NookDesktop.JarvisNativeProcessTest do
     "target" => %{"environment" => "windows", "account" => "TEST\\Owner", "sid" => @sid, "project_root" => "C:/projects"}}
   @linux %{"kind" => "ubuntu-processes", "id" => @id, "binding" => @binding,
     "target" => %{"environment" => "wsl", "distribution" => "ubuntu26-dev", "uid" => 1000, "root" => "/home/home/projects"}}
-  @attrs %{"jarvis.distribution" => "ubuntu26-dev", "jarvis.boot_id" => "01234567-0123-0123-0123-0123456789ab",
-    "jarvis.pid_namespace" => 401, "jarvis.mount_namespace" => 402}
+  @attrs %{"jarvis.distribution" => "ubuntu26-dev"}
+  @node "01234567-0123-0123-0123-0123456789ab_401_402"
 
   defp xml(event, fields, channel \\ "Microsoft-Windows-Sysmon/Operational", provider \\ "Microsoft-Windows-Sysmon") do
     data = Enum.map_join(fields, "", fn {k, v} -> "<Data Name='#{k}'>#{v}</Data>" end)
@@ -40,7 +40,7 @@ defmodule NookDesktop.JarvisNativeProcessTest do
     process = Map.merge(%{"uid" => 1000, "pid" => 999, "exec_id" => "native-execution", "parent_exec_id" => "parent",
       "binary" => "/usr/bin/git", "cwd" => "/home/home/projects/repo", "arguments" => "private-marker",
       "ns" => %{"pid" => %{"inum" => 401}, "mnt" => %{"inum" => 402}}}, overrides)
-    JSON.encode!(%{"time" => @time, op => Map.merge(%{"process" => process}, extra)})
+    JSON.encode!(%{"time" => @time, "node_name" => @node, op => Map.merge(%{"process" => process}, extra)})
   end
 
   test "Sysmon and audit originals are independently scoped and sanitized" do
@@ -74,6 +74,12 @@ defmodule NookDesktop.JarvisNativeProcessTest do
     assert {:ok, [exit]} = H.NativeProcess.decode(packet([linux("process_exit", %{"status" => 37})], @attrs), @linux, 4)
     assert exit["fields"]["exit_code"] == 37
     assert exit["fields"]["execution"] == start["fields"]["execution"]
+    other_boot = linux("process_exec") |> String.replace(@node, "01234567-0123-0123-0123-0123456789ac_401_402")
+    assert {:ok, [other]} = H.NativeProcess.decode(packet([other_boot], @attrs), @linux, 4)
+    refute other["id"] == start["id"]
+    refute other["fields"]["execution"] == start["fields"]["execution"]
+    bad_node = linux("process_exec") |> String.replace(@node, "missing-epoch")
+    assert {:ok, [%{"gap" => "incomplete"}]} = H.NativeProcess.decode(packet([bad_node], @attrs), @linux, 4)
     assert {:ok, [zero]} = H.NativeProcess.decode(packet([linux("process_exit")], @attrs), @linux, 4)
     assert zero["fields"]["exit_code"] == 0
     assert {:ok, [signal]} = H.NativeProcess.decode(packet([linux("process_exit", %{"signal" => "SIGTERM", "status" => 15})], @attrs), @linux, 4)

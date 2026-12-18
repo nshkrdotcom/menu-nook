@@ -4,19 +4,17 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
   alias Jarvis.Journal.{Budget, Database}
   alias NookDesktop.JarvisHost, as: H
   alias H.PrivateFiles, as: F
-  @format 1
+  @format 2
   # Native service selection and maintenance marker are provisioned before first startup.
   # They are current-format control files, not Journal identity or evidence.
-  @initial_files ~w(profile.json profile.lock hindsight.key settings delivery jobs backups guest-collection.paused native-collection.json)
+  @initial_files ~w(profile.json profile.lock settings delivery backups guest-collection.paused native-collection.json)
 
   def configured(config, settings) do
     {descriptors, grants, sources} = H.ContinuousSources.enrollment(config, Map.get(settings, "continuous_sources", []))
     true = descriptors != []
     {descriptors, grants} = source_purposes(descriptors, grants, Map.get(settings, "source_purposes", []))
     {grants, route} = context_route(config, grants, settings["context_model_digest"])
-    memory = memory_route(config, settings["hindsight"])
     Map.merge(config, %{
-      memory: memory,
       context_route: route,
       journal_format: @format,
       guard_dir: config.dir <> ".guard",
@@ -66,7 +64,6 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
          grant
          |> Map.put_new(:answer, "answer" in purposes)
          |> Map.put(:interpret_granted, "interpret" in purposes)
-         |> Map.put(:project, "project" in purposes)
          |> Map.put(:saved_read, "saved_read" in purposes)}
       end)
 
@@ -76,26 +73,11 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
   defp allowed_purposes(_, %{capture: %{representation: rep}}),
     do:
       if(Jarvis.Core.Workstation.representation?(rep),
-        do: ~w(interpret project saved_read answer),
-        else: ~w(interpret project saved_read)
+        do: ~w(interpret saved_read answer),
+        else: ~w(interpret saved_read)
       )
 
-  defp allowed_purposes(_, _), do: ~w(interpret project saved_read)
-
-  defp memory_route(_config, nil), do: nil
-
-  defp memory_route(config, %{"image" => image, "openapi" => openapi} = selected) do
-    true = map_size(selected) == 2 and digest?(image) and digest?(openapi)
-
-    %{
-      image: image,
-      openapi: openapi,
-      fingerprint: hash(image <> openapi),
-      dir: config.dir,
-      helper: config.helper,
-      adapter: H.Hindsight
-    }
-  end
+  defp allowed_purposes(_, _), do: ~w(interpret saved_read)
 
   defp context_route(_config, grants, nil), do: {grants, nil}
 
@@ -173,7 +155,6 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
     guard =
       Map.merge(ids, %{
         "phase" => "creating",
-        "floor_us" => 0,
         "pending" => %{"snapshot" => digest, "identity" => nil}
       })
 
@@ -189,8 +170,7 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
   # database is never replaced by a resumed creation.
   defp resume_creation(c, db_path, %{"pending" => pending} = guard) when is_map(pending) do
     with true <-
-           map_size(guard) == 8 and map_size(pending) == 2 and guard["format"] == @format and
-             guard["floor_us"] == 0,
+           map_size(guard) == 7 and map_size(pending) == 2 and guard["format"] == @format,
          true <- Enum.all?(~w(profile store token create_id), &id?(guard[&1])),
          true <-
            digest?(pending["snapshot"]) and
@@ -318,7 +298,7 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
   defp fresh?(c) do
     with {:ok, entries} <- File.ls(c.dir), {:ok, []} <- File.ls(c.guard_dir) do
       Enum.all?(entries, &(&1 in @initial_files)) and
-        Enum.all?(~w(settings jobs), fn name ->
+        Enum.all?(~w(settings), fn name ->
           File.ls(Path.join(c.dir, name)) == {:ok, []}
         end)
     else
@@ -478,26 +458,26 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
 
   defp valid_phase?(%{"phase" => "creating", "pending" => pending} = g, m),
     do:
-      map_size(g) == 8 and is_map(pending) and map_size(pending) == 2 and g["token"] == m["token"] and
+      map_size(g) == 7 and is_map(pending) and map_size(pending) == 2 and g["token"] == m["token"] and
         g["store"] == m["store"] and pending["snapshot"] == m["snapshot"] and
         pending["identity"] == m["identity"]
 
-  defp valid_phase?(%{"phase" => "stable"} = g, _), do: map_size(g) == 7
+  defp valid_phase?(%{"phase" => "stable"} = g, _), do: map_size(g) == 6
 
   defp valid_phase?(%{"phase" => "restricting", "pending" => p} = g, _) when is_map(p),
     do:
-      map_size(g) == 8 and map_size(p) == 5 and p["scope"] == "desktop" and
+      map_size(g) == 7 and map_size(p) == 5 and p["scope"] == "desktop" and
         Enum.all?(~w(original operation next_token), &id?(p[&1])) and digest?(p["digest"]) and
         p["next_token"] != g["token"]
 
   defp valid_phase?(%{"phase" => "restore_staging", "pending" => p} = g, _) when is_map(p),
     do:
-      map_size(g) == 8 and map_size(p) == 3 and id?(p["backup"]) and id?(p["next_store"]) and
+      map_size(g) == 7 and map_size(p) == 3 and id?(p["backup"]) and id?(p["next_store"]) and
         p["next_store"] != g["store"] and is_integer(p["cut"]) and p["cut"] >= 0
 
   defp valid_phase?(%{"phase" => "restoring", "pending" => p} = g, _) when is_map(p),
     do:
-      map_size(g) == 8 and map_size(p) == 4 and id?(p["backup"]) and id?(p["next_store"]) and
+      map_size(g) == 7 and map_size(p) == 4 and id?(p["backup"]) and id?(p["next_store"]) and
         p["next_store"] != g["store"] and digest?(p["database"]) and is_integer(p["cut"]) and
         p["cut"] >= 0
 
@@ -508,12 +488,6 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
       "schema_version" => 1,
       "limits" => limits,
       "profile_id" => profile,
-      "hindsight" =>
-        if(c.memory,
-          do:
-            Map.take(c.memory, [:image, :openapi, :fingerprint])
-            |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
-        ),
       "context_route" => if(c.context_route, do: Jarvis.Cognition.Route.public(c.context_route)),
       "streams" =>
         Enum.map(c.descriptors, fn d ->
@@ -588,7 +562,6 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
 
   defp valid_manifest?(manifest, guard) do
     map_size(manifest) == 7 and guard["format"] == @format and
-      is_integer(guard["floor_us"]) and guard["floor_us"] >= 0 and
       Enum.all?(~w(profile store token create_id), &id?(guard[&1])) and id?(manifest["token"])
   end
 end

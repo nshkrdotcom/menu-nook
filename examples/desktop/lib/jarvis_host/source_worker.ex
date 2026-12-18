@@ -19,7 +19,8 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     :retired,
     :coverage_gap,
     :rejected,
-    :exhausted
+    :exhausted,
+    :integrity
   ]
   def status?(state), do: state in @statuses
 
@@ -213,11 +214,10 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
 
   def handle_call({:process_deliver, ref, body}, {pid, _}, %{claim: %{ref: ref, owner: pid, ticket: ticket}} = s) do
     result =
-      with {:ok, events} <- H.NativeProcess.decode(body, s.source.selection, s.spec.items) do
-        case events do
-          [] -> {:filtered, s.cursor}
-          _ -> commit_events(s, ticket, events, "source_utc")
-        end
+      case H.NativeProcess.decode(body, s.source.selection, s.spec.items) do
+        {:ok, []} -> {:filtered, s.cursor}
+        {:ok, events} -> commit_events(s, ticket, events, "source_utc")
+        {:error, :invalid_process_payload} -> reject_process(s, ticket)
       end
     next = release_claim(s)
     case result do
@@ -226,12 +226,20 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
       {:ok, cursor} ->
         status(s, :committed)
         {:reply, :committed, %{next | cursor: cursor}}
-      {:error, reason} when reason in [:invalid_process_payload, :invalid_page, :invalid_event, :invalid_item, :invalid_gap, :identity_conflict] ->
+      {:rejected, cursor} ->
         status(s, :rejected)
-        {:reply, {:error, reason}, next}
-      {:error, reason} when reason in [:busy, :capacity] ->
-        status(s, reason)
-        {:reply, {:error, reason}, next}
+        {:reply, :rejected, %{next | cursor: cursor}}
+      {:error, :busy} ->
+        status(s, :busy)
+        {:reply, {:error, :busy}, next}
+      {:error, :capacity} ->
+        status(s, :capacity)
+        {:stop, {:shutdown, :capacity}, {:error, :capacity}, next}
+      {:error, reason} when reason in [:identity_conflict, :invalid_page, :invalid_item, :invalid_gap, :invalid_event, :replay_conflict] ->
+        # A violated admission invariant is not a retryable transport failure.
+        # Keep the upstream request unacknowledged and stop until owner action.
+        status(s, :integrity)
+        {:stop, {:shutdown, :integrity}, {:error, :integrity}, next}
       _ ->
         # Reopen the durable frontier on any uncertain commit. A response lost
         # after commit will replay with the same native identity, not a new original.
@@ -241,15 +249,32 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
   end
   def handle_call({:process_deliver, _, _}, _, s), do: {:reply, {:error, :denied}, s}
 
+  def handle_call({:process_reject, ref}, {pid, _}, %{claim: %{ref: ref, owner: pid, ticket: ticket}} = s) do
+    result = reject_process(s, ticket)
+    next = release_claim(s)
+    case result do
+      {:rejected, cursor} ->
+        status(s, :rejected)
+        {:reply, :rejected, %{next | cursor: cursor}}
+      {:error, :capacity} ->
+        status(s, :capacity)
+        {:stop, {:shutdown, :capacity}, {:error, :capacity}, next}
+      _ ->
+        status(s, :unavailable)
+        {:stop, :normal, {:error, :unavailable}, next}
+    end
+  end
+  def handle_call({:process_reject, _}, _, s), do: {:reply, {:error, :denied}, s}
+
+  defp reject_process(s, ticket) do
+    with {:ok, cursor} <- commit_events(s, ticket, [%{"gap" => "incomplete"}], "source_utc"),
+      do: {:rejected, cursor}
+  end
+
   @impl true
   def handle_cast({:process_release, ref, pid}, %{claim: %{ref: ref, owner: pid}} = s),
     do: {:noreply, release_claim(s)}
 
-  def handle_cast({:process_reject, ref, pid}, %{claim: %{ref: ref, owner: pid}} = s) do
-    next = release_claim(s)
-    status(next, :rejected)
-    {:noreply, next}
-  end
   def handle_cast(_, s), do: {:noreply, s}
 
   defp release_claim(%{claim: claim} = s) do

@@ -13,7 +13,7 @@ defmodule NookDesktop.JarvisConfig do
       else: {:error, :invalid_local_models}
   end
 
-  def routes(names, qualified_models \\ []) do
+  def routes(names, structured_models \\ []) do
     names
     |> Enum.with_index(1)
     |> Enum.map(fn {model, index} ->
@@ -30,8 +30,9 @@ defmodule NookDesktop.JarvisConfig do
         client: client,
         destination: @endpoint,
         account: "local",
+        # Static local route authorization, not a successful inference probe.
         qualified?: true,
-        structured?: model in qualified_models
+        structured?: model in structured_models
       )
     end)
   end

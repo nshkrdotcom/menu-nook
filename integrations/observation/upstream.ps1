@@ -64,20 +64,13 @@ function Write-NookCollectorConfig($Plan,[string]$Path) {
         $roots += $root
     }
     $w = $win[0].target
-    $pathPattern = '[/\\](?P<boot>[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})_(?P<pid>[0-9]+)_(?P<mnt>[0-9]+)[/\\]events(?:-[^/\\]+)?\.jsonl$'
     $receivers = @{
         'windows_event_log/sysmon' = (New-NookWindowsReceiver 'Microsoft-Windows-Sysmon/Operational' @(1,5) 'User' $w.account $Plan.cutoff)
         'windows_event_log/exit' = (New-NookWindowsReceiver 'Security' @(4689) 'SubjectUserSid' $w.sid $Plan.cutoff)
         'filelog/tetragon' = @{
-            include=@(([string]$Plan.spool).Replace('\','/') + '/*/events*.jsonl');start_at='beginning';storage='file_storage';include_file_path=$true;poll_interval='250ms';max_log_size='16KiB';retry_on_failure=@{enabled=$true;max_elapsed_time='0s'}
+            include=@(([string]$Plan.spool).Replace('\','/') + '/events*.jsonl');start_at='beginning';storage='file_storage';include_file_path=$false;include_file_name=$false;poll_interval='250ms';max_log_size='16KiB';retry_on_failure=@{enabled=$true;max_elapsed_time='0s'}
             operators=@(
-                @{type='regex_parser';parse_from='attributes["log.file.path"]';regex=$pathPattern;on_error='drop'},
-                @{type='move';from='attributes.boot';to='resource["jarvis.boot_id"]'},
-                @{type='move';from='attributes.pid';to='resource["jarvis.pid_namespace"]'},
-                @{type='move';from='attributes.mnt';to='resource["jarvis.mount_namespace"]'},
                 @{type='add';field='resource["jarvis.distribution"]';value=$linux[0].target.distribution},
-                @{type='remove';field='attributes["log.file.path"]'},
-                @{type='remove';field='attributes["log.file.name"]'},
                 @{type='json_parser';on_error='drop';parse_to='body';parse_ints=$true}
             )
         }
@@ -95,7 +88,7 @@ function Write-NookCollectorConfig($Plan,[string]$Path) {
         $exports[$exp]=@{
             logs_endpoint=('http://127.0.0.1:47291/jarvis/otlp/'+$id+'/v1/logs');encoding='json';compression='none';headers=@{Authorization=('Bearer '+$key)};timeout='10s'
             retry_on_failure=@{enabled=$true;initial_interval='1s';max_interval='15s';max_elapsed_time='0s'}
-            sending_queue=@{enabled=$true;storage='file_storage';queue_size=8192;num_consumers=1;block_on_overflow=$true;batch=@{sizer='items';min_size=8;max_size=16;flush_timeout='200ms'}}
+            sending_queue=@{enabled=$true;storage='file_storage';queue_size=8192;num_consumers=1;block_on_overflow=$true;batch=@{sizer='items';min_size=4;max_size=4;flush_timeout='200ms'}}
         }
         if ($source.kind -ceq 'windows-processes') {
             $pipelines['logs/'+$id]=@{receivers=@('windows_event_log/sysmon','windows_event_log/exit');processors=@('transform/windows_arguments');exporters=@($exp)}

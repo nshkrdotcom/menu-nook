@@ -29,7 +29,7 @@ defmodule NookDesktop.JarvisHost.SourceManager do
        controller: nil,
        controller_ref: nil,
        retry: %{},
-       halted: MapSet.new()
+       halted: %{}
      }}
   end
 
@@ -119,10 +119,10 @@ defmodule NookDesktop.JarvisHost.SourceManager do
     case Enum.find(s.workers, fn {_, w} -> w.ref == ref and w.pid == pid end) do
       {key, _} ->
         next = %{s | workers: Map.delete(s.workers, key)}
-        if reason == {:shutdown, :capacity} do
-          {:noreply, %{next | halted: MapSet.put(next.halted, key)}}
-        else
-          {:noreply, retry(key, next)}
+        case reason do
+          {:shutdown, state} when state in [:capacity, :integrity] ->
+            {:noreply, %{next | halted: Map.put(next.halted, key, state)}}
+          _ -> {:noreply, retry(key, next)}
         end
 
       _ ->
@@ -145,13 +145,13 @@ defmodule NookDesktop.JarvisHost.SourceManager do
 
     Enum.each(s.retry, fn {_, timer} -> Process.cancel_timer(timer) end)
     if s.controller_ref, do: Process.demonitor(s.controller_ref, [:flush])
-    %{s | workers: %{}, gate: nil, controller: nil, controller_ref: nil, retry: %{}, halted: MapSet.new()}
+    %{s | workers: %{}, gate: nil, controller: nil, controller_ref: nil, retry: %{}, halted: %{}}
   end
 
   defp pending_status(s, key) do
     cond do
       is_nil(s.gate) -> :closed
-      MapSet.member?(s.halted, key) -> :capacity
+      Map.has_key?(s.halted, key) -> s.halted[key]
       Map.has_key?(s.retry, key) -> :unavailable
       true -> :pending
     end

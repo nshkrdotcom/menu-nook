@@ -68,7 +68,7 @@ static BOOL profile_check(const WCHAR *dir)
 {
     WCHAR path[MAX_PATH], full[MAX_PATH];
     const WCHAR *files[] = {L"profile.json", L"native-collection.json", L"guest-collection.paused", L"jarvis.sqlite3", L"jarvis.sqlite3-wal",
-        L"jarvis.sqlite3-shm", L"jarvis.sqlite3-journal", L"journal-profile.json", L"identity.key", L"backup.json", L"settings.json", L"locators.json", L"guard.json", L"profile.lock", L"hindsight.key"};
+        L"jarvis.sqlite3-shm", L"jarvis.sqlite3-journal", L"journal-profile.json", L"identity.key", L"backup.json", L"settings.json", L"locators.json", L"guard.json", L"profile.lock"};
     if (!ordinary_path(dir, TRUE, path) || !private_acl(path)) return FALSE;
     for (unsigned i = 0; i < ARRAYSIZE(files); ++i) {
         if (FAILED(StringCchPrintfW(full, MAX_PATH, L"%s\\%s", path, files[i]))) return FALSE;
@@ -124,7 +124,6 @@ static BOOL private_target(const WCHAR *dir, const WCHAR *selector, WCHAR path[M
     else if (!wcscmp(selector, L"identity")) name = L"identity.key";
     else if (!wcscmp(selector, L"guard")) name = L"guard.json";
     else if (!wcscmp(selector, L"profile")) name = L"profile.json";
-    else if (!wcscmp(selector, L"memory-key")) name = L"hindsight.key";
     else if (wcslen(selector) == 44 && !wcsncmp(selector, L"publication-", 12) && wcsspn(selector + 12, L"0123456789abcdef") == 32) {
         if (FAILED(StringCchPrintfW(candidate, MAX_PATH, L"%s\\delivery", root)) ||
             !ordinary_path(candidate, TRUE, folder) || !private_acl(folder)) return FALSE;
@@ -167,7 +166,7 @@ static int read_private(const WCHAR *dir, const WCHAR *selector)
 static int write_private(const WCHAR *dir, const WCHAR *selector)
 {
     WCHAR path[MAX_PATH], temp[MAX_PATH], checked[MAX_PATH];
-    if (!private_target(dir, selector, path) || !wcscmp(selector, L"profile") || !wcscmp(selector, L"memory-key") ||
+    if (!private_target(dir, selector, path) || !wcscmp(selector, L"profile") ||
         FAILED(StringCchPrintfW(temp, MAX_PATH, L"%s.pending", path))) return 1;
     DWORD attr = GetFileAttributesW(path);
     if (attr != INVALID_FILE_ATTRIBUTES) {

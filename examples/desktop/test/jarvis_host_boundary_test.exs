@@ -18,33 +18,6 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     assert {:error, :unauthenticated} = H.Session.get(session, first.token)
   end
 
-  test "evidence coverage reports truncated search and omitted memory segments" do
-    alias NookDesktop.JarvisHost.TaskReview
-
-    answer = %{
-      lexical_coverage: :limited,
-      memory: :partial,
-      memory_coverage: %{eligible: 6, queried: 4, matched: 3, failed: 1, skipped: 2}
-    }
-
-    html = IO.iodata_to_binary(TaskReview.coverage(answer))
-    assert html =~ "Local results are limited"
-    assert html =~ "4 of 6 eligible segments"
-    assert html =~ "3 returned source references"
-    assert TaskReview.discovery(:owner_link) =~ "linked by you"
-    assert TaskReview.discovery(:semantic_candidate) =~ "memory search"
-    assert html =~ "1 failed. 2 skipped"
-    assert html =~ "complete source references"
-
-    refute IO.iodata_to_binary(TaskReview.coverage(%{answer | memory: :available})) =~
-             "Memory coverage is partial"
-
-    unavailable = %{lexical_coverage: :clock_uncertain, memory_coverage: nil}
-    html = IO.iodata_to_binary(TaskReview.coverage(unavailable))
-    assert html =~ "expiry clock"
-    refute html =~ "Memory search"
-  end
-
   test "task review bounds distinguish effective time from what was known" do
     alias NookDesktop.JarvisHost.TaskReview
 
@@ -75,8 +48,8 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
 
     view = %{
       measured: %{
-        "kind" => "desktop.accessibility",
-        "fields" => %{"role" => "queue_ack"},
+        "kind" => "filesystem.events",
+        "fields" => %{"operation" => "modify"},
         "occurred_us" => 123
       },
       measured_through: 5,
@@ -97,7 +70,7 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     }
 
     html = IO.iodata_to_binary([TaskReview.measurement(view), TaskReview.title(task)])
-    assert html =~ "Control reported queued"
+    assert html =~ "modify"
     assert html =~ "1970-01-01T00:00:00.000123Z"
     assert html =~ "2 observations pending"
     assert html =~ "last interpretation attempt failed for 1 observation"
@@ -110,48 +83,6 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     assert TaskReview.guidance(:check_queue) =~ "before retrying"
     assert TaskReview.guidance(:review_resource) =~ "passage you linked"
     refute TaskReview.guidance(:insufficient) =~ "before retrying"
-  end
-
-  test "a revision compares only complete cited buffers of the same document in time order" do
-    alias NookDesktop.JarvisHost.TaskReview
-
-    editor = fn id, time, bytes ->
-      %{
-        id: id,
-        occurred_us: time,
-        bytes: bytes,
-        extent: [0, byte_size(bytes)],
-        full_bytes: byte_size(bytes),
-        resource: "document",
-        kind: "editor.change",
-        fidelity: "source_text",
-        part: "text"
-      }
-    end
-
-    first = editor.("a", 1, "Keep cafÃ© old")
-    last = editor.("b", 2, "Keep cafÃ© <new>")
-
-    render = fn prior, revision ->
-      claim = %{
-        field: "activity",
-        value: %{"value" => "Review", "revision" => "r2"},
-        excerpts: [last, prior]
-      }
-
-      IO.iodata_to_binary(
-        TaskReview.resumption(%{revision: revision, claims: [claim], guidance: :insufficient})
-      )
-    end
-
-    html = render.(first, "r2")
-    assert html =~ "<del>old</del>"
-    assert html =~ "<ins>&lt;new&gt;</ins>"
-    refute html =~ "<new>"
-    refute render.(%{first | resource: "other"}, "r2") =~ "<ins>"
-    refute render.(%{first | full_bytes: 9000}, "r2") =~ "<ins>"
-    refute render.(%{first | occurred_us: 2}, "r2") =~ "<ins>"
-    refute render.(first, "r3") =~ "<ins>"
   end
 
   test "task review distinguishes owner declarations and escapes interpreted content" do

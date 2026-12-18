@@ -51,18 +51,17 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
 
   defp intelligence_card(status) do
     interpretation = Map.get(status, :interpret)
-    memory = Map.get(status, :memory)
 
     {label, note} =
-      if interpretation == false and memory == false do
-        {"Recorder mode", "AI interpretation and local memory are off. Jarvis is not yet a personal assistant."}
+      if interpretation == false do
+        {"Recorder mode", "AI interpretation is off. Jarvis is not yet a personal assistant."}
       else
         {"Limited understanding", "Configuration alone does not establish that Jarvis can understand or answer questions about your work."}
       end
 
     ["<section class='overview-card'><h2>Assistant</h2>", state(label, "neutral"),
      "<p>", e(note), "</p><p class='muted'>Interpretation: ", e(flag(interpretation)),
-     " &middot; Local memory: ", e(flag(memory)), "</p></section>"]
+     "</p></section>"]
   end
 
   defp flag(true), do: "Enabled"

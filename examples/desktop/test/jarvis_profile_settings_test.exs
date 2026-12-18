@@ -2,14 +2,13 @@ defmodule NookDesktop.JarvisProfileSettingsTest do
   use ExUnit.Case, async: true
   alias NookDesktop.JarvisHost.JournalProfile
 
-  test "estimated growth distinguishes holding period from byte pressure" do
+  test "estimated growth reports byte pressure" do
     alias NookDesktop.JarvisHost.ProfileStorage
     assert ProfileStorage.forecast(:unknown) =~ "unknown"
-    estimate = %{bytes_per_hour: 2048, seconds_to_cap: 7200, limiting: :time}
+    estimate = %{bytes_per_hour: 2048, seconds_to_cap: 7200, limiting: :capacity}
     report = ProfileStorage.forecast(estimate)
     assert report =~ "2048 net bytes per recording hour"
     assert report =~ "2 h"
-    assert report =~ "retention period is shorter"
     soon = ProfileStorage.forecast(%{estimate | seconds_to_cap: 59, limiting: :capacity})
     assert soon =~ "less than a minute"
     refute soon =~ "shorter"
@@ -23,30 +22,19 @@ defmodule NookDesktop.JarvisProfileSettingsTest do
 
     for value <- [nil, [], "0", "-1", "123ms", "999999999999999999"] do
       assert {:error, :invalid_settings} =
-               ProfileStorage.parse(Map.put(params, "clock_jump_tolerance_us", value))
+               ProfileStorage.parse(Map.put(params, "metadata_bytes", value))
     end
-  end
-
-  test "the selected clock tolerance applies both at approval and later samples" do
-    alias NookDesktop.JarvisHost.ExpiryClock
-    preview = ExpiryClock.preview(10, 100, 5)
-    assert {:error, :clock_uncertain} = ExpiryClock.confirm(preview, 1_000_102, 6, 1_000_000)
-    assert {:ok, anchor} = ExpiryClock.confirm(preview, 1_000_101, 6, 1_000_000)
-    assert {:ok, 1_000_102} = ExpiryClock.effective(anchor, 10, 0, 1_000_102, 7)
-    assert {:ok, 1_000_102} = ExpiryClock.effective(anchor, 10, 1_000_102, 103, 8)
-    assert {:ok, 1_000_105} = ExpiryClock.effective(anchor, 1_000_105, 0, 103, 8)
-    assert {:ok, 103} = ExpiryClock.effective(anchor, 10, 0, 99, 8)
-    assert {:error, :clock_uncertain} = ExpiryClock.effective(anchor, 10, 1_000_102, 1_000_104, 8)
   end
 
   test "source purposes remain explicit and no native source is implicit" do
     id = String.duplicate("a", 32)
     selection = %{"kind" => "ubuntu-files", "id" => id, "binding" => id,
       "target" => %{"environment" => "wsl", "distribution" => "fixture", "root" => "/home/fixture/project"}}
-    config = %{dir: "/fixture", helper: nil, model: nil, models: [], qualified_models: []}
+    config = %{dir: "/fixture", helper: nil, model: nil, models: [], structured_models: []}
     profile = JournalProfile.configured(config, %{"continuous_sources" => [selection]})
     key = {"desktop", id, "ubuntu-files"}
     assert Map.keys(profile.sources) == [key]
+    assert profile.context_route == nil
     refute profile.live_grants[key].interpret_granted
     refute profile.live_grants[key].saved_read
     assert_raise MatchError, fn -> JournalProfile.configured(config, %{}) end

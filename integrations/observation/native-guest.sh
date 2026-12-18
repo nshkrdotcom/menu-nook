@@ -223,14 +223,10 @@ run)
     echo "$expected  $profile" | sha256sum -c --status || fail 'profile changed; reprovision explicitly'
     boot=$(cat /proc/sys/kernel/random/boot_id); pid=$(stat -Lc %i /proc/self/ns/pid); mnt=$(stat -Lc %i /proc/self/ns/mnt)
     [[ $boot =~ ^[a-f0-9-]{36}$ && $pid =~ ^[0-9]+$ && $mnt =~ ^[0-9]+$ ]] || fail 'namespace identity unavailable'
-    dest="$spool/${boot}_${pid}_${mnt}"
-    if [[ ! -d $dest ]]; then
-        count=$(find "$spool" -mindepth 1 -maxdepth 1 -type d | wc -l)
-        [[ $count -lt 8 ]] || fail 'export epoch capacity reached'
-        mkdir -- "$dest"
-    fi
-    [[ ! -L $dest ]] || fail 'linked export directory'
-    for f in "$dest"/events*.jsonl; do [[ ! -L $f ]] || fail 'linked export file'; done
+    # Tetragon's own exported node name carries the epoch, independently of
+    # its rotating file path. Rotation is now shared across all guest boots.
+    export HUBBLE_NODE_NAME="${boot}_${pid}_${mnt}"
+    for f in "$spool"/events*.jsonl; do [[ ! -L $f ]] || fail 'linked export file'; done
     # JSON/CEL literals are composed only from root-validated ASCII paths and numeric IDs.
     allow=; masks=
     fields='process.exec_id,process.parent_exec_id,process.pid,process.uid,process.binary,process.cwd,process.ns.pid.inum,process.ns.mnt.inum,parent.exec_id'
@@ -252,7 +248,7 @@ run)
     exec "$exe" --bpf-lib "$library" --bpf-dir jarvis-native-process \
       --server-address= --health-server-address= --metrics-server= --gops-address= --pprof-address= \
       --enable-process-environment-variables=false --enable-process-ns=true --enable-k8s-api=false --enable-cri=false \
-      --export-filename "$dest/events.jsonl" --export-file-max-size-mb=8 --export-file-max-backups=3 \
+      --export-filename "$spool/events.jsonl" --export-file-max-size-mb=8 --export-file-max-backups=31 \
       --export-allowlist "$allow" --export-denylist= --field-filters "$masks" ;;
 remove)
     remove_files

@@ -29,7 +29,7 @@ defmodule NookDesktop.JarvisHost.Collection do
     {:reply, Map.merge(health, %{host_paused: paused, transport_paused: not armed,
       live: armed, sources: sources, pause_intent: s.intent, guest_state: s.guest,
       maintenance_ready: ready, recovery_required: s.recovery,
-      coverage: :best_effort, interpret: not is_nil(s.config[:context_route]), memory: not is_nil(s.config[:memory])}), s}
+      coverage: :best_effort, interpret: not is_nil(s.config[:context_route])}), s}
   end
 
   def handle_call(:pause, _, s) do

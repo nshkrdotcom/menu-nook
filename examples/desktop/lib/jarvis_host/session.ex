@@ -14,19 +14,13 @@ defmodule NookDesktop.JarvisHost.Session do
 
   def open(server \\ __MODULE__), do: GenServer.call(server, :open)
 
+  def get(server \\ __MODULE__, token), do: GenServer.call(server, {:get, token})
+
   def correct_task(token, scope, task, revision, correction),
     do:
       GenServer.call(
         __MODULE__,
         {:view, token, {:correct_task, scope, task, revision, correction}}
-      )
-
-  def select_memory(token, scope, task, revision, claim),
-    do:
-      GenServer.call(
-        __MODULE__,
-        {:view, token, {:select_memory, scope, task, revision, claim}},
-        15_000
       )
 
   def resume_task(token, scope, task, cut, until_us),
@@ -42,9 +36,6 @@ defmodule NookDesktop.JarvisHost.Session do
 
   def synthesize_answer(token, scope, question),
     do: GenServer.call(__MODULE__, {:view, token, {:synthesize_answer, scope, question}}, 35_000)
-
-  def semantic_answer(token, scope, question),
-    do: GenServer.call(__MODULE__, {:view, token, {:semantic_answer, scope, question}}, 15_000)
 
   def collection(token, scope),
     do: GenServer.call(__MODULE__, {:view, token, {:collection, scope}}, 15_000)
@@ -85,13 +76,6 @@ defmodule NookDesktop.JarvisHost.Session do
   def restore_confirm(token, id),
     do: GenServer.call(__MODULE__, {:restore_confirm, token, id}, 245_000)
 
-  def clock_preview(token), do: GenServer.call(__MODULE__, {:clock_preview, token}, 15_000)
-
-  def clock_confirm(token, id),
-    do: GenServer.call(__MODULE__, {:clock_confirm, token, id}, 15_000)
-
-  def get(server \\ __MODULE__, token), do: GenServer.call(server, {:get, token})
-
   @impl true
   def init(opts) do
     Process.flag(:sensitive, true)
@@ -117,7 +101,7 @@ defmodule NookDesktop.JarvisHost.Session do
     end)
 
     %{s | session: nil, requests: %{}}
-    |> Map.drop([:clock_id, :forget_id, :restore_id, :retire_id, :limits_id])
+    |> Map.drop([:forget_id, :restore_id, :retire_id, :limits_id])
     |> schedule_expiry()
   end
 
@@ -284,12 +268,6 @@ defmodule NookDesktop.JarvisHost.Session do
 
   def handle_call({:restore_confirm, token, id}, from, s),
     do: maintenance_request(s, from, token, {:restore_confirm, id}, :restore_id, true, 240_000)
-
-  def handle_call({:clock_preview, token}, from, s),
-    do: maintenance_request(s, from, token, :clock_preview, :clock_id, false, 10_000)
-
-  def handle_call({:clock_confirm, token, id}, from, s),
-    do: maintenance_request(s, from, token, {:clock_confirm, id}, :clock_id, true, 10_000)
 
   def handle_call({:get, token}, _, s) do
     s = expire(s)

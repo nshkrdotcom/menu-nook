@@ -77,8 +77,7 @@ defmodule NookDesktop.JarvisHost.NativeProcessIngress do
           {:ok, body, conn} when byte_size(body) == length ->
             case GenServer.call(pid, {:process_deliver, ref, body}, 6_000) do
               :committed -> respond(conn, 200)
-              {:error, reason} when reason in [:invalid_process_payload, :invalid_page, :invalid_event, :invalid_item, :invalid_gap, :identity_conflict] ->
-                respond(conn, 400)
+              :rejected -> respond(conn, 400)
               _ -> respond(conn, 503)
             end
           {:ok, body, conn} when byte_size(body) > max -> reject_body(conn, pid, ref, 413)
@@ -104,8 +103,10 @@ defmodule NookDesktop.JarvisHost.NativeProcessIngress do
   end
 
   defp reject_body(conn, pid, ref, status) do
-    GenServer.cast(pid, {:process_reject, ref, self()})
-    respond(conn, status)
+    case GenServer.call(pid, {:process_reject, ref}, 6_000) do
+      :rejected -> respond(conn, status)
+      _ -> respond(conn, 503)
+    end
   end
 
   defp release_input(gate, ticket) do

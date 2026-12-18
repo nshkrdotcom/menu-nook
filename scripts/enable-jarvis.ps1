@@ -5,9 +5,6 @@ param(
     [string]$SourcePurposes,
     [string]$ContinuousSources,
     [string]$ContextModelDigest,
-    [string]$HindsightImageDigest,
-    [string]$HindsightOpenApiDigest,
-    [string]$HindsightKeyFile,
     [switch]$StructuredReviewQualified
 )
 $ErrorActionPreference = 'Stop'
@@ -31,17 +28,11 @@ if ($Model) {
 }
 if ($StructuredReviewQualified -and $names.Count -ne 1) { throw 'Qualification requires exactly one individually tested local model.' }
 if ($ContextModelDigest -and (!$StructuredReviewQualified -or $ContextModelDigest -cnotmatch '^[0-9a-f]{64}$')) { throw 'Context interpretation requires a qualified exact model and its SHA-256 digest.' }
-$memory = $null
-if ($HindsightImageDigest -or $HindsightOpenApiDigest -or $HindsightKeyFile) {
-    if ($HindsightImageDigest -cnotmatch '^[0-9a-f]{64}$' -or $HindsightOpenApiDigest -cnotmatch '^[0-9a-f]{64}$' -or !$HindsightKeyFile) { throw 'Select the qualified Hindsight image, OpenAPI digest and key file together.' }
-    $memory = @{ image = $HindsightImageDigest; openapi = $HindsightOpenApiDigest }
-}
 $options = @{
     Model = $Model
     SourcePurposes = $SourcePurposes
     ContinuousSources = $ContinuousSources
     ContextModelDigest = $ContextModelDigest
-    Hindsight = $memory
     StructuredReview = [bool]$StructuredReviewQualified
 }
 $config = & (Join-Path $PSScriptRoot '..\examples\desktop\scripts\jarvis-profile.ps1') @options
@@ -87,18 +78,12 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
 } else {
     [void][IO.FileSystemAclExtensions]::CreateDirectory($acl, $guardDir)
 }
-foreach ($name in @('settings','delivery','jobs','backups')) {
+foreach ($name in @('settings','delivery','backups')) {
     $child = Join-Path $dir $name
     if (Test-Path -LiteralPath $child) { throw 'Unexpected existing private directory.' }
     [void][IO.Directory]::CreateDirectory($child)
 }
 $configPath = Join-Path $dir 'profile.json'
-if ($memory) {
-    $key = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $HindsightKeyFile).Path)
-    if ($key -cnotmatch '^[A-Za-z0-9_.-]{32,256}$') { throw 'Invalid dedicated Hindsight credential.' }
-    [IO.File]::WriteAllText((Join-Path $dir 'hindsight.key'), $key, [Text.UTF8Encoding]::new($false))
-    $key = $null
-}
 [IO.File]::WriteAllText($configPath, $config, [Text.UTF8Encoding]::new($false))
 $check = Start-Process -FilePath $ProfileHelper -ArgumentList @('--profile-check', ('"{0}"' -f $dir)) -Wait -PassThru -WindowStyle Hidden
 if ($check.ExitCode -ne 0) { throw 'Configuration created but native validation failed. Keep the profile stopped.' }

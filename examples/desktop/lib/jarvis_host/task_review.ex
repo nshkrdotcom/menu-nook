@@ -43,26 +43,13 @@ defmodule NookDesktop.JarvisHost.TaskReview do
     end
   end
 
-  def discovery(:owner_link), do: "Passage linked by you to the recalled task"
-  def discovery(:semantic_candidate), do: "Found by memory search"
   def discovery(:lexical), do: "Found by local text search"
 
   def coverage(answer) do
     [
       "<p>",
       lexical_summary(answer.lexical_coverage),
-      "</p>",
-      memory_summary(answer.memory_coverage),
-      case answer[:memory] do
-        :unavailable ->
-          "<p>Memory search is unavailable. Showing local search results only.</p>"
-
-        :partial ->
-          "<p>Memory coverage is partial. Only results with complete source references are shown. Local search is still available.</p>"
-
-        _ ->
-          []
-      end
+      "</p>"
     ]
   end
 
@@ -72,35 +59,7 @@ defmodule NookDesktop.JarvisHost.TaskReview do
   defp lexical_summary(:limited),
     do: "Local results are limited. Narrow the search to see other matches."
 
-  defp lexical_summary(:clock_uncertain),
-    do: "Time-limited evidence is unavailable until the expiry clock is confirmed."
-
-  defp memory_summary(nil), do: []
-
-  defp memory_summary(%{
-         eligible: total,
-         queried: queried,
-         matched: matched,
-         failed: failed,
-         skipped: skipped
-       }) do
-    [
-      "<p>Memory search attempted ",
-      escape(to_string(queried)),
-      " of ",
-      escape(to_string(total)),
-      " eligible segments. ",
-      escape(to_string(matched)),
-      " returned source references. ",
-      escape(to_string(failed)),
-      " failed. ",
-      escape(to_string(skipped)),
-      " skipped.</p>"
-    ]
-  end
-
   def measurement(%{measured: nil}), do: waiting_for_work()
-  def measurement(%{measured: %{"kind" => "desktop.lifecycle"}}), do: waiting_for_work()
 
   def measurement(view) do
     [
@@ -119,17 +78,11 @@ defmodule NookDesktop.JarvisHost.TaskReview do
   end
 
   defp waiting_for_work do
-    "<h2>Current work</h2><p>No work action recorded yet. Window switches alone don’t identify a task.</p>"
+    "<h2>Current work</h2><p>No work action recorded yet. Source observations alone do not establish task completion.</p>"
   end
 
   defp observation(%{"kind" => kind, "occurred_us" => us} = measured) do
-    label =
-      case get_in(measured, ["fields", "role"]) do
-        "invoke" -> "Control invoked"
-        "blocker" -> "Control reported a blocker"
-        "queue_ack" -> "Control reported queued"
-        _ -> escape(kind)
-      end
+    label = escape(get_in(measured, ["fields", "operation"]) || kind)
 
     ["<p>", label, " &middot; ", time(us), "</p>"]
   end
@@ -215,7 +168,6 @@ defmodule NookDesktop.JarvisHost.TaskReview do
       "<h2>Where to resume</h2>",
       guidance(next),
       "<h2>What changed in this revision</h2>",
-      Enum.find_value(latest, [], &editor_change(&1.excerpts)),
       if(latest == [],
         do: "<p>No current claim comes from this revision.</p>",
         else: claims(latest)
@@ -226,54 +178,6 @@ defmodule NookDesktop.JarvisHost.TaskReview do
       )
     ]
   end
-
-  # Compare the two cited buffers, never a truncated excerpt or a
-  # different document. Citation order need not be chronological.
-  defp editor_change([%{resource: key} = a, %{resource: key} = b]) do
-    if complete_buffer?(a) and complete_buffer?(b) and a.occurred_us != b.occurred_us and
-         a.bytes != b.bytes do
-      {old, new} = if a.occurred_us < b.occurred_us, do: {a, b}, else: {b, a}
-
-      [
-        "<h3>Observed editor changes</h3><p>",
-        time(old.occurred_us),
-        " to ",
-        time(new.occurred_us),
-        ". Removed text is struck through. Added text is underlined.</p><pre>",
-        Enum.map(buffer_diff(old.bytes, new.bytes), &render_change/1),
-        "</pre>"
-      ]
-    end
-  end
-
-  defp editor_change(_), do: nil
-
-  defp complete_buffer?(%{
-         kind: "editor.change",
-         part: "text",
-         fidelity: "source_text",
-         full_bytes: size,
-         extent: [0, size],
-         bytes: bytes
-       }),
-       do: size == byte_size(bytes)
-
-  defp complete_buffer?(_), do: false
-
-  defp buffer_diff(old, new) do
-    split = fn text -> String.split(text, ~r/(\s+)/u, include_captures: true, trim: true) end
-    a = split.(old)
-    b = split.(new)
-
-    # Bound quadratic work on dense text. Fall back to whole-buffer replacement.
-    if length(a) + length(b) <= 512,
-      do: List.myers_difference(a, b),
-      else: [del: [old], ins: [new]]
-  end
-
-  defp render_change({:eq, words}), do: escape(Enum.join(words))
-  defp render_change({:del, words}), do: ["<del>", escape(Enum.join(words)), "</del>"]
-  defp render_change({:ins, words}), do: ["<ins>", escape(Enum.join(words)), "</ins>"]
 
   def claims(items) do
     Enum.map(items, fn %{field: field, value: value} = claim ->

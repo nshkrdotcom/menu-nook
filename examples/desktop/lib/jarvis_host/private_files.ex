@@ -11,7 +11,7 @@ defmodule NookDesktop.JarvisHost.PrivateFiles do
 
   def write(config, root, selector, bytes)
       when is_binary(bytes) and byte_size(bytes) in 1..@max and
-             selector not in ["profile", "memory-key"] do
+             selector != "profile" do
     with {:ok, _} <- path(root, selector) do
       publish_windows(config, root, selector, bytes)
     end
@@ -47,10 +47,6 @@ defmodule NookDesktop.JarvisHost.PrivateFiles do
 
   defp file_name("profile") do
     "profile.json"
-  end
-
-  defp file_name("memory-key") do
-    "hindsight.key"
   end
 
   defp file_name("publication-" <> id) do

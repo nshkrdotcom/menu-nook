@@ -12,8 +12,8 @@ defmodule NookDesktop.JarvisHost.NativeProcess do
   @system_names ~w(Channel Computer EventID EventRecordID)
 
   # The bearer and exact selection are supplied by the host, not the telemetry.
-  # Namespace/boot resource attributes must be set by that distro's managed
-  # exporter; native event inodes must independently agree with them.
+  # Tetragon exports the boot/namespace identity in its native node_name.
+  # Native process namespace inodes must independently agree with it.
   def decode(bytes, selection, limit) when is_binary(bytes) and byte_size(bytes) in 1..@max_bytes do
     with {:ok, %{"resourceLogs" => resources}} when is_list(resources) <- JSON.decode(bytes),
          {:ok, records} <- records(resources, limit) do
@@ -218,10 +218,10 @@ defmodule NookDesktop.JarvisHost.NativeProcess do
   defp linux(%{"target" => target} = selection, record, attrs) do
     with %{"stringValue" => distro} <- attrs["jarvis.distribution"],
          true <- distro == target["distribution"],
-         %{"stringValue" => boot} <- attrs["jarvis.boot_id"],
-         true <- is_binary(boot) and Regex.match?(~r/\A[0-9a-f-]{36}\z/, boot),
-         pid_ns when is_integer(pid_ns) and pid_ns > 0 <- attribute_uint(attrs["jarvis.pid_namespace"]),
-         mnt_ns when is_integer(mnt_ns) and mnt_ns > 0 <- attribute_uint(attrs["jarvis.mount_namespace"]),
+         node when is_binary(node) and byte_size(node) <= 64 <- record["node_name"],
+         [_, boot, pid_text, mnt_text] <- Regex.run(~r/\A([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})_([0-9]+)_([0-9]+)\z/, node),
+         pid_ns when is_integer(pid_ns) and pid_ns > 0 <- uint(pid_text, 4_294_967_295),
+         mnt_ns when is_integer(mnt_ns) and mnt_ns > 0 <- uint(mnt_text, 4_294_967_295),
          {:ok, time} <- utc(record["time"]),
          {:ok, op, payload} <- linux_payload(record),
          %{"process" => p} <- payload,
@@ -334,9 +334,6 @@ defmodule NookDesktop.JarvisHost.NativeProcess do
       do: Map.put(fields, "directory", path), else: fields
   end
 
-  defp attribute_uint(%{"intValue" => n}), do: uint(n, 4_294_967_295)
-  defp attribute_uint(%{"stringValue" => n}), do: uint(n, 4_294_967_295)
-  defp attribute_uint(_), do: nil
   defp uint(value, max) when is_integer(value) and value >= 0 and value <= max, do: value
   defp uint(value, max) when is_binary(value) and byte_size(value) in 1..20 do
     case Regex.run(~r/\A(0[xX])?([0-9a-fA-F]+)\z/, value) do
