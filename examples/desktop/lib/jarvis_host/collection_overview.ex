@@ -7,11 +7,11 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
     {"Ubuntu processes", ~w(ubuntu-processes),
      "Native executions and exits in the selected Ubuntu roots. No shell built-ins, arguments or output."},
     {"Windows processes", ~w(windows-processes),
-     "Account-scoped native executions and termination observations. Project context when available; no raw arguments in Jarvis."},
+     "Account-scoped native executions and termination observations. Project context when available. Sysmon and Windows auditing continue independently of Jarvis maintenance; raw command lines can remain in native Windows logs."},
     {"Chrome", ~w(chrome-navigation chrome-interaction chrome-document),
      "Only selected, armed Chrome tabs and approved sites. Not your full browsing history."},
-    {"Documents and Explorer", ~w(notepad explorer file-revisions),
-     "Selected document text, folder selections and bounded text revisions. Not all open documents."},
+    {"Documents", ~w(notepad file-revisions),
+     "Selected document text and bounded text revisions. Not all open documents."},
     {"Git and development tools", ~w(git agents runs gh),
      "Git status and instrumented tool activity. Not complete diffs, conversations or command history."}
   ]
@@ -226,7 +226,6 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
   defp source_label("chrome-interaction"), do: "Chrome interactions"
   defp source_label("chrome-document"), do: "Chrome document text"
   defp source_label("notepad"), do: "Notepad"
-  defp source_label("explorer"), do: "File Explorer"
   defp source_label("file-revisions"), do: "Text revisions"
   defp source_label("git"), do: "Git status"
   defp source_label("gh"), do: "GitHub CLI"

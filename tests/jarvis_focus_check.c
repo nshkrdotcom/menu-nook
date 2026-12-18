@@ -197,6 +197,10 @@ static int check_automation(HWND window)
         5, 5, 100, 25, window, NULL, GetModuleHandleW(NULL), NULL);
     if (!button || !fixture_attach(button, command_kind)) return 25;
     watch = (ActivityWindow){window, GetCurrentProcessId(), 7};
+    ActivityWindow invalid = watch;
+    invalid.process = 0;
+    if (!jarvis_uia_target_allowed(&watch) || jarvis_uia_target_allowed(&invalid) ||
+        jarvis_selected_window(L"explorer", NULL) != 1) return 40;
     fixture.epoch = watch.epoch;
     fixture.verb = OBS_LIVE;
     if (!random_hex(fixture_key, 32) || !random_hex(fixture.boot, 16)) return 32;

@@ -1,9 +1,11 @@
 # Greenfield owner provisioning. A reset is destructive to Jarvis data only.
 [CmdletBinding()]
 param([switch]$ResetRecorder,
+    [switch]$EnableAccountProcessAudit,
     [string]$WindowsRoot = 'C:\Users\Home\projects',
     [string]$Distribution = 'ubuntu26-dev')
 $ErrorActionPreference = 'Stop'
+if (!$EnableAccountProcessAudit) { throw 'Explicit -EnableAccountProcessAudit required for native Windows process services.' }
 $repo = Split-Path $PSScriptRoot
 . (Join-Path $PSScriptRoot 'nook-lifecycle.ps1')
 $release = Get-NookPairedRelease $repo
@@ -58,6 +60,13 @@ foreach ($path in $linuxRoots + $linuxGit) {
         $sources += New-Source 'git' @{environment='wsl';distribution=$Distribution;root=$path}
     }
 }
+$owner = [Security.Principal.WindowsIdentity]::GetCurrent()
+$uid = & wsl.exe -d $Distribution --exec id -u
+if ($LASTEXITCODE -ne 0 -or $uid -notmatch '^[1-9][0-9]*$') { throw 'Cannot identify selected WSL owner UID.' }
+$sources += New-Source 'windows-processes' @{environment='windows';account=$owner.Name;sid=$owner.User.Value;project_root=$WindowsRoot}
+foreach ($root in $linuxRoots) {
+    $sources += New-Source 'ubuntu-processes' @{environment='wsl';distribution=$Distribution;uid=[int64]$uid;root=$root}
+}
 $dir = Join-Path $env:LOCALAPPDATA 'Menu Nook\Jarvis'
 $targets = @($dir,"$dir.guard","$dir.replay")
 foreach ($path in $targets) { Assert-DiscardTree $path }
@@ -72,6 +81,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Current Linux probe installation failed.' }
 $selection = Join-Path $env:TEMP ('jarvis-sources-' + [guid]::NewGuid().ToString('N') + '.json')
 [IO.File]::WriteAllText($selection,(ConvertTo-Json -InputObject $sources -Depth 8 -Compress),[Text.UTF8Encoding]::new($false))
 try {
+    & (Join-Path $PSScriptRoot 'native-process-services.ps1') -Action Stage -Selection $selection -Distribution $Distribution -EnableAccountProcessAudit
     $old = New-NookContext $repo
     Stop-NookTray $old
     Stop-NookDemo $old (Get-NookDemoEnrollment $old)
@@ -93,7 +103,8 @@ try {
     if (@($p.continuous_sources).Count -ne $sources.Count -or $p.model -or $p.hindsight) { throw 'Unexpected fresh profile.' }
     if (!(Test-Path -LiteralPath (Join-Path $dir 'guest-collection.paused'))) { throw 'Expected explicit maintenance pause.' }
     Write-Host "FRESH WORKSTATION INSTALLED: $($sources.Count) real sources. No migration." -ForegroundColor Green
-    Write-Host 'Choose Finish maintenance in Jarvis. Native process services require separate provisioning.'
+    & (Join-Path $PSScriptRoot 'native-process-services.ps1') -Action Enable -Distribution $Distribution -EnableAccountProcessAudit
+    Write-Host 'Choose Finish maintenance in Jarvis. Native process delivery and WSL acquisition then resume.'
     Start-Process 'http://127.0.0.1:47291/jarvis'
 } finally {
     Remove-Item -LiteralPath $selection -Force -ErrorAction SilentlyContinue

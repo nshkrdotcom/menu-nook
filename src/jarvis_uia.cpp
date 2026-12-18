@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <UIAutomation.h>
 #include <wrl.h>
+#include <wchar.h>
 #include "jarvis_uia.h"
 
 using Microsoft::WRL::ClassicCom;
@@ -21,6 +22,27 @@ BOOL jarvis_uia_status(const WCHAR *text, UINT length, ActivityRole *role)
         *role = ACT_BLOCKER;
     else return FALSE;
     return TRUE;
+}
+
+/* Never subscribe to Explorer's automation provider. The separate
+   foreground metadata path remains available and does not activate COM. */
+BOOL jarvis_uia_target_allowed(const ActivityWindow *binding)
+{
+    DWORD pid = 0, shell = 0;
+    if (!binding || !binding->window || !binding->process ||
+        !GetWindowThreadProcessId(binding->window, &pid) || pid != binding->process)
+        return FALSE;
+    GetWindowThreadProcessId(GetShellWindow(), &shell);
+    if (pid == shell) return FALSE;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return FALSE;
+    WCHAR image[32768];
+    DWORD length = ARRAYSIZE(image);
+    BOOL known = QueryFullProcessImageNameW(process, 0, image, &length);
+    CloseHandle(process);
+    if (!known || !length || length >= ARRAYSIZE(image)) return FALSE;
+    const WCHAR *base = wcsrchr(image, L'\\');
+    return base && _wcsicmp(base + 1, L"explorer.exe") != 0;
 }
 
 namespace {
@@ -107,19 +129,28 @@ bool same_window(const ActivityWindow& a, const ActivityWindow& b)
 DWORD monitor(const ActivityMonitor& input)
 {
     ComPtr<IUIAutomation> uia;
+    ComPtr<IUIAutomation2> limits;
     ComPtr<IUIAutomationCacheRequest> cache;
     if (FAILED(CoCreateInstance(CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER,
-        IID_PPV_ARGS(&uia))) || FAILED(uia->CreateCacheRequest(&cache))) return 1;
+        IID_PPV_ARGS(&uia))) || FAILED(uia.As(&limits)) ||
+        FAILED(limits->put_ConnectionTimeout(1000)) ||
+        FAILED(limits->put_TransactionTimeout(2000)) ||
+        FAILED(uia->CreateCacheRequest(&cache))) return 1;
     const PROPERTYID fields[] = {UIA_ProcessIdPropertyId, UIA_RuntimeIdPropertyId,
         UIA_ControlTypePropertyId, UIA_IsPasswordPropertyId};
     for (PROPERTYID field : fields) if (FAILED(cache->AddProperty(field))) return 1;
 
+    ActivityWindow excluded = {};
     while (WaitForSingleObject(input.stop, 100) == WAIT_TIMEOUT) {
         ActivityWindow window = {};
-        if (!input.current(&window)) continue;
+        if (!input.current(&window)) { excluded = {}; continue; }
+        if (same_window(window, excluded)) continue;
+        if (!jarvis_uia_target_allowed(&window)) { excluded = window; continue; }
+        excluded = {};
         ComPtr<IUIAutomationElement> root;
         if (FAILED(uia->ElementFromHandle(window.window, &root)) || !root) {
             jarvis_count(STAT_UIA_ERRORS);
+            if (WaitForSingleObject(input.stop, 2000) != WAIT_TIMEOUT) break;
             continue;
         }
         auto listener = Make<Listener>(window, input.observed);
@@ -128,6 +159,7 @@ DWORD monitor(const ActivityMonitor& input)
             TreeScope_Subtree, cache.Get(), listener.Get()))) {
             jarvis_count(STAT_SUBSCRIPTION_ERRORS);
             listener->close();
+            if (WaitForSingleObject(input.stop, 2000) != WAIT_TIMEOUT) break;
             continue;
         }
         jarvis_count(STAT_SUBSCRIBED);
@@ -141,6 +173,7 @@ DWORD monitor(const ActivityMonitor& input)
         listener->close();
         if (subscribed) uia->RemovePropertyChangedEventHandler(root.Get(), listener.Get());
         uia->RemoveAutomationEventHandler(UIA_Invoke_InvokedEventId, root.Get(), listener.Get());
+        if (WaitForSingleObject(input.stop, 500) != WAIT_TIMEOUT) break;
     }
     return 0;
 }

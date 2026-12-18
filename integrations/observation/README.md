@@ -92,75 +92,74 @@ If Tetragon's stock-kernel capabilities fail, evaluate the actual reason before
 qualifying Falco/libscap/libsinsp. If OTel recovery fails, use the surveyed Vector
 pipeline rather than inventing a new queue or keeping two production shippers.
 
-## Production replacement boundary
+## Qualified upstream components
 
-Menu Nook owns privileged installation coordination and sensor configuration, not
-custom process interception. Jarvis owns purpose grants and the canonical Journal.
-The final increment replaces shell-specific lanes with native process lifecycle
-records and source-native stable identities; no raw command lines, environment
-variables, input, or transcripts in the Journal. Exit correlation must not guess
-on PID alone. Durable source/queue replay is acknowledged only after Journal commit.
-For the Windows native log, Sysmon includes command lines even if OTel later removes
-them: a production configuration must explicitly resolve its native scope, field
-retention and access controls before activation. Tetragon must filter its JSON
-exports before writing them. No permanent audit changes, open LAN listeners or personal configuration
-modifications are implied by this qualification. The temporary exit-audit
-switch affects only the named policy bit during the synthetic process launch.
+The workstation synthetic gate passed on the pinned releases:
 
-The previous automatic shell startup code is deleted. The working explicit adapters
-remain in the current source and installed pair until the actual direct replacement
-is ready; they are not fallback paths for the new production architecture. Remove
-them, their schema, tests, enrollment and dashboard references in that replacement.
-No interim profile reset or signed release is needed for this qualification gate.
+- OTel filelog replay on Windows and WSL: 64 recovered + 8 appended records,
+  forced stop, and lost-ACK deduplication. Windows replayed duplicates.
+- Watchexec on Windows and WSL: create, modify, rename and delete.
+- Sysmon and Security 4689: process GUID, image, parent, CWD and exit 37.
+  The temporary audit policy was restored.
+- Tetragon: stock WSL kernel 6.18.58.1, BTF, exit 0/1/37/255, SIGTERM,
+  scoped export and exact mount/PID namespace matching for six executions.
+- Windows native Event Log delivery: three exact raw XML records recovered
+  through OTel after collector termination and a lost acknowledgment.
 
-## Recorded qualification results
+These results establish the upstream components, not the installed Jarvis
+production delivery path. Watchexec filesystem replacement, ActivityWatch and
+libgit2 remain independent work, not prerequisites to process admission.
 
-- OpenTelemetry filelog replay: Windows and WSL passed forced-stop recovery,
-  64 initial and 8 appended events, and lost-ACK deduplication. Windows replayed
-  64 old records when the source returned; do not assume exactly-once delivery.
-- Watchexec 2.8.0: Windows and WSL passed create/modify/rename/delete fixtures.
-- Sysmon: temporary scoped install, process create/terminate, CWD, parent and
-  process GUID passed. Security 4689 returned exit status 37; temporary audit
-  policy restoration verified. The OTel native event input reached the fixture
-  sink, but the fixture rejected a decoded request; exact cause not established.
-  The revised test uses documented raw XML instead of assuming decoded fields.
-- Tetragon 1.8.0: stock WSL kernel 6.18.58.1 with BTF passed lifecycle, CWD,
-  parent identity, exit 0/1/37/255, SIGTERM and scoped export. All six test
-  executions matched the expected PID and mount namespace inodes despite host
-  and distro PID differences.
+## Native process production deployment
 
-Only the Windows Event Log delivery fixture remains to qualify. The native
-Windows fixture creates a new exact event set for this test; do not rerun the
-previously passed WSL, filesystem or filelog replay checks. Native channel
-recovery is not proof that the event-log queue can replay with the source
-unavailable; the separate filelog test established that queue behavior.
+`native-process-services.ps1` stages signed Sysmon and digest-pinned OTel and
+Tetragon from the owner's Downloads cache. It validates the generated OTel
+configuration before a fresh recorder reset. The profile selects a Windows
+account and SID, and one WSL UID/distribution with disjoint roots. A private
+per-source bearer key is published using the signed native helper while the
+recorder is paused. No personal configuration changes are required.
 
+Windows uses Sysmon create/terminate and Security 4689 queries scoped to the
+selected account/SID, with a fixed enrollment cutoff. The native Sysmon event
+log can contain command lines (including secrets); Security exit auditing is
+system-wide. Existing unmanaged Sysmon and domain-managed audit changes are
+refused. The OTel transform strips standard command-line XML elements before
+export queue persistence; it is not a guarantee against every sensitive native
+field or XML encoding. The private queue may contain other native metadata.
+The canonical Journal admits only the existing normalized fields, not raw XML
+or JSON or command arguments. Exit status is an independent original and is
+correlated only against matching retained executions.
 
-Upstream evidence: [Windows receiver configuration source at v0.167.0](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.167.0/pkg/stanza/operator/input/windows/config_windows.go),
-[WSL distribution namespace documentation](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/init.md),
-[Tetragon v1.8.0 process schema](https://github.com/cilium/tetragon/blob/v1.8.0/api/v1/tetragon/tetragon.proto),
-[Microsoft auditpol get](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/auditpol-get),
-[auditpol set](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/auditpol-set).
+Tetragon's upstream CEL filters select the enrolled UID, project CWD and actual
+PID and mount namespace. Its field allowlist excludes arguments and environment.
+The installer tests that exact policy with synthetic in/out-of-scope executions
+before enabling the root-owned unit. This filters export, not in-kernel acquisition.
+It watches the exact profile hash and maintenance epoch, and stops Tetragon when
+that authority is paused or unavailable. Linux-native source data is written to
+a private mounted Windows spool, in boot/namespace-specific directories.
+Rotating files (8 MiB plus 3 backups per namespace epoch, maximum 8 epochs) and
+private OTel disk queues (8192 requests per exporter, 256 MiB maximum per
+storage database) are finite. Rotation, full queues, lost or oversized native
+events and WSL downtime can create coverage gaps. An exhausted epoch budget
+requires explicit operator review; no automatic deletion of unacknowledged epochs.
+The filelog receiver attaches original namespace and boot identity and routes by
+root. OTel sends one record per request to the authenticated loopback-only
+Journal endpoint and retries until commit. No new LAN endpoint or firewall rule.
 
-[OpenTelemetry v0.167.0 raw XML receiver contract](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.167.0/receiver/windowseventlogreceiver/README.md).
+Windows native logging remains active during ordinary Jarvis maintenance; only
+admission pauses. The WSL sensor pauses when the marker changes. For a full stop
+use `scripts/native-process-services.ps1 -Action Remove -DiscardNativeState` in
+an elevated PowerShell of the same owner. That stops the owned task and WSL
+service, removes the owned Sysmon installation, restores the audit success bit
+if Jarvis changed it, and removes the owned native queue/spool. It does not
+clear Windows event channels or delete the canonical Journal. Do not force-stop
+an install or removal in progress. Ownership markers permit explicit cleanup
+of a partial installation; never remove an unmanaged sensor.
 
-## Native process Journal admission
+Production qualification still requires the actual pinned config validator,
+real installed task/unit and Journal admission from both upstream sensors.
 
-The workstation synthetic gate passed with Sysmon, Security 4689, Tetragon,
-OpenTelemetry and Watchexec. Native process ingestion now has its own
-`windows-processes` (explicit account and SID) and `ubuntu-processes`
-(explicit UID, distro, project root) selections. Exporters must authenticate
-with the protected per-source publication key, send uncompressed OTLP/HTTP
-JSON to `/jarvis/otlp/<source-id>/v1/logs` over loopback, and limit batches
-to four records and 64 KiB. The Linux resource must carry the distro, boot ID,
-PID namespace and mount namespace; the native process UID and namespaces
-must independently match. No raw arguments or XML/JSON payloads are retained
-in the Journal. Native source logs may retain sensitive arguments.
-
-A Windows exit-status event is an independent original, not a fabricated
-Sysmon GUID. Source-derived stable occurrence identities make retries
-idempotent at new delivery positions. This is a source-only integration
-gate: persistent service provisioning, raw-log privacy and retention,
-maintenance stop, authenticated WSL transport, and real end-to-end delivery
-remain required before production activation. Do not deploy this increment
-as a replacement for the installed recorder.
+Validate the production collector configuration without installing sensors or
+reading an owner profile: `python -I -B production.py validate-fixture <cache>`.
+The command invokes only the pinned collector validation subcommand with
+synthetic values in a disposable directory. It does not start receivers.

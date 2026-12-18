@@ -11,7 +11,7 @@ defmodule NookDesktop.JarvisHost.WorkstationWindow do
              selection,
              H.id(),
              id,
-             if(kind == "notepad", do: "uia-text", else: "shell-com")
+             "uia-text"
            ) do
       {:ok, %{helper: helper, kind: kind, id: id, ctx: ctx, due: nil, previous: nil}}
     else
@@ -48,7 +48,7 @@ defmodule NookDesktop.JarvisHost.WorkstationWindow do
   defp withheld(%{previous: :withheld} = s), do: {:idle, s}
   defp withheld(s), do: {:ok, %{"gap" => "withheld"}, %{s | previous: :withheld}}
 
-  defp emit(%{kind: "notepad"} = s, bytes, digest) do
+  defp emit(s, bytes, digest) do
     ctx = put_in(s.ctx.fields["coverage"], "complete").ctx
 
     fields = %{
@@ -59,16 +59,5 @@ defmodule NookDesktop.JarvisHost.WorkstationWindow do
     }
 
     {:ok, H.WorkstationProbe.event(ctx, fields, bytes), %{s | previous: digest}}
-  end
-
-  defp emit(s, bytes, digest) do
-    fields =
-      case String.split(bytes, ":") do
-        [folder] -> %{"operation" => "navigate", "folder" => folder}
-        [folder, item] -> %{"operation" => "select", "folder" => folder, "view" => item}
-      end
-
-    ctx = put_in(s.ctx.fields["resource"], fields["folder"]).ctx
-    {:ok, H.WorkstationProbe.event(ctx, Map.put(fields, "window", s.id)), %{s | previous: digest}}
   end
 end

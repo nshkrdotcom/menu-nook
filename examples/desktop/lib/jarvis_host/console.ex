@@ -861,7 +861,7 @@ defmodule NookDesktop.JarvisHost.Console do
       "<div class='table-scroll'><table><tr><th>Source / mechanism</th><th>Authorized scope</th><th>Worker / guest health</th>",
       "<th>Retained</th><th>Last 15 min</th><th>Last committed / observed (UTC)</th><th>Payload bytes</th><th>Gap reasons</th></tr>",
       rows, "</table></div>",
-      "<p>Independent WSL inventory continues while the Windows provider is stopped, provided Ubuntu is running and the exact owner opt-in remains valid. Maintenance pause stops guest acquisition too. Snapshot reconciliation does not capture every transient event or file content.</p></details>"
+      "<p>Independent WSL inventory continues while the Windows provider is stopped, provided Ubuntu is running and the exact owner opt-in remains valid. Maintenance pause stops guest acquisition too. Windows OS process logging is independent and continues until the owner removes the native services. Snapshot reconciliation does not capture every transient event or file content.</p></details>"
     ]
 
     {H.CollectionOverview.render(status, targets, counts, desktop, System.system_time(:millisecond), review), details}
@@ -926,7 +926,7 @@ defmodule NookDesktop.JarvisHost.Console do
   defp collection_scope("ubuntu-processes", _), do: "Independent Tetragon lifecycle (selected root and namespace)"
   defp collection_scope(kind, _) when kind in ~w(runs agents gh), do: "Explicit instrumented publisher only"
   defp collection_scope(kind, _) when kind in ~w(chrome-navigation chrome-interaction chrome-document), do: "Explicit armed tab and origin"
-  defp collection_scope(kind, _) when kind in ~w(notepad explorer), do: "Selected window occurrence"
+  defp collection_scope("notepad", _), do: "Selected window occurrence"
   defp collection_scope(_, _), do: "Selected integration"
 
   defp render_retained(conn, session, notice) do

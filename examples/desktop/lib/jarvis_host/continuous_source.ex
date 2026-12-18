@@ -11,7 +11,7 @@ defmodule NookDesktop.JarvisHost.ContinuousSource do
         key,
         cursor
       )
-      when kind in ~w(explorer notepad) do
+      when kind == "notepad" do
     with {:ok, producer} <- H.WorkstationWindow.init(selection, config) do
       init_local(Map.put(source, :producer, {H.WorkstationWindow, producer}), key, cursor)
     end

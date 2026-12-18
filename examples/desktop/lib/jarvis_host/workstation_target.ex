@@ -41,7 +41,7 @@ defmodule NookDesktop.JarvisHost.WorkstationTarget do
     end
   end
 
-  def valid?(kind, %{"occurrence" => occurrence} = t) when kind in ~w(explorer notepad) do
+  def valid?(kind, %{"occurrence" => occurrence} = t) when kind == "notepad" do
     is_binary(occurrence) and
       Regex.match?(
         ~r/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{16}-[0-9a-fA-F]{16}-[0-9a-fA-F]{16}\z/,
@@ -51,7 +51,7 @@ defmodule NookDesktop.JarvisHost.WorkstationTarget do
   end
 
   def valid?(kind, %{"application" => app, "environment" => "windows"} = t) when map_size(t) == 2,
-    do: {kind, app} in [{"explorer", "explorer.exe"}, {"notepad", "notepad.exe"}]
+    do: {kind, app} == {"notepad", "notepad.exe"}
 
   def valid?(_, _), do: false
 

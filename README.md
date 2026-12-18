@@ -318,6 +318,12 @@ unclassified.
 
 Fresh profiles record authorized desktop observations with no model or memory
 configured. The owner can select current workstation sources at provisioning.
+Desktop acquisition does not subscribe to the Explorer UI Automation provider
+or activate Explorer through ShellWindows COM. Explorer-specific folder and
+selection reads are not an available enrollment; normal foreground metadata
+and selected Notepad document reads remain distinct. Failed UI Automation
+subscriptions use bounded retry delays.
+
 `./scripts/provision-jarvis-workstation.ps1` installs a signed pair with real
 project roots, explicit filesystem metadata grants and independent WSL acquisition.
 `-ResetRecorder` discards the old recorder profile, Journal, native replay and guest spool;
@@ -326,14 +332,24 @@ Finish maintenance in Jarvis to resume recording. Windows metadata is paged
 (200,000 eligible files per scan); named build, secret-like and linked paths are
 excluded. Filesystem reconciliation is not a complete event audit.
 
-Shell wrappers and profile editing have been removed. The native process
-admission boundary accepts bounded authenticated OTLP JSON from the qualified
-Sysmon/Security 4689 and Tetragon sources; arguments and raw payloads are not
-retained in the Journal. Native process services are not yet provisioned by the
-installer. Do not deploy the new recorder as a process-collection replacement
-until the service provisioning and lifecycle gate is complete. See
-`integrations/observation/README.md`. Personal shell profiles, linked targets
-and dotfiles must never be modified.
+Shell wrappers and profile editing have been removed. Native process capture uses
+qualified Sysmon, Windows Security 4689, Tetragon, and OpenTelemetry.
+Fresh provisioning requires elevated **owner** PowerShell and both explicit
+`-ResetRecorder -EnableAccountProcessAudit` when replacing a recorder. It stages
+and validates the pinned configuration before discarding the old recorder.
+This enrolls all processes for the selected Windows account and processes in
+three selected WSL project roots. Sysmon retains command lines in its native
+Windows log; enabling exit auditing changes one system-wide success bit.
+The Windows collector uses an owned SYSTEM scheduled task with a private disk
+queue. WSL uses a root-owned systemd unit and an argument-free bounded export
+spool; both feed the existing authenticated loopback Journal endpoint.
+Finish maintenance only after setup succeeds. Windows OS logging continues
+during Journal maintenance; WSL export pauses. To stop and remove the owned
+sensors and discard their queues, run `scripts/native-process-services.ps1
+-Action Remove -DiscardNativeState` in elevated owner PowerShell. This restores
+the original exit-audit setting when Jarvis changed it, leaves native Windows
+logs intact and does not reset the Journal. See `integrations/observation/README.md`.
+No personal shell profiles, linked targets, PATH or dotfiles are modified.
 The installer never downloads a model or requests cloud inference.
 Custom profiles can use the lower-level `scripts/enable-jarvis.ps1`.
 

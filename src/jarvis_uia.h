@@ -32,6 +32,7 @@ typedef struct {
     ActivityObserved observed;
 } ActivityMonitor;
 
+BOOL jarvis_uia_target_allowed(const ActivityWindow *binding);
 DWORD WINAPI jarvis_uia_monitor(void *param);
 BOOL jarvis_uia_status(const WCHAR *text, UINT length, ActivityRole *role);
 #ifdef __cplusplus

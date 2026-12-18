@@ -23,7 +23,7 @@
       "upstream": "https://github.com/open-telemetry/opentelemetry-collector-releases",
       "license": "Apache-2.0",
       "purpose": "Windows Event Log / filelog ingestion, persisted bookmarks, disk queue and OTLP delivery",
-      "status": "Synthetic runtime gate passed on target workstation; production services not yet enabled"
+      "status": "Synthetic target gate passed; production service integration implemented; installed Journal gate pending"
     },
     {
       "name": "Tetragon",
@@ -31,7 +31,7 @@
       "upstream": "https://github.com/cilium/tetragon",
       "license": "Apache-2.0 (review BPF components separately)",
       "purpose": "WSL process lifecycle",
-      "status": "Synthetic runtime gate passed on target workstation; production services not yet enabled"
+      "status": "Synthetic target gate passed; production service integration implemented; installed Journal gate pending"
     },
     {
       "name": "Watchexec",
@@ -43,11 +43,11 @@
     },
     {
       "name": "Sysmon",
-      "version": "existing facility or Microsoft-signed standalone",
+      "version": "Microsoft-signed standalone; existing unmanaged facility refused",
       "upstream": "https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon",
       "license": "Microsoft platform terms / Sysinternals EULA",
       "purpose": "Windows process start and termination",
-      "status": "Synthetic runtime gate passed on target workstation; production services not yet enabled"
+      "status": "Synthetic target gate passed; production service integration implemented; installed Journal gate pending"
     }
   ]
 }
