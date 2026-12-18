@@ -26,7 +26,6 @@
 #define FRAME JARVIS_REVIEW_FRAME
 #define CONSENT_TTL 2000ULL
 #define CARD_TTL 2000ULL
-#define MAX_SCAN 262144u
 #define CONSOLE L"http://127.0.0.1:47291/jarvis"
 
 static CRITICAL_SECTION guard;
@@ -227,7 +226,7 @@ done:
 static BOOL profile_check(const WCHAR *dir)
 {
     WCHAR path[MAX_PATH], full[MAX_PATH];
-    const WCHAR *files[] = {L"profile.json", L"guest-collection.json", L"guest-collection.paused", L"guest-collection.epoch", L"wire.key", L"jarvis.sqlite3", L"jarvis.sqlite3-wal",
+    const WCHAR *files[] = {L"profile.json", L"native-collection.json", L"guest-collection.paused", L"wire.key", L"jarvis.sqlite3", L"jarvis.sqlite3-wal",
         L"jarvis.sqlite3-shm", L"jarvis.sqlite3-journal", L"projects.sqlite3", L"projects.sqlite3-wal", L"projects.sqlite3-shm", L"projects.sqlite3-journal", L"journal.sqlite3", L"journal.sqlite3-wal", L"journal.sqlite3-shm", L"journal.sqlite3-journal", L"journal-profile.json", L"identity.key", L"backup.json", L"settings.json", L"locators.json"};
     if (!ordinary_path(dir, TRUE, path) || !private_acl(path)) return FALSE;
     for (unsigned i = 0; i < ARRAYSIZE(files); ++i) {
@@ -258,15 +257,6 @@ static BOOL profile_check(const WCHAR *dir)
     if (valid && GetLastError() != ERROR_NO_MORE_FILES) valid = FALSE;
     FindClose(search);
     return valid;
-}
-
-static BOOL checkout(const WCHAR *root, WCHAR checked[MAX_PATH])
-{
-    WCHAR meta[MAX_PATH], full[MAX_PATH];
-    return ordinary_path(root, TRUE, checked) && wcslen(checked) > 3 &&
-        checked[wcslen(checked) - 1] != L'\\' && checked[wcslen(checked) - 1] != L'/' &&
-        SUCCEEDED(StringCchPrintfW(meta, MAX_PATH, L"%s\\.git", checked)) && ordinary_path(meta, TRUE, full) &&
-        SUCCEEDED(StringCchPrintfW(meta, MAX_PATH, L"%s\\.git\\config", checked)) && ordinary_path(meta, FALSE, full);
 }
 
 static BOOL read_key(char key[65])
@@ -1174,214 +1164,66 @@ BOOL jarvis_native_connected(void)
     return connected;
 }
 
-static int exchange(BOOL observations, const WCHAR *directory)
+/* OTP Port {:packet, 4}: an owner-scoped helper lives for the lifetime of
+   its BEAM caller. Named-pipe authentication and request/ACK are unchanged. */
+static BOOL stdio_exact(HANDLE stream, BOOL write, char *bytes, DWORD length)
 {
-    char request[FRAME + 1], response[JARVIS_OBSERVE_REPLY];
-    DWORD capacity = observations ? JARVIS_OBSERVE_REPLY : FRAME;
-    WCHAR name[128];
-    if (!pipe_name(directory, observations, name)) return 1;
-    DWORD n = 0, total = 0, written = 0;
-    HANDLE in = GetStdHandle(STD_INPUT_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE);
-    do {
-        if (total >= FRAME || !ReadFile(in, request + total, FRAME - total, &n, NULL) || !n) return 1;
-        total += n;
-    } while (request[total - 1] != '\n');
-    if (!WaitNamedPipeW(name, 400)) return 1;
-    HANDLE pipe = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-    if (pipe == INVALID_HANDLE_VALUE) return 1;
-    DWORD mode = PIPE_READMODE_MESSAGE;
-    BOOL ok = SetNamedPipeHandleState(pipe, &mode, NULL, NULL) &&
-        io(pipe, TRUE, request, total, &written, 700, NULL) && written == total &&
-        io(pipe, FALSE, response, capacity, &n, 700, NULL) && n && n < capacity &&
-        io(pipe, TRUE, "A\n", 2, &written, 700, NULL) && written == 2 &&
-        WriteFile(out, response, n, &written, NULL) && written == n;
-    CloseHandle(pipe);
-    SecureZeroMemory(request, sizeof(request));
-    SecureZeroMemory(response, sizeof(response));
-    return ok ? 0 : 1;
-}
-
-/* All Git operations use fixed read-only commands. The work diff is a
-   literal pathspec, with external diff and text conversion disabled. Keep a
-   verified ordinary target handle open while Git reads the worktree. */
-typedef enum {
-    SCAN_STATUS, SCAN_CONFIG, SCAN_WORK_STATUS, SCAN_WORK_DIFF,
-    SCAN_HISTORY, SCAN_COMMIT_PATHS, SCAN_COMMIT_DIFF,
-    SCAN_HISTORY_ONE, SCAN_HISTORY_DISTANCE, SCAN_HISTORY_ANCESTOR,
-    SCAN_INDEX_DIFF, SCAN_UNSTAGED_DIFF
-} ScanKind;
-/* Fixed, non-content failure classes. Do not return Git stderr, which can
-   contain private checkout names or configuration values. */
-enum {
-    SCAN_INVALID_ROOT = 10, SCAN_INVALID_TARGET, SCAN_COMMAND_LIMIT,
-    SCAN_PIPE_SETUP, SCAN_CHILD_START, SCAN_CHILD_JOB, SCAN_TIMEOUT,
-    SCAN_PIPE_READ, SCAN_OUTPUT_LIMIT, SCAN_CHILD_FAILED, SCAN_OUTPUT_WRITE
-};
-static HANDLE open_work_file(const WCHAR *root, const WCHAR *relative, BOOL project,
-    BY_HANDLE_FILE_INFORMATION *info);
-
-static BOOL safe_relative(const WCHAR *relative, BOOL project);
-
-static BOOL revision_id(const WCHAR *value)
-{
-    if (!value) return FALSE;
-    size_t length = wcslen(value);
-    if (length != 40 && length != 64) return FALSE;
-    for (size_t i = 0; i < length; ++i) {
-        WCHAR c = value[i];
-        if (!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f'))) return FALSE;
+    while (length) {
+        DWORD n = 0;
+        BOOL ok = write ? WriteFile(stream, bytes, length, &n, NULL) :
+            ReadFile(stream, bytes, length, &n, NULL);
+        if (!ok || !n) return FALSE;
+        bytes += n;
+        length -= n;
     }
     return TRUE;
 }
 
-static int scan(const WCHAR *git, const WCHAR *root, ScanKind kind, const WCHAR *relative,
-    const WCHAR *commit_revision)
+static DWORD exchange_once(const WCHAR *name, char *request, DWORD length,
+    char *response, DWORD capacity)
 {
-    WCHAR exe[MAX_PATH], path[MAX_PATH], command[2048], tail[512];
-    HANDLE target = INVALID_HANDLE_VALUE;
-    if (!ordinary_path(git, FALSE, exe) || !checkout(root, path) ||
-        _wcsicmp(wcsrchr(exe, L'\\') ? wcsrchr(exe, L'\\') + 1 : exe, L"git.exe")) return SCAN_INVALID_ROOT;
-    if (kind == SCAN_HISTORY || kind == SCAN_COMMIT_PATHS || kind == SCAN_COMMIT_DIFF ||
-        kind == SCAN_HISTORY_ONE || kind == SCAN_HISTORY_DISTANCE || kind == SCAN_HISTORY_ANCESTOR) {
-        WCHAR metadata[MAX_PATH], checked[MAX_PATH];
-        const WCHAR *directories[] = {L"objects", L"objects\\pack", L"refs"};
-        for (size_t i = 0; i < ARRAYSIZE(directories); ++i) {
-            if (FAILED(StringCchPrintfW(metadata, MAX_PATH, L"%s\\.git\\%s", path, directories[i])) ||
-                !ordinary_path(metadata, TRUE, checked)) return SCAN_INVALID_ROOT;
-        }
-    }
-    if (kind == SCAN_HISTORY) {
-        if (!commit_revision) return SCAN_INVALID_TARGET;
-        if (!wcscmp(commit_revision, L"-")) {
-            if (FAILED(StringCchCopyW(tail, ARRAYSIZE(tail),
-                L"rev-list --first-parent --parents --max-count=12 HEAD --"))) return SCAN_COMMAND_LIMIT;
-        } else {
-            if (!revision_id(commit_revision)) return SCAN_INVALID_TARGET;
-            if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
-                L"rev-list --first-parent --parents --reverse %s..HEAD --", commit_revision))) return SCAN_COMMAND_LIMIT;
-        }
-    } else if (kind == SCAN_HISTORY_ONE) {
-        if (!revision_id(commit_revision)) return SCAN_INVALID_TARGET;
-        if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
-            L"rev-list --first-parent --parents --max-count=1 %s --", commit_revision))) return SCAN_COMMAND_LIMIT;
-    } else if (kind == SCAN_HISTORY_DISTANCE) {
-        if (!revision_id(commit_revision) || !revision_id(relative)) return SCAN_INVALID_TARGET;
-        if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
-            L"rev-list --first-parent --count %s..%s --", relative, commit_revision))) return SCAN_COMMAND_LIMIT;
-    } else if (kind == SCAN_HISTORY_ANCESTOR) {
-        if (!revision_id(commit_revision) || !relative || !wcslen(relative) || wcslen(relative) > 9) return SCAN_INVALID_TARGET;
-        for (const WCHAR *digit = relative; *digit; ++digit) {
-            if (*digit < L'0' || *digit > L'9') return SCAN_INVALID_TARGET;
-        }
-        if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
-            L"rev-parse --verify %s~%s^{commit}", commit_revision, relative))) return SCAN_COMMAND_LIMIT;
-    } else if (kind == SCAN_COMMIT_PATHS) {
-        if (!revision_id(commit_revision)) return SCAN_INVALID_TARGET;
-        if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
-            L"diff-tree --root --no-commit-id -r --name-only --no-renames --diff-merges=first-parent -z %s --", commit_revision))) return SCAN_COMMAND_LIMIT;
-    } else if (kind == SCAN_COMMIT_DIFF) {
-        if (!revision_id(commit_revision) || !relative || !safe_relative(relative, TRUE)) return SCAN_INVALID_TARGET;
-        if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
-            L"show --format= --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --diff-merges=first-parent --unified=3 %s -- \"%s\"", commit_revision, relative))) return SCAN_COMMAND_LIMIT;
-    } else if (kind == SCAN_WORK_DIFF || kind == SCAN_INDEX_DIFF || kind == SCAN_UNSTAGED_DIFF) {
-        BY_HANDLE_FILE_INFORMATION info;
-        target = open_work_file(path, relative, TRUE, &info);
-        if (target == INVALID_HANDLE_VALUE) return SCAN_INVALID_TARGET;
-        if (FAILED(StringCchPrintfW(tail, ARRAYSIZE(tail),
-                L"diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --ignore-submodules=all --unified=3 %s -- \"%s\"",
-                kind == SCAN_INDEX_DIFF ? L"--cached HEAD" : kind == SCAN_UNSTAGED_DIFF ? L"" : L"HEAD", relative))) {
-            CloseHandle(target);
-            return SCAN_COMMAND_LIMIT;
-        }
-    } else {
-        const WCHAR *args = kind == SCAN_CONFIG ? L"config --local --null --list --no-includes" :
-            kind == SCAN_WORK_STATUS ? L"status --porcelain=v2 -z --branch --untracked-files=all --ignore-submodules=all --no-renames --no-ahead-behind" :
-            L"status --porcelain=v2 -z --branch --untracked-files=normal --ignore-submodules=all --no-renames --no-ahead-behind";
-        if (FAILED(StringCchCopyW(tail, ARRAYSIZE(tail), args))) return SCAN_COMMAND_LIMIT;
-    }
-    if (FAILED(StringCchPrintfW(command, ARRAYSIZE(command),
-            L"\"%s\" --no-replace-objects --no-optional-locks --literal-pathspecs --no-pager -c core.fsmonitor=false -c core.untrackedCache=false -c status.submoduleSummary=false -C \"%s\" --git-dir=\"%s\\.git\" --work-tree=\"%s\" %s", exe, path, path, path, tail))) {
-        if (target != INVALID_HANDLE_VALUE) CloseHandle(target);
-        return SCAN_COMMAND_LIMIT;
-    }
-    HANDLE job = CreateJobObjectW(NULL, NULL), read = NULL, write = NULL, nul = INVALID_HANDLE_VALUE;
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
-    PROCESS_INFORMATION child = {0};
-    STARTUPINFOW startup = {0};
-    startup.cb = sizeof(startup);
-    char *output = malloc(MAX_SCAN);
-    DWORD total = 0, written = 0, exit_code = 1;
-    int result = SCAN_PIPE_SETUP;
-    if (!output || !job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)) ||
-        !CreatePipe(&read, &write, &sa, 0) || !SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0)) goto done;
-    nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
-    if (nul == INVALID_HANDLE_VALUE) goto done;
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = nul;
-    startup.hStdOutput = write;
-    startup.hStdError = nul;
-    result = SCAN_CHILD_START;
-    if (!CreateProcessW(exe, command, NULL, NULL, TRUE, CREATE_SUSPENDED | CREATE_NO_WINDOW,
-            NULL, path, &startup, &child)) goto done;
-    CloseHandle(write); write = NULL;
-    result = SCAN_CHILD_JOB;
-    if (!AssignProcessToJobObject(job, child.hProcess) || ResumeThread(child.hThread) == (DWORD)-1) {
-        TerminateProcess(child.hProcess, 1);
-        goto done;
-    }
-    ULONGLONG deadline = GetTickCount64() + (kind == SCAN_CONFIG ? 2000u : kind == SCAN_WORK_DIFF ? 3000u : 10000u);
-    /* EOF and process termination are independent events. In particular a
-       Windows Git launcher can close stdout before its process is signaled,
-       or its child can still own stdout after the launcher exits. Do not
-       reject a clean early EOF or accept a partial result on exit alone. */
-    BOOL eof = FALSE;
-    result = SCAN_TIMEOUT;
-    while (GetTickCount64() < deadline) {
-        if (!eof) {
-            DWORD available = 0, n = 0;
-            if (!PeekNamedPipe(read, NULL, 0, NULL, &available, NULL)) {
-                if (GetLastError() != ERROR_BROKEN_PIPE) {
-                    result = SCAN_PIPE_READ;
-                    break;
-                }
-                eof = TRUE;
-            } else if (available > MAX_SCAN - total) {
-                result = SCAN_OUTPUT_LIMIT;
-                break;
-            } else if (available) {
-                if (!ReadFile(read, output + total, available, &n, NULL) || n != available) {
-                    result = SCAN_PIPE_READ;
-                    break;
-                }
-                total += n;
-                continue;
-            }
-        }
-        DWORD state = WaitForSingleObject(child.hProcess, 0);
-        if (state == WAIT_FAILED) {
-            result = SCAN_CHILD_FAILED;
+    if (!WaitNamedPipeW(name, 400)) return 0;
+    HANDLE pipe = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+        OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+    if (pipe == INVALID_HANDLE_VALUE) return 0;
+    DWORD mode = PIPE_READMODE_MESSAGE, n = 0, written = 0;
+    BOOL ok = SetNamedPipeHandleState(pipe, &mode, NULL, NULL) &&
+        io(pipe, TRUE, request, length, &written, 700, NULL) && written == length &&
+        io(pipe, FALSE, response, capacity, &n, 700, NULL) && n && n < capacity &&
+        io(pipe, TRUE, "A\n", 2, &written, 700, NULL) && written == 2;
+    CloseHandle(pipe);
+    return ok ? n : 0;
+}
+
+static int exchange(BOOL observations, const WCHAR *directory)
+{
+    char request[FRAME], response[JARVIS_OBSERVE_REPLY];
+    DWORD capacity = observations ? JARVIS_OBSERVE_REPLY : FRAME;
+    WCHAR name[128];
+    if (!pipe_name(directory, observations, name)) return 1;
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE);
+    unsigned char prefix[4];
+    int result = 0;
+    while (stdio_exact(in, FALSE, (char *)prefix, (DWORD)sizeof(prefix))) {
+        DWORD length = ((DWORD)prefix[0] << 24) | ((DWORD)prefix[1] << 16) |
+            ((DWORD)prefix[2] << 8) | prefix[3];
+        if (!length || length > FRAME || !stdio_exact(in, FALSE, request, length)) {
+            result = 1;
             break;
         }
-        if (eof && state == WAIT_OBJECT_0) {
-            result = GetExitCodeProcess(child.hProcess, &exit_code) && exit_code == 0
-                ? 0 : SCAN_CHILD_FAILED;
-            break;
-        }
-        Sleep(10);
+        DWORD n = request[length - 1] == '\n' ?
+            exchange_once(name, request, length, response, capacity) : 0;
+        prefix[0] = (unsigned char)(n >> 24);
+        prefix[1] = (unsigned char)(n >> 16);
+        prefix[2] = (unsigned char)(n >> 8);
+        prefix[3] = (unsigned char)n;
+        if (!stdio_exact(out, TRUE, (char *)prefix, (DWORD)sizeof(prefix)) ||
+            (n && !stdio_exact(out, TRUE, response, n))) break;
+        SecureZeroMemory(request, length);
+        SecureZeroMemory(response, n);
     }
-done:
-    if (job) CloseHandle(job); /* kills all remaining descendants before output */
-    if (child.hProcess) { WaitForSingleObject(child.hProcess, 1000); CloseHandle(child.hProcess); }
-    if (child.hThread) CloseHandle(child.hThread);
-    if (read) CloseHandle(read);
-    if (write) CloseHandle(write);
-    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
-    if (result == 0 && (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), output, total, &written, NULL) || written != total)) result = SCAN_OUTPUT_WRITE;
-    if (target != INVALID_HANDLE_VALUE) CloseHandle(target);
-    if (output) SecureZeroMemory(output, MAX_SCAN);
-    free(output);
+    SecureZeroMemory(request, sizeof(request));
+    SecureZeroMemory(response, sizeof(response));
     return result;
 }
 
@@ -1394,80 +1236,6 @@ static int ok_result(BOOL valid)
        requires the exact OK response from its redirected standard output. */
     if (out && out != INVALID_HANDLE_VALUE) (void)WriteFile(out, "OK", 2, &n, NULL);
     return 0;
-}
-
-/* Bounded local resource observation. The host resolves an explicitly
-   authorized checkout and a literal relative path. Reject reparse components,
-   alternate streams, device names, multi-linked files and nonordinary handles. */
-static BOOL safe_relative(const WCHAR *relative, BOOL project)
-{
-    size_t len = wcslen(relative);
-    if (!len || len > 128 || relative[0] == L'/' || relative[len - 1] == L'/') return FALSE;
-    const WCHAR *part = relative;
-    for (const WCHAR *p = relative; ; ++p) {
-        WCHAR c = *p;
-        if (c == L'/' || c == 0) {
-            size_t n = (size_t)(p - part);
-            if (!n || part[0] == L'.' || part[0] == L' ' || part[n - 1] == L'.' || part[n - 1] == L' ') return FALSE;
-            size_t stem = 0;
-            while (stem < n && part[stem] != L'.') ++stem;
-            if ((stem == 3 && (!_wcsnicmp(part, L"con", 3) || !_wcsnicmp(part, L"prn", 3) ||
-                 !_wcsnicmp(part, L"aux", 3) || !_wcsnicmp(part, L"nul", 3))) ||
-                (stem == 4 && (!_wcsnicmp(part, L"com", 3) || !_wcsnicmp(part, L"lpt", 3)) &&
-                 part[3] >= L'0' && part[3] <= L'9')) return FALSE;
-            if (!c) break;
-            part = p + 1;
-        } else if (!((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') ||
-                     (c >= L'0' && c <= L'9') || c == L'_' || c == L'-' || c == L'.' ||
-                     (project && c == L' '))) return FALSE;
-    }
-    if (project) return TRUE;
-    const WCHAR *ext = wcsrchr(part, L'.');
-    return ext && (!_wcsicmp(ext, L".ex") || !_wcsicmp(ext, L".exs") || !_wcsicmp(ext, L".c") ||
-        !_wcsicmp(ext, L".h") || !_wcsicmp(ext, L".md") || !_wcsicmp(ext, L".txt") || !_wcsicmp(ext, L".py") ||
-        !_wcsicmp(ext, L".js") || !_wcsicmp(ext, L".ts"));
-}
-
-static HANDLE open_work_file(const WCHAR *root, const WCHAR *relative, BOOL project,
-    BY_HANDLE_FILE_INFORMATION *info)
-{
-    WCHAR base[MAX_PATH], full[MAX_PATH], checked[MAX_PATH], final[MAX_PATH + 4], expected[MAX_PATH + 4];
-    if (!safe_relative(relative, project) || !checkout(root, base) ||
-        FAILED(StringCchPrintfW(full, MAX_PATH, L"%s\\%s", base, relative))) return INVALID_HANDLE_VALUE;
-    for (WCHAR *p = full; *p; ++p) if (*p == L'/') *p = L'\\';
-    if (!ordinary_path(full, FALSE, checked) || _wcsicmp(full, checked) ||
-        FAILED(StringCchPrintfW(expected, ARRAYSIZE(expected), L"\\\\?\\%s", checked))) return INVALID_HANDLE_VALUE;
-    HANDLE file = CreateFileW(checked, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
-        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-    if (file == INVALID_HANDLE_VALUE) return file;
-    DWORD name_len = GetFinalPathNameByHandleW(file, final, (DWORD)ARRAYSIZE(final), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    if (!name_len || name_len >= (DWORD)ARRAYSIZE(final) || _wcsicmp(final, expected) ||
-        GetFileType(file) != FILE_TYPE_DISK || !GetFileInformationByHandle(file, info) ||
-        (info->dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
-        info->nNumberOfLinks != 1 || !ordinary_path(full, FALSE, checked)) {
-        CloseHandle(file);
-        return INVALID_HANDLE_VALUE;
-    }
-    return file;
-}
-
-static int work_read(const WCHAR *root, const WCHAR *relative, BOOL project)
-{
-    BY_HANDLE_FILE_INFORMATION info;
-    HANDLE file = open_work_file(root, relative, project, &info);
-    if (file == INVALID_HANDLE_VALUE) return 1;
-    DWORD limit = project ? MAX_SCAN : 2048u;
-    DWORD read = 0, written = 0;
-    BOOL ok = info.nFileSizeHigh == 0 && info.nFileSizeLow <= limit &&
-        (project || info.nFileSizeLow > 0);
-    char *data = ok ? malloc(info.nFileSizeLow ? info.nFileSizeLow : 1u) : NULL;
-    if (!data) ok = FALSE;
-    if (ok) ok = ReadFile(file, data, info.nFileSizeLow, &read, NULL) && read == info.nFileSizeLow;
-    CloseHandle(file);
-    if (ok) ok = WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), data, read, &written, NULL) && written == read;
-    if (data) SecureZeroMemory(data, info.nFileSizeLow);
-    free(data);
-    return ok ? 0 : 1;
 }
 
 /* Fixed private selectors, never caller-chosen filenames. */
@@ -1703,7 +1471,6 @@ static BOOL replay_utc(const WCHAR *value,uint64_t *out)
 
 int jarvis_native_helper(int argc, WCHAR **argv)
 {
-    WCHAR checked[MAX_PATH];
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-selected-window")) return jarvis_selected_window(argv[2], NULL);
     if (argc == 4 && !wcscmp(argv[1], L"--jarvis-window-read")) return jarvis_selected_window(argv[2], argv[3]);
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-editor-relay")) return editor_relay(argv[2]);
@@ -1725,20 +1492,5 @@ int jarvis_native_helper(int argc, WCHAR **argv)
         return WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),identity,64,&written,NULL) && written==64 ? 0 : 1;
     }
     if (argc == 3 && !wcscmp(argv[1], L"--jarvis-profile-check")) return ok_result(profile_check(argv[2]));
-    if (argc == 3 && !wcscmp(argv[1], L"--jarvis-checkout")) return ok_result(checkout(argv[2], checked));
-    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-work-read")) return work_read(argv[2], argv[3], FALSE);
-    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-work-excerpt")) return work_read(argv[2], argv[3], TRUE);
-    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-scan")) return scan(argv[2], argv[3], SCAN_STATUS, NULL, NULL);
-    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-work-status")) return scan(argv[2], argv[3], SCAN_WORK_STATUS, NULL, NULL);
-    if (argc == 5 && !wcscmp(argv[1], L"--jarvis-work-diff")) return scan(argv[2], argv[3], SCAN_WORK_DIFF, argv[4], NULL);
-    if (argc == 4 && !wcscmp(argv[1], L"--jarvis-config")) return scan(argv[2], argv[3], SCAN_CONFIG, NULL, NULL);
-    if (argc == 5 && !wcscmp(argv[1], L"--jarvis-history")) return scan(argv[2], argv[3], SCAN_HISTORY, NULL, argv[4]);
-    if (argc == 5 && !wcscmp(argv[1], L"--jarvis-history-one")) return scan(argv[2], argv[3], SCAN_HISTORY_ONE, NULL, argv[4]);
-    if (argc == 6 && !wcscmp(argv[1], L"--jarvis-history-distance")) return scan(argv[2], argv[3], SCAN_HISTORY_DISTANCE, argv[5], argv[4]);
-    if (argc == 6 && !wcscmp(argv[1], L"--jarvis-history-ancestor")) return scan(argv[2], argv[3], SCAN_HISTORY_ANCESTOR, argv[5], argv[4]);
-    if (argc == 5 && !wcscmp(argv[1], L"--jarvis-index-diff")) return scan(argv[2], argv[3], SCAN_INDEX_DIFF, argv[4], NULL);
-    if (argc == 5 && !wcscmp(argv[1], L"--jarvis-unstaged-diff")) return scan(argv[2], argv[3], SCAN_UNSTAGED_DIFF, argv[4], NULL);
-    if (argc == 5 && !wcscmp(argv[1], L"--jarvis-commit-paths")) return scan(argv[2], argv[3], SCAN_COMMIT_PATHS, NULL, argv[4]);
-    if (argc == 6 && !wcscmp(argv[1], L"--jarvis-commit-diff")) return scan(argv[2], argv[3], SCAN_COMMIT_DIFF, argv[5], argv[4]);
     return 1;
 }

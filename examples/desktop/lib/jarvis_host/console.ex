@@ -843,7 +843,7 @@ defmodule NookDesktop.JarvisHost.Console do
         row = counts[key]
 
         ["<tr><td>", e(kind), "<br><small>", e(collection_scope(kind, t)), "</small></td><td>",
-         e(path), "</td><td>", e(worker), guest_health(status.guest_health[key]), "</td>",
+         e(path), "</td><td>", e(worker), "</td>",
          collection_counts(row), "</tr>"]
       end)
 
@@ -858,10 +858,10 @@ defmodule NookDesktop.JarvisHost.Console do
       " · Interpretation: ", e(Map.get(flags, :interpret, Map.get(flags, "interpret", :unknown))),
       " · Memory: ", e(Map.get(flags, :memory, Map.get(flags, "memory", :unknown))), "</p>",
       "<p>Retained counts exclude forgotten, expired and derived material; permanent/pinned originals only. Recent means committed in the last 15 minutes. A quiet source is not necessarily broken. Gap rows are not lost-event counts.</p>",
-      "<div class='table-scroll'><table><tr><th>Source / mechanism</th><th>Authorized scope</th><th>Worker / guest health</th>",
+      "<div class='table-scroll'><table><tr><th>Source / mechanism</th><th>Authorized scope</th><th>Worker</th>",
       "<th>Retained</th><th>Last 15 min</th><th>Last committed / observed (UTC)</th><th>Payload bytes</th><th>Gap reasons</th></tr>",
       rows, "</table></div>",
-      "<p>Independent WSL inventory continues while the Windows provider is stopped, provided Ubuntu is running and the exact owner opt-in remains valid. Maintenance pause stops guest acquisition too. Windows OS process logging is independent and continues until the owner removes the native services. Snapshot reconciliation does not capture every transient event or file content.</p></details>"
+      "<p>Filesystem notifications require a running provider. No inventory scans or file contents are collected by this lane. Native process sensors are separate and may continue logging until explicitly stopped.</p></details>"
     ]
 
     {H.CollectionOverview.render(status, targets, counts, desktop, System.system_time(:millisecond), review), details}
@@ -902,26 +902,7 @@ defmodule NookDesktop.JarvisHost.Console do
     end
   end
 
-  defp guest_health(nil), do: []
-  defp guest_health(%{state: "unavailable"}), do: "<br>Guest collector unavailable"
-  defp guest_health(health) do
-    age = if health.last_scan_us, do: System.system_time(:microsecond) - health.last_scan_us
-    state = cond do
-      System.system_time(:millisecond) - health.sampled_ms > 15_000 -> "stale health sample"
-      health.state == "degraded" -> "degraded"
-      is_nil(age) or age < 0 or age > 90_000_000 -> "stale scan"
-      true -> health.state
-    end
-    ["<br>Guest: ", e(state), " · ", e(health.inventory), " files · ", e(health.pending),
-     " pending · scan ", e(collection_time(health.last_scan_us)), " UTC",
-     if(health.issue, do: [" · ", e(health.issue)], else: [])]
-  end
-
-  defp collection_scope("ubuntu-files", %{"collection_mode" => :independent}), do: "Independent durable metadata inventory"
-  defp collection_scope("ubuntu-files", %{"collection_mode" => :unavailable}), do: "Guest consent unavailable"
-  defp collection_scope("windows-files", _), do: "Paged metadata inventory"
-  defp collection_scope("file-revisions", _), do: "Selected text revisions (16 KiB maximum)"
-  defp collection_scope("git", _), do: "Branch / HEAD / dirty status"
+  defp collection_scope(kind, _) when kind in ~w(windows-files ubuntu-files), do: "Watchexec filesystem notifications (provider must be running)"
   defp collection_scope("windows-processes", _), do: "Sysmon and Windows termination auditing (selected account)"
   defp collection_scope("ubuntu-processes", _), do: "Independent Tetragon lifecycle (selected root and namespace)"
   defp collection_scope(kind, _) when kind in ~w(runs agents gh), do: "Explicit instrumented publisher only"

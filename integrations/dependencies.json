@@ -1,14 +1,6 @@
 {
   "schema": 1,
-  "dependencies": [
-    {
-      "name": "serde_json",
-      "upstream": "https://github.com/serde-rs/json",
-      "version": "1.0.157",
-      "purpose": "probe JSON",
-      "status": "MIT OR Apache-2.0; checksum and dependencies pinned by Cargo.lock"
-    }
-  ],
+  "dependencies": [],
   "system": [
     "Win32 and Windows SDK COM/UIA",
     "Windows PowerShell 5.1",

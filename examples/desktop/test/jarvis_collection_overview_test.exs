@@ -8,7 +8,7 @@ defmodule NookDesktop.JarvisCollectionOverviewTest do
   @chrome {"desktop", "browser-fixture", "chrome-navigation"}
   @windows {"desktop", "windows-process-fixture", "windows-processes"}
   @targets %{
-    @guest => %{"collection_mode" => :independent, "distribution" => "ubuntu-test", "root" => "/home/test/projects"},
+    @guest => %{"distribution" => "ubuntu-test", "root" => "/home/test/projects"},
     @ubuntu => %{"distribution" => "ubuntu-test", "root" => "/home/test/projects"},
     @chrome => %{"origin" => "http://127.0.0.1:48732"},
     @windows => %{"account" => "Test <fixture>", "project_root" => "C:/fixture"}
@@ -23,13 +23,8 @@ defmodule NookDesktop.JarvisCollectionOverviewTest do
     }
   end
 
-  defp health(attrs \\ %{}) do
-    Map.merge(%{state: "degraded", sampled_ms: @now, last_scan_us: nil,
-      inventory: 93_170, pending: 48_879, issue: "queue_pressure"}, attrs)
-  end
-
   defp status(attrs \\ %{}) do
-    Map.merge(%{phase: :armed, host_paused: false, guest_health: %{@guest => health()}}, attrs)
+    Map.merge(%{phase: :armed, host_paused: false}, attrs)
   end
 
   defp counts do
@@ -49,9 +44,6 @@ defmodule NookDesktop.JarvisCollectionOverviewTest do
     assert page =~ "class='state good'>Recording</p>"
     assert page =~ "Recorder mode"
     assert page =~ "Desktop interpretation: Off"
-    assert page =~ "93,170"
-    assert page =~ "48,879"
-    assert page =~ "Initial inventory in progress; waiting for delivery"
     assert page =~ "47,057"
     assert page =~ "24,802"
     assert page =~ "Recorded coverage interruptions"
@@ -59,42 +51,25 @@ defmodule NookDesktop.JarvisCollectionOverviewTest do
     assert page =~ "Test &lt;fixture&gt;"
     assert page =~ "<h3>Ubuntu processes</h3>"
     assert page =~ "<strong>2</strong> saved in last 15 min"
-    refute page =~ "queue_pressure"
     refute page =~ "<fixture>"
     refute page =~ "guest-fixture"
   end
 
   test "stale and unavailable samples are not displayed as healthy or zero" do
-    stale = status(%{guest_health: %{@guest => health(%{sampled_ms: @now - 15_001})}})
+    stale = status()
     page = render(stale, Map.delete(counts(), @guest), %{desktop() | sample_age_ms: 2_001})
     assert page =~ "Desktop status unavailable"
-    assert page =~ "Guest status unavailable or out of date"
     assert page =~ "No complete total can be shown"
     assert page =~ "Saved counts unavailable"
-    refute page =~ "93,170"
     refute page =~ "class='state good'"
     refute page =~ "<strong>0</strong><span>Saved originals"
   end
 
   test "maintenance supersedes recent recording and guest health samples" do
-    ready = health(%{state: "ready", last_scan_us: @now * 1_000, pending: 0, issue: nil})
-    page = render(status(%{host_paused: true, guest_health: %{@guest => ready}}), %{}, desktop())
+    page = render(status(%{host_paused: true}), %{}, desktop())
     assert page =~ "Maintenance mode"
     assert page =~ "Saved counts are unavailable"
     refute page =~ "class='state good'"
-    refute page =~ "Caught up with last scan"
-    refute page =~ "93,170"
-  end
-
-  test "a fresh scan with pending observations is distinct from a caught-up queue" do
-    ready = health(%{state: "ready", last_scan_us: @now * 1_000, pending: 3, issue: nil})
-    page = render(status(%{guest_health: %{@guest => ready}}), counts(), desktop())
-    assert page =~ "Transferring saved observations"
-    refute page =~ "Caught up with last scan"
-
-    page = render(status(%{guest_health: %{@guest => %{ready | pending: 0}}}), counts(), desktop())
-    assert page =~ "Caught up with last scan"
-    assert page =~ "does not prove complete coverage"
   end
 
   test "loss and unknown configuration are not confused with assistant readiness" do

@@ -34,6 +34,59 @@ defmodule NookDesktop.JarvisHost.Process do
     _ -> {:error, :process_failed}
   end
 
+  @doc "Exchange one framed request on a port owned by the calling OTP process."
+  def exchange(exe, args, input, timeout)
+      when is_binary(input) and byte_size(input) in 1..8192 do
+    key = {__MODULE__, :exchange, exe, args}
+
+    case exchange_port(key, exe, args) do
+      {:ok, port} -> exchange_request(key, port, input, timeout)
+      error -> error
+    end
+  end
+
+  defp exchange_port(key, exe, args) do
+    port = Process.get(key)
+
+    if is_port(port) and Port.info(port) do
+      {:ok, port}
+    else
+      if is_binary(exe) and Path.type(exe) == :absolute and File.regular?(exe) do
+        port = Port.open({:spawn_executable, String.to_charlist(exe)}, [
+          :binary, :exit_status, :use_stdio, :hide, {:packet, 4},
+          {:args, Enum.map(args, &String.to_charlist/1)}
+        ])
+        Process.put(key, port)
+        {:ok, port}
+      else
+        {:error, :unavailable}
+      end
+    end
+  rescue
+    _ -> {:error, :unavailable}
+  end
+
+  defp exchange_request(key, port, input, timeout) do
+    true = Port.command(port, input)
+
+    receive do
+      {^port, {:data, <<>>}} -> {:error, :transport_failed}
+      {^port, {:data, bytes}} when byte_size(bytes) <= @max -> {:ok, bytes}
+      {^port, {:data, _}} -> drop_exchange(key, port, :output_limit)
+      {^port, {:exit_status, _}} -> drop_exchange(key, port, :transport_failed)
+    after
+      timeout -> drop_exchange(key, port, :timeout)
+    end
+  rescue
+    _ -> drop_exchange(key, port, :transport_failed)
+  end
+
+  defp drop_exchange(key, port, reason) do
+    Process.delete(key)
+    close(port)
+    {:error, reason}
+  end
+
   # A port can disappear between info/1 and close/1 after exit_status.
   # Cleanup must not turn an already collected successful result into failure.
   defp close(port) do

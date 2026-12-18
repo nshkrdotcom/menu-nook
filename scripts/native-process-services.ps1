@@ -5,8 +5,11 @@ param([Parameter(Mandatory=$true)][ValidateSet('Stage','Enable','Remove')][strin
     [string]$Distribution = 'ubuntu26-dev',
     [string]$Cache = (Join-Path $env:USERPROFILE 'Downloads\jarvis-upstream-cache'),
     [switch]$EnableAccountProcessAudit,
-    [switch]$DiscardNativeState)
+    [switch]$DiscardNativeState,
+    [string]$LogPath)
 $ErrorActionPreference = 'Stop'
+if ($LogPath) { Start-Transcript -Path $LogPath -Force | Out-Null }
+try {
 $repo = Split-Path $PSScriptRoot
 . (Join-Path $PSScriptRoot 'nook-lifecycle.ps1')
 . (Join-Path $PSScriptRoot 'native-process-selection.ps1')
@@ -26,8 +29,8 @@ $sysmon = Join-Path $base 'Sysmon64.exe'
 $channel = 'Microsoft-Windows-Sysmon/Operational'
 $utf8 = [Text.UTF8Encoding]::new($false,$true)
 $subcategory = '/subcategory:{0CCE922C-69AE-11D9-BED3-505054503030}'
-$production = Join-Path $repo 'integrations\observation\production.py'
-$guest = Join-Path $repo 'integrations\observation\guest_service.py'
+. (Join-Path $repo 'integrations\observation\upstream.ps1')
+$guest = Join-Path $repo 'integrations\observation\native-guest.sh'
 function Write-Json([string]$Path,$Value) {
     [IO.File]::WriteAllText($Path,($Value | ConvertTo-Json -Depth 20 -Compress),$utf8)
 }
@@ -100,14 +103,6 @@ function Invoke-Sysmon([string[]]$Arguments,[string]$Label) {
     try { if ($p.ExitCode -ne 0) { throw "Sysmon $Label failed: exit $($p.ExitCode)" } } finally { $p.Dispose() }
     return $out
 }
-function Invoke-Python([string[]]$Arguments) {
-    $py = Get-Command py.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($py) { & $py.Source -3 -I -B @Arguments } else {
-        $py = Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
-        & $py.Source -I -B @Arguments
-    }
-    if ($LASTEXITCODE -ne 0) { throw 'Native telemetry Python step failed.' }
-}
 function Map-Guest([string]$Path) {
     $result = & wsl.exe -d $Distribution --exec wslpath -a $Path
     if ($LASTEXITCODE -ne 0 -or @($result).Count -ne 1 -or $result -cnotmatch '^/mnt/[a-z]/') { throw 'Expected mounted Windows path in selected WSL distribution.' }
@@ -141,7 +136,7 @@ function Stop-Owned($s) {
     try {
         if ($s.guest) {
             $guestPath = Map-Guest $guest
-            & wsl.exe -d $Distribution -u root --exec /usr/bin/python3 -I -B $guestPath remove
+            & wsl.exe -d $Distribution -u root --exec /bin/bash $guestPath remove
             if ($LASTEXITCODE -ne 0) { throw 'Owned WSL sensor removal failed.' }
         }
     } catch { $failed += 'WSL' }
@@ -187,16 +182,24 @@ if ($Action -eq 'Stage') {
     if ((Test-Path -LiteralPath $base) -or (Test-Path -LiteralPath $spool)) { throw 'Existing native state. Remove explicitly first.' }
     # Root-side preflight checks only. No existing systemd units or config overwritten.
     $guestPath = Map-Guest $guest
-    & wsl.exe -d $Distribution -u root --exec /usr/bin/python3 -I -B $guestPath preflight
+    & wsl.exe -d $Distribution -u root --exec /bin/bash $guestPath preflight
     if ($LASTEXITCODE -ne 0) { throw 'WSL native process preflight failed.' }
     New-PrivateDirectory $base @('S-1-5-18','S-1-5-32-544') 'S-1-5-32-544'
     $s = [pscustomobject]@{version=1;owner=$identity.User.Value;distribution=$Distribution;profile=$profile;sysmon=$false;audit_before=$audit;audit_changed=$false;guest=$false;task=$false;enabled=$false}
     Write-Json $statePath $s
     New-PrivateDirectory $spool @('S-1-5-18',$identity.User.Value) $identity.User.Value
     [void](New-Item -ItemType Directory -Path (Join-Path $base 'queue'))
-    Invoke-Python @($production,'stage-windows',$Cache,$base)
+    Copy-NookUpstreamExecutable 'otel-windows' $Cache $collector 'otelcol-contrib.exe'
+    [void](Get-NookUpstreamAsset 'tetragon-linux' $Cache)
+    [void](Get-NookUpstreamAsset 'watchexec-linux' $Cache)
     $zip = Join-Path $Cache 'Sysmon.zip'
-    if (!(Test-Path -LiteralPath $zip -PathType Leaf)) { Invoke-WebRequest -UseBasicParsing -Uri 'https://download.sysinternals.com/files/Sysmon.zip' -OutFile $zip }
+    if (!(Test-Path -LiteralPath $zip -PathType Leaf)) {
+        $previousProgress = $ProgressPreference
+        try {
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://download.sysinternals.com/files/Sysmon.zip' -OutFile $zip
+        } finally { $ProgressPreference = $previousProgress }
+    }
     Assert-Ordinary $zip
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $z = [IO.Compression.ZipFile]::OpenRead($zip)
@@ -225,9 +228,9 @@ if ($Action -eq 'Stage') {
     $keys = @{}; foreach ($source in $sources) { $keys[$source.id] = New-Key }
     $cutoff = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ',[Globalization.CultureInfo]::InvariantCulture)
     Write-Json $planPath @{sources=$sources;keys=$keys;spool=$spool;storage=(Join-Path $base 'queue');cutoff=$cutoff}
-    Invoke-Python @($production,'config',$planPath,$configPath)
+    Write-NookCollectorConfig (Get-Content -LiteralPath $planPath -Raw | ConvertFrom-Json) $configPath
     $p = Start-Process -FilePath $collector -ArgumentList @('validate','--config',('"' + $configPath + '"')) -NoNewWindow -PassThru -Wait -RedirectStandardOutput (Join-Path $base 'validate.out') -RedirectStandardError (Join-Path $base 'validate.err')
-    try { if ($p.ExitCode -ne 0) { Invoke-Python @($production,'diagnose',(Join-Path $base 'validate.err')); throw 'Production OTel configuration rejected. No recorder reset or sensor installation performed. Inspect only safe diagnostic categories.' } } finally { $p.Dispose() }
+    try { if ($p.ExitCode -ne 0) { throw 'Production OTel configuration rejected. No recorder reset or sensor installation performed. Inspect only safe diagnostic categories.' } } finally { $p.Dispose() }
     Write-Host 'NATIVE PROCESS SERVICE PREFLIGHT PASSED' -ForegroundColor Green
     return
 }
@@ -268,9 +271,9 @@ $pendingConfig = Join-Path $base 'collector-enable.json'
 if ((Test-Path -LiteralPath $pendingPlan) -or (Test-Path -LiteralPath $pendingConfig)) { throw 'Interrupted collector preparation; inspect owned stage.' }
 try {
     Write-Json $pendingPlan $plan
-    Invoke-Python @($production,'config',$pendingPlan,$pendingConfig)
+    Write-NookCollectorConfig $plan $pendingConfig
     $p = Start-Process -FilePath $collector -ArgumentList @('validate','--config',('"' + $pendingConfig + '"')) -NoNewWindow -Wait -PassThru -RedirectStandardOutput (Join-Path $base 'enable-validate.out') -RedirectStandardError (Join-Path $base 'enable-validate.err')
-    try { if ($p.ExitCode -ne 0) { Invoke-Python @($production,'diagnose',(Join-Path $base 'enable-validate.err')); throw 'Owner-credential OTel config validation failed.' } } finally { $p.Dispose() }
+    try { if ($p.ExitCode -ne 0) { throw 'Owner-credential OTel config validation failed.' } } finally { $p.Dispose() }
     [IO.File]::Replace($pendingConfig,$configPath,[NullString]::Value)
 } finally {
     foreach ($path in @($pendingPlan,$pendingConfig)) { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force } }
@@ -279,14 +282,18 @@ Write-Host "Validated collector configuration with $($actual.Count) owner-create
 if (!(Test-Path -LiteralPath (Join-Path $profile 'guest-collection.paused') -PathType Leaf)) { throw 'Profile must remain paused.' }
 try {
     $linux = @($actual | Where-Object {$_.kind -ceq 'ubuntu-processes'})
-    $guestPlan = Join-Path $spool 'owner-install.json'
-    Write-Json $guestPlan @{uid=$linux[0].target.uid;roots=@($linux | ForEach-Object {$_.target.root});profile=(Map-Guest (Join-Path $profile 'profile.json'));profile_sha256=(Get-FileHash -LiteralPath (Join-Path $profile 'profile.json') -Algorithm SHA256).Hash.ToLowerInvariant();spool=(Map-Guest $spool)}
+    $guestPath = Map-Guest $guest
+    $archivePath = Map-Guest (Get-NookUpstreamAsset 'tetragon-linux' $Cache)
+    $watchArchive = Map-Guest (Get-NookUpstreamAsset 'watchexec-linux' $Cache)
+    $profilePath = Map-Guest (Join-Path $profile 'profile.json')
+    $profileHash = (Get-FileHash -LiteralPath (Join-Path $profile 'profile.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+    $spoolPath = Map-Guest $spool
+    $roots = @($linux | ForEach-Object {$_.target.root})
     $s.guest = $true; Write-Json $statePath $s
-    try {
-        $guestPath = Map-Guest $guest; $guestPlanPath = Map-Guest $guestPlan; $archivePath = Map-Guest (Join-Path $Cache 'tetragon-v1.8.0-amd64.tar.gz')
-        & wsl.exe -d $Distribution -u root --exec /usr/bin/python3 -I -B $guestPath install $guestPlanPath $archivePath
-        if ($LASTEXITCODE -ne 0) { throw 'Native WSL service installation or policy test failed.' }
-    } finally { Remove-Item -LiteralPath $guestPlan -Force -ErrorAction SilentlyContinue }
+    & wsl.exe -d $Distribution -u root --exec /bin/bash $guestPath install $archivePath $profilePath $profileHash $spoolPath ([string]$linux[0].target.uid) @roots
+    if ($LASTEXITCODE -ne 0) { throw 'Native WSL service installation failed.' }
+    & wsl.exe -d $Distribution -u root --exec /bin/bash $guestPath install-watchexec $watchArchive
+    if ($LASTEXITCODE -ne 0) { throw 'Pinned WSL Watchexec installation failed.' }
     if (Test-SysmonInstalled) { throw 'Sysmon state changed during staging. Left unchanged.' }
     if ((Get-AuditSetting) -ne $s.audit_before) { throw 'Audit policy changed during staging. Left unchanged.' }
     $s.sysmon = $true; Write-Json $statePath $s
@@ -304,8 +311,11 @@ try {
     $s.task = $true; Write-Json $statePath $s
     Register-ScheduledTask -TaskName $task -Action $act -Trigger $trigger -Principal $principal -Settings $settings | Out-Null
     Start-ScheduledTask -TaskName $task
-    Start-Sleep -Seconds 3
-    if ((Get-ScheduledTask -TaskName $task).State -ne 'Running') { throw 'Native telemetry task did not remain running.' }
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ((Get-ScheduledTask -TaskName $task).State -ne 'Running') {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Native telemetry task did not start.' }
+        Start-Sleep -Milliseconds 200
+    }
     $s.enabled = $true; Write-Json $statePath $s
     Remove-Item -LiteralPath $planPath -Force
     Write-Host 'NATIVE PROCESS SERVICES INSTALLED' -ForegroundColor Green
@@ -315,3 +325,5 @@ try {
     Stop-Owned $s
     throw
 }
+
+} finally { if ($LogPath) { Stop-Transcript | Out-Null } }

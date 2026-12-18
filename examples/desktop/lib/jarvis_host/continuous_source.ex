@@ -18,34 +18,6 @@ defmodule NookDesktop.JarvisHost.ContinuousSource do
   end
 
   def init(
-        %{selection: %{"kind" => "ubuntu-files"} = selection,
-          config: config} = source, key, cursor
-      ) do
-    with {:ok, producer} <- H.GuestFiles.init(selection, config) do
-      init_local(Map.put(source, :producer, {H.GuestFiles, producer}), key, cursor)
-    end
-  end
-
-  def init(
-        %{
-          selection: %{"kind" => kind, "target" => %{"environment" => env}} = selection,
-          config: config
-        } = source,
-        key,
-        cursor
-      )
-      when (kind == "git" and env in ~w(windows wsl)) or
-             kind in ~w(windows-files file-revisions) do
-    module = if kind == "git", do: H.WorkstationGit, else: H.WorkstationFiles
-
-    with {:ok, producer} <- module.init(selection, config),
-         {:ok, state} <-
-           H.WorkstationSource.init(Map.put(source, :producer, {module, producer}), key, cursor) do
-      {:ok, %{local: state}}
-    end
-  end
-
-  def init(
         %{selection: %{"kind" => kind, "target" => _} = selection, config: %{dir: _} = config} =
           source,
         key,

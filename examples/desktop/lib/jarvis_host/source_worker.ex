@@ -31,7 +31,7 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     Process.monitor(opts.manager)
     Process.monitor(opts.gate)
     send(self(), :open)
-    {:ok, Map.merge(opts, %{lease: nil, cursor: nil, adapter_state: nil, process_key: nil, claim: nil})}
+    {:ok, Map.merge(opts, %{lease: nil, cursor: nil, adapter_state: nil, process_key: nil, claim: nil, watch: nil})}
   end
 
   @impl true
@@ -48,6 +48,15 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
           _ -> {:stop, :normal, s}
         end
       else
+        if elem(s.key, 2) in ~w(windows-files ubuntu-files) do
+          case H.Watchexec.open(s.source.selection, s.source.config) do
+            {:ok, watch} ->
+              send(self(), :watch_flush)
+              status(s, :reading)
+              {:noreply, %{s | lease: lease, cursor: cursor, watch: watch}}
+            _ -> {:stop, :normal, s}
+          end
+        else
         case s.source.adapter.init(s.source, s.key, cursor) do
           {:ok, adapter_state} ->
             send(self(), :read)
@@ -55,6 +64,7 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
           error ->
             H.DesktopTrace.source(s.key, error)
             {:stop, :normal, s}
+        end
         end
       end
     else
@@ -87,6 +97,52 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
 
       _ ->
         {:stop, :normal, s}
+    end
+  end
+
+  # Watchexec owns OS notifications and filtering. The only in-memory batch
+  # here is bounded; excess observations are explicitly represented as a gap.
+  def handle_info({port, {:data, line}}, %{watch: %{port: port} = watch} = s) do
+    watch = H.Watchexec.accept(watch, line)
+    if not watch.scheduled and watch.pending != [] do
+      Process.send_after(self(), :watch_flush, 100)
+      {:noreply, %{s | watch: %{watch | scheduled: true}}}
+    else
+      {:noreply, %{s | watch: watch}}
+    end
+  end
+
+  def handle_info({port, {:exit_status, _}}, %{watch: %{port: port}} = s),
+    do: {:stop, :normal, s}
+
+  def handle_info(:watch_flush, %{watch: watch} = s) when is_map(watch) do
+    {events, rest} = Enum.split(watch.pending, s.spec.items)
+    if events == [] do
+      status(s, :idle)
+      {:noreply, %{s | watch: %{watch | scheduled: false}}}
+    else
+      result =
+        case Jarvis.reserve_page(s.gate, s.lease, s.spec) do
+          {:ok, ticket} ->
+            try do
+              with :ok <- Jarvis.begin_read(s.gate, ticket),
+                do: commit_events(s, ticket, events, "observed_by_host")
+            after
+              Jarvis.release_page(s.gate, ticket)
+            end
+          error -> error
+        end
+      case result do
+        {:ok, cursor} ->
+          status(s, :committed)
+          send(self(), :watch_flush)
+          {:noreply, %{s | cursor: cursor, watch: %{watch | pending: rest, scheduled: true}}}
+        {:error, reason} when reason in [:busy, :capacity] ->
+          status(s, reason)
+          Process.send_after(self(), :watch_flush, 250)
+          {:noreply, s}
+        _ -> {:stop, :normal, s}
+      end
     end
   end
 
@@ -129,7 +185,7 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
       with {:ok, events} <- H.NativeProcess.decode(body, s.source.selection, s.spec.items) do
         case events do
           [] -> {:filtered, s.cursor}
-          _ -> commit_process(s, ticket, events)
+          _ -> commit_events(s, ticket, events, "source_utc")
         end
       end
     next = release_claim(s)
@@ -139,6 +195,9 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
       {:ok, cursor} ->
         status(s, :committed)
         {:reply, :committed, %{next | cursor: cursor}}
+      {:error, reason} when reason in [:busy, :capacity, :invalid_page, :invalid_event, :invalid_process_payload] ->
+        status(s, :busy)
+        {:reply, {:error, reason}, next}
       _ ->
         # Reopen the durable frontier on any uncertain commit. A response lost
         # after commit will replay with the same native identity, not a new original.
@@ -160,9 +219,8 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
     %{s | claim: nil}
   end
 
-  defp commit_process(s, ticket, events) do
-    with {:ok, bytes} <- H.WorkstationPage.encode_many(s.key, s.spec, s.cursor, events, "source_utc"),
-         {:ok, page} <- H.RetainedPage.decode(bytes, s.key, s.spec),
+  defp commit_events(s, ticket, events, basis) do
+    with {:ok, page} <- H.WorkstationPage.build(s.key, s.spec, s.cursor, events, basis),
          {:ok, receipt} <- Jarvis.admit(s.gate, ticket, page.first, page.previous, page.following, page.items),
          {:ok, cursor} <- Jarvis.Contracts.RetainedReceipt.advance(receipt, page, s.cursor) do
       H.DesktopTrace.source(s.key, {:page, length(page.items)})
@@ -206,9 +264,6 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
 
   defp schedule({:empty, %{spec: %{locator: :foreground}} = next}),
     do: later(next, :read, 250, :idle)
-
-  defp schedule({:idle, %{adapter_state: %{local: %{module: H.GuestFiles}}} = next}),
-    do: later(next, :read, 2_000, :idle)
 
   defp schedule({:idle, %{source: %{adapter: H.ContinuousSource}} = next}),
     do: later(next, :read, 250, :idle)

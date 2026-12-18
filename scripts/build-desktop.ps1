@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Generic, [switch]$Test, [switch]$Dialyzer,
+param([switch]$Generic, [switch]$Test, [switch]$NativeTest, [switch]$Dialyzer,
     [string]$CacheDirectory, [string]$ReuseNativeFrom)
 $ErrorActionPreference = 'Stop'
 if ($ReuseNativeFrom -and ($Test -or $Generic)) { throw 'Native reuse applies to signed paired releases.' }
@@ -18,7 +18,8 @@ try {
     }
     $env:MIX_TARGET = if ($Generic) { 'generic' } else { 'host' }
     $env:MIX_ENV = if ($Test) { 'test' } else { 'prod' }
-    if ($Test -and !$Generic) {
+    if ($NativeTest -and (!$Test -or $Generic)) { throw "Use -NativeTest with -Test." }
+    if ($NativeTest) {
         $previous = Get-NookReusableNative $root
         # The fixture is development output, never part of a signed release.
         # Rebuild it from the current test sources even when native is reused.
@@ -60,11 +61,9 @@ try {
         & mix deps.get --check-locked
         if ($LASTEXITCODE) { throw 'Locked dependency resolution failed.' }
         if ($Test) {
-            & mix test --warnings-as-errors
+            if ($NativeTest) { & mix test --warnings-as-errors --include live --exclude slow --exclude hindsight }
+            else { & mix test --warnings-as-errors }
             if ($LASTEXITCODE) { throw 'Desktop tests failed.' }
-            if (!$Generic) {
-                & mix test test/jarvis_profile_creation_test.exs --only live --no-compile --warnings-as-errors
-            }
         } else {
             & mix compile --warnings-as-errors
             if ($LASTEXITCODE) { throw 'Desktop production compilation failed.' }

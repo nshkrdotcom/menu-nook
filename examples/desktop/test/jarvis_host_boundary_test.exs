@@ -1,6 +1,6 @@
 defmodule NookDesktop.JarvisHostBoundaryTest do
   use ExUnit.Case, async: true
-  alias NookDesktop.JarvisHost.{Activity, Scanner, Session, Wire}
+  alias NookDesktop.JarvisHost.{Activity, Session, Wire}
 
   alias NookDesktop.JarvisHost.SourceWorker
 
@@ -156,25 +156,6 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
              frame("J4 H #{@host} 1 #{@boot} #{challenge} confirm_arm 7")
   end
 
-  test "cards bind challenge and epoch and hide non-ready content" do
-    alias NookDesktop.JarvisHost.Card
-    card = Card.snapshot("work", "Work", %{"status" => "no_session"}, true)
-    f = %{boot: @boot, epoch: 7}
-    raw = Wire.review_request(@key, @host, 3, f, @host, card)
-
-    assert raw ==
-             frame("J4 H #{@host} 3 #{@boot} #{@host} card 7 recording #{card.revision} - - - -")
-
-    ack = frame("J4 N #{@host} 3 #{@boot} #{@host} 7 card #{card.revision} accepted")
-    assert :ok = Wire.review_response(@key, @host, 3, f, @host, card.revision, ack)
-    assert {:error, _} = Wire.review_response(@key, @host, 4, f, @host, card.revision, ack)
-
-    assert {:error, _} =
-             Wire.review_response(@key, @host, 3, %{f | epoch: 8}, @host, card.revision, ack)
-
-    assert Card.snapshot("work", "Work", %{}, false).text == ""
-  end
-
   test "only confirmation advances arming to armed at a fixed epoch" do
     old = %{boot: @boot, epoch: 4, state: :arming}
     refute Activity.fresh?(old, %{old | epoch: 3})
@@ -195,34 +176,6 @@ defmodule NookDesktop.JarvisHostBoundaryTest do
     assert :ok = Session.observe(owner, %{state: :locked}, nil)
     assert {:error, :unavailable} = Session.open(owner)
     assert {:error, :unauthenticated} = Session.get(owner, rotated.token)
-  end
-
-  test "strict Git parser discards filenames and rejects unsafe config and truncation" do
-    raw =
-      "# branch.head main\0" <>
-        "1 M. metadata private-file\0" <> "1 .M metadata private-file-2\0" <> "? private-name\0"
-
-    assert {:ok,
-            %{
-              "branch" => "main",
-              "staged" => 1,
-              "modified" => 1,
-              "untracked" => 1,
-              "conflicted" => 0
-            }} = Scanner.parse(raw)
-
-    assert {:error, _} = Scanner.parse("# branch.head main")
-    assert {:error, _} = Scanner.parse("# branch.head main\0# branch.head other\0")
-
-    assert Scanner.safe_config?(
-             "core.repositoryformatversion\n0\0remote.origin.url\nhttps://example.invalid\0"
-           )
-
-    refute Scanner.safe_config?("filter.example.clean\nfixture\0")
-    refute Scanner.safe_config?("includeif.gitdir:test.path\nfixture\0")
-    refute Scanner.safe_config?("core.worktree\nfixture\0")
-    refute Scanner.safe_config?("core.bare\nfalse")
-    assert {:error, :invalid_checkout} = Scanner.validate("relative/path", %{})
   end
 
   test "evidence coverage reports truncated search and omitted memory segments" do

@@ -5,9 +5,9 @@ defmodule NookDesktop.JarvisHost.JournalProfile do
   alias NookDesktop.JarvisHost, as: H
   alias H.PrivateFiles, as: F
   @format 1
-  # The guest opt-in and maintenance fence are provisioned before first startup.
+  # Native service selection and maintenance marker are provisioned before first startup.
   # They are current-format control files, not Journal identity or evidence.
-  @initial_files ~w(profile.json profile.lock wire.key hindsight.key settings delivery imports jobs backups guest-collection.json guest-collection.paused guest-collection.epoch)
+  @initial_files ~w(profile.json profile.lock wire.key hindsight.key settings delivery imports jobs backups guest-collection.paused native-collection.json)
 
   def configured(config, settings) do
     key = {"desktop", "native", "measured"}

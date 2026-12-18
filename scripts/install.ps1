@@ -1,4 +1,4 @@
-param([switch]$Start, [switch]$Demo, [switch]$Generic, [string]$ContinuousSources, [string]$GuestDistribution)
+param([switch]$Start, [switch]$Demo, [switch]$Generic, [string]$ContinuousSources, [string]$NativeDistribution)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -13,8 +13,8 @@ if ($paired) {
 }
 $profileDir = Join-Path $env:LOCALAPPDATA 'Menu Nook\Jarvis'
 $fresh = $paired -and !(Test-Path -LiteralPath $profileDir)
-if (($ContinuousSources -or $GuestDistribution) -and !$fresh) { throw 'Source selection requires a fresh profile.' }
-if ($GuestDistribution -and !$ContinuousSources) { throw 'Select guest sources explicitly.' }
+if (($ContinuousSources -or $NativeDistribution) -and !$fresh) { throw 'Source selection requires a fresh profile.' }
+if ($NativeDistribution -and !$ContinuousSources) { throw 'Select guest sources explicitly.' }
 if ($fresh -and (Test-Path -LiteralPath "$profileDir.guard")) { throw 'A journal guard exists without its profile.' }
 if ($Demo) {
     $output = if ($Generic) { Join-Path $root 'out' } else { Get-NookPairedRelease $root }
@@ -76,8 +76,11 @@ if ($fresh) {
         ContinuousSources = $ContinuousSources
     }
     & (Join-Path $PSScriptRoot 'enable-jarvis.ps1') @options
-    if ($GuestDistribution) {
-        & (Join-Path $PSScriptRoot 'enable-jarvis-guest.ps1') -Distribution $GuestDistribution
+    if ($NativeDistribution) {
+        $utf8 = New-Object System.Text.UTF8Encoding($false)
+        [IO.File]::WriteAllText((Join-Path $profileDir 'guest-collection.paused'), 'paused', $utf8)
+        [IO.File]::WriteAllText((Join-Path $profileDir 'native-collection.json'),
+            (ConvertTo-Json -InputObject @{distribution=$NativeDistribution} -Compress), $utf8)
     }
 }
 

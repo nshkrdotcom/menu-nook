@@ -2,7 +2,7 @@ defmodule NookDesktop.JarvisHost.WorkstationTarget do
   @moduledoc "Protected profile selections; external payloads cannot choose targets."
 
   def valid?(kind, %{"root" => root, "environment" => env} = t)
-      when kind in ~w(windows-files file-revisions git gh runs agents) and map_size(t) == 2,
+      when kind in ~w(windows-files gh runs agents) and map_size(t) == 2,
       do: env == "windows" and windows_root?(root)
 
   def valid?("ubuntu-files", %{"root" => root,
@@ -11,7 +11,7 @@ defmodule NookDesktop.JarvisHost.WorkstationTarget do
       do: linux_root?(root) and identifier?(distro)
 
   def valid?(kind, %{"root" => root, "environment" => "wsl", "distribution" => distro} = t)
-      when kind in ~w(file-revisions runs git) and map_size(t) == 3,
+      when kind in ~w(runs) and map_size(t) == 3,
       do: linux_root?(root) and identifier?(distro)
 
   # Windows native termination records have no CWD. This is an explicit

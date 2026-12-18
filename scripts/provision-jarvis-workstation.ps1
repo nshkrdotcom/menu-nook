@@ -3,7 +3,8 @@
 param([switch]$ResetRecorder,
     [switch]$EnableAccountProcessAudit,
     [string]$WindowsRoot = 'C:\Users\Home\projects',
-    [string]$Distribution = 'ubuntu26-dev')
+    [string]$Distribution = 'ubuntu26-dev',
+    [string]$WorkDirectory = (Join-Path $env:USERPROFILE 'temp\jarvis-work'))
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\owner-token.ps1"
 Assert-NookOwnerCreationToken
@@ -19,8 +20,15 @@ function Invoke-NookNativeElevation([ValidateSet('Stage','Enable')][string]$Acti
     $serviceScript = Join-Path $PSScriptRoot 'native-process-services.ps1'
     $parameters = @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"' + $serviceScript + '"'),'-Action',$Action,'-Distribution',$Distribution,'-EnableAccountProcessAudit')
     if ($Action -ceq 'Stage') { $parameters += @('-Selection',('"' + $SelectionPath + '"')) }
+    $nativeLog = Join-Path $WorkDirectory ('native-' + $Action + '-' + [guid]::NewGuid().ToString('N') + '.txt')
+    $parameters += @('-LogPath',('"' + $nativeLog + '"'))
     $proc = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList $parameters -Verb RunAs -Wait -PassThru
-    try { if ($proc.ExitCode -ne 0) { throw "Privileged native $Action failed; leave profile paused." } } finally { $proc.Dispose() }
+    try {
+        if ($proc.ExitCode -ne 0) { throw "Privileged native $Action failed; leave profile paused." }
+    } finally {
+        $proc.Dispose()
+        if (Test-Path -LiteralPath $nativeLog -PathType Leaf) { Get-Content -LiteralPath $nativeLog | Out-Host }
+    }
 }
 function Assert-OrdinaryPath([string]$Path) {
     for ($p = $Path; $p; $p = Split-Path $p -Parent) {
@@ -50,24 +58,11 @@ $WindowsRoot = [IO.Path]::GetFullPath($WindowsRoot).TrimEnd('\')
 if (!(Test-Path -LiteralPath $WindowsRoot -PathType Container)) { throw 'Windows projects root unavailable.' }
 Assert-OrdinaryPath $WindowsRoot
 $linuxRoots = @('/home/home/p/g/n','/home/home/p/g/North-Shore-AI','/home/home/p/g/g')
-$linuxGit = @('/home/home/p/g/n/AITrace','/home/home/p/g/North-Shore-AI/ExDataCheck','/home/home/p/g/g/gcms')
-$sources = @(
-    New-Source 'windows-files' @{environment='windows';root=$WindowsRoot}
-)
-foreach ($name in @('jarvis','menu-nook')) {
-    $path = Join-Path $WindowsRoot $name
-    if (!(Test-Path -LiteralPath $path -PathType Container)) { throw "Missing repository: $path" }
-    Assert-OrdinaryPath $path
-    $sources += New-Source 'git' @{environment='windows';root=$path}
-}
-foreach ($path in $linuxRoots + $linuxGit) {
+$sources = @(New-Source 'windows-files' @{environment='windows';root=$WindowsRoot})
+foreach ($path in $linuxRoots) {
     & wsl.exe -d $Distribution --exec test -d $path
     if ($LASTEXITCODE -ne 0) { throw "Missing WSL directory: $path" }
-    if ($path -cin $linuxRoots) {
-        $sources += New-Source 'ubuntu-files' @{environment='wsl';distribution=$Distribution;root=$path}
-    } else {
-        $sources += New-Source 'git' @{environment='wsl';distribution=$Distribution;root=$path}
-    }
+    $sources += New-Source 'ubuntu-files' @{environment='wsl';distribution=$Distribution;root=$path}
 }
 $owner = [Security.Principal.WindowsIdentity]::GetCurrent()
 $uid = & wsl.exe -d $Distribution --exec id -u
@@ -80,31 +75,22 @@ $dir = Join-Path $env:LOCALAPPDATA 'Menu Nook\Jarvis'
 $targets = @($dir,"$dir.guard","$dir.replay")
 foreach ($path in $targets) { Assert-DiscardTree $path }
 if (!$ResetRecorder -and @($targets | Where-Object {Test-Path -LiteralPath $_}).Count) { throw 'Recorder exists. Explicit -ResetRecorder is required.' }
-$guestInstaller = & wsl.exe -d $Distribution --exec wslpath -a (Join-Path $repo 'integrations\source-worker\install.bash')
-if ($LASTEXITCODE -ne 0) { throw 'WSL path mapping failed.' }
-$reset = & wsl.exe -d $Distribution --exec wslpath -a (Join-Path $repo 'integrations\source-worker\discard-state.py')
-if ($LASTEXITCODE -ne 0) { throw 'WSL reset path mapping failed.' }
-# Compile/install the current Linux probe before discarding any recordings.
-& wsl.exe -d $Distribution --exec /bin/bash $guestInstaller
-if ($LASTEXITCODE -ne 0) { throw 'Current Linux probe installation failed.' }
-$selection = Join-Path $env:TEMP ('jarvis-sources-' + [guid]::NewGuid().ToString('N') + '.json')
+Assert-OrdinaryPath $WorkDirectory
+[void](New-Item -ItemType Directory -Path $WorkDirectory -Force)
+$selection = Join-Path $WorkDirectory ('jarvis-sources-' + [guid]::NewGuid().ToString('N') + '.json')
 [IO.File]::WriteAllText($selection,(ConvertTo-Json -InputObject $sources -Depth 8 -Compress),[Text.UTF8Encoding]::new($false))
 try {
     Invoke-NookNativeElevation Stage $selection
     $old = New-NookContext $repo
     Stop-NookTray $old
     Stop-NookDemo $old (Get-NookDemoEnrollment $old)
-    & wsl.exe -d $Distribution --exec systemctl --user stop jarvis-guest-collector.service
-    if ($LASTEXITCODE -ne 0) { throw 'Guest service stop failed.' }
     if ($ResetRecorder) {
         foreach ($path in $targets) { Assert-DiscardTree $path }
-        & wsl.exe -d $Distribution --exec /usr/bin/python3 -I -B $reset --discard
-        if ($LASTEXITCODE -ne 0) { throw 'Guest state discard failed.' }
         foreach ($path in $targets) {
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
         }
     }
-    & (Join-Path $PSScriptRoot 'install.ps1') -Demo -Start -ContinuousSources $selection -GuestDistribution $Distribution
+    & (Join-Path $PSScriptRoot 'install.ps1') -Demo -Start -ContinuousSources $selection -NativeDistribution $Distribution
     $current = New-NookContext $repo
     if ($current.Release -cne (Join-Path $release 'desktop-provider')) { throw 'Installed release mismatch.' }
     Assert-NookActivation $current

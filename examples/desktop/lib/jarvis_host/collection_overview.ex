@@ -2,24 +2,23 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
   @moduledoc "Owner-facing collection summary. Presentation only; missing data is not zero."
 
   @groups [
-    {"Windows files", ~w(windows-files),
-     "File names and changes in selected folders, not the contents of every file."},
+    {"Windows and WSL files", ~w(windows-files ubuntu-files),
+     "Watchexec notifications in selected folders while the provider runs. No file contents or historical inventory."},
     {"Ubuntu processes", ~w(ubuntu-processes),
      "Native executions and exits in the selected Ubuntu roots. No shell built-ins, arguments or output."},
     {"Windows processes", ~w(windows-processes),
      "Account-scoped native executions and termination observations. Project context when available. Sysmon and Windows auditing continue independently of Jarvis maintenance; raw command lines can remain in native Windows logs."},
     {"Chrome", ~w(chrome-navigation chrome-interaction chrome-document),
      "Only selected, armed Chrome tabs and approved sites. Not your full browsing history."},
-    {"Documents", ~w(notepad file-revisions),
+    {"Documents", ~w(notepad),
      "Selected document text and bounded text revisions. Not all open documents."},
-    {"Git and development tools", ~w(git agents runs gh),
-     "Git status and instrumented tool activity. Not complete diffs, conversations or command history."}
+    {"Git and development tools", ~w(agents runs gh),
+     "Instrumented tool activity. Not complete diffs, conversations or command history."}
   ]
 
-  def render(status, targets, counts, desktop, now_ms, review \\ []) do
+  def render(status, targets, counts, desktop, _now_ms, review \\ []) do
     entries = Enum.sort_by(targets, fn {{_, _, kind}, target} -> {kind, scope(target)} end)
-    guest = Enum.filter(entries, fn {{_, _, kind}, _} -> kind == "ubuntu-files" end)
-    known = ["ubuntu-files" | Enum.flat_map(@groups, fn {_, kinds, _} -> kinds end)]
+    known = Enum.flat_map(@groups, fn {_, kinds, _} -> kinds end)
     other = Enum.reject(entries, fn {{_, _, kind}, _} -> kind in known end)
     flags = field(desktop, :configured) || %{}
 
@@ -38,7 +37,6 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
       review,
       "<h2 class='section-title'>What is being collected</h2>",
       "<p class='muted'>Selected scopes are not a promise of complete coverage.</p>",
-      guest_card(guest, status, counts, now_ms),
       "<div class='overview-grid source-grid'>",
       Enum.map(@groups, fn {label, kinds, note} ->
         group_card(label, note, Enum.filter(entries, fn {{_, _, kind}, _} -> kind in kinds end), counts)
@@ -60,7 +58,7 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
 
         status.phase != :armed or field(desktop, :state) in [:disconnected, "disconnected"] or
             not is_integer(age) or age < 0 or age > 2_000 ->
-          {"Desktop status unavailable", "attention", "Windows recording is not confirmed. Independent Ubuntu collection may continue."}
+          {"Desktop status unavailable", "attention", "Windows recording is not confirmed. Independent process sensors may continue."}
 
         field(flags, :retain) == false ->
           {"Desktop retention off", "neutral", "Desktop activity is not being retained under the current configuration."}
@@ -126,63 +124,6 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
     end
   end
 
-  defp guest_card(entries, status, counts, now_ms) do
-    [
-      "<section class='overview-card guest-card'><h3>Ubuntu / WSL files</h3>",
-      "<p class='muted'>File names and metadata, not project contents. Collection can continue independently while Ubuntu is running and authorized.</p>",
-      if(entries == [], do: "<p>No WSL filesystem enrollment shown.</p>", else: []),
-      Enum.map(entries, fn {key, target} ->
-        health = Map.get(status.guest_health, key)
-        {label, tone, show_counts} = guest_state(status, target, health, now_ms)
-
-        ["<div class='guest-row'><div class='guest-identity'><strong>", e(scope(target)),
-         "</strong>", state(label, tone), "</div>",
-         if(show_counts,
-           do: ["<div class='guest-metrics'><span><strong>", number(health.inventory), "</strong> files inventoried</span>",
-                "<span><strong>", number(health.pending), "</strong> awaiting delivery</span></div>"],
-           else: []),
-         "<p class='muted compact'>", source_counts(counts[key]), "</p></div>"]
-      end),
-      "<p class='muted compact'>Inventory catches observed file states; it can miss short-lived changes. A caught-up queue does not prove complete coverage.</p></section>"
-    ]
-  end
-
-  defp guest_state(%{host_paused: true}, _, _, _), do: {"Maintenance mode", "neutral", false}
-
-  defp guest_state(_, %{"collection_mode" => :unavailable}, _, _),
-    do: {"Guest authorization unavailable", "attention", false}
-
-  defp guest_state(_, %{"collection_mode" => mode}, _, _) when mode != :independent,
-    do: {"Guest authorization unavailable", "attention", false}
-
-  defp guest_state(_, _, %{state: state, sampled_ms: sampled} = health, now)
-       when state in ["ready", "degraded"] and is_integer(sampled) and sampled <= now and
-              now - sampled <= 15_000 do
-    age = if is_integer(health.last_scan_us), do: now * 1_000 - health.last_scan_us
-
-    cond do
-      health.issue == "queue_pressure" and is_nil(health.last_scan_us) ->
-        {"Initial inventory in progress; waiting for delivery", "attention", true}
-
-      health.issue == "queue_pressure" ->
-        {"Waiting for delivery capacity", "attention", true}
-
-      state == "degraded" ->
-        {"Inventory needs attention; see technical details", "attention", true}
-
-      not is_integer(age) or age < 0 or age > 90_000_000 ->
-        {"Last completed scan not current", "attention", true}
-
-      health.pending > 0 ->
-        {"Transferring saved observations", "neutral", true}
-
-      true ->
-        {"Caught up with last scan", "good", true}
-    end
-  end
-
-  defp guest_state(_, _, _, _), do: {"Guest status unavailable or out of date", "attention", false}
-
   defp group_card(label, note, entries, counts) do
     [
       "<section class='overview-card group-card'><h3>", e(label), "</h3><p>", e(note), "</p>",
@@ -226,8 +167,6 @@ defmodule NookDesktop.JarvisHost.CollectionOverview do
   defp source_label("chrome-interaction"), do: "Chrome interactions"
   defp source_label("chrome-document"), do: "Chrome document text"
   defp source_label("notepad"), do: "Notepad"
-  defp source_label("file-revisions"), do: "Text revisions"
-  defp source_label("git"), do: "Git status"
   defp source_label("gh"), do: "GitHub CLI"
   defp source_label("agents"), do: "Development agents"
   defp source_label("runs"), do: "Development runs"

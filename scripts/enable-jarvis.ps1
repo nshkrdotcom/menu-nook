@@ -11,7 +11,6 @@ param(
     [string]$HindsightImageDigest,
     [string]$HindsightOpenApiDigest,
     [string]$HindsightKeyFile,
-    [switch]$AutoReview,
     [switch]$StructuredReviewQualified
 )
 $ErrorActionPreference = 'Stop'
@@ -52,7 +51,6 @@ $options = @{
     RetainDesktopActivity = $RetainDesktopActivity
     ContextModelDigest = $ContextModelDigest
     Hindsight = $memory
-    AutoReview = [bool]$AutoReview
     StructuredReview = [bool]$StructuredReviewQualified
 }
 $config = & (Join-Path $PSScriptRoot '..\examples\desktop\scripts\jarvis-profile.ps1') @options

@@ -61,6 +61,8 @@ defmodule NookDesktop.JarvisNativeProcessTest do
     refute Map.has_key?(status["fields"], "execution")
     assert status["fields"]["image"] == start["fields"]["image"]
     assert {:error, _} = H.NativeProcess.native_xml("<!DOCTYPE Event [<!ENTITY x SYSTEM 'file:///secret'>]>" <> sysmon())
+    assert {:ok, [^start, %{"gap" => "incomplete"}, ^start]} =
+      H.NativeProcess.decode(packet([sysmon(), "malformed", sysmon()]), @win, 4)
     assert {:error, _} = H.NativeProcess.decode(packet(List.duplicate(sysmon(), 5)), @win, 4)
   end
 
@@ -88,10 +90,11 @@ defmodule NookDesktop.JarvisNativeProcessTest do
     assert {:ok, events} = H.NativeProcess.decode(packet([sysmon()]), @win, 4)
     first = %{generation: 1, next_seq: 1, checkpoint: nil}
     next = %{generation: 2, next_seq: 10, checkpoint: <<0::256>>}
-    assert {:ok, a} = H.WorkstationPage.encode_many(d.stream, spec, first, events, "source_utc")
-    assert {:ok, b} = H.WorkstationPage.encode_many(d.stream, spec, next, events, "source_utc")
-    assert {:ok, %{items: [original], first: 1}} = H.RetainedPage.decode(a, d.stream, spec)
-    assert {:ok, %{items: [^original], first: 10}} = H.RetainedPage.decode(b, d.stream, spec)
+    assert {:ok, %{items: [original], first: 1}} = H.WorkstationPage.build(d.stream, spec, first, events, "source_utc")
+    assert {:ok, %{items: [^original], first: 10}} = H.WorkstationPage.build(d.stream, spec, next, events, "source_utc")
+    assert {:ok, many} = H.NativeProcess.decode(packet(List.duplicate(sysmon(), 16)), @win, spec.items)
+    assert {:ok, %{items: items, first: 1, last: 16}} = H.WorkstationPage.build(d.stream, spec, first, many, "source_utc")
+    assert length(items) == 16
     assert {:ok, _} = EvidenceIdentity.item(<<1::256>>, "desktop", @id, original)
   end
 

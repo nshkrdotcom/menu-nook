@@ -54,7 +54,8 @@ defmodule NookDesktop.JarvisHost.RetainedPage do
 
   defp cursor(_), do: {:error, :invalid_cursor}
 
-  defp items(rows, spec) do
+  @doc false
+  def items(rows, spec) do
     Enum.reduce_while(rows, {:ok, [], 0}, fn row, {:ok, acc, width} ->
       case item(row, spec) do
         {:ok, value, n} when width + n < @max_seq -> {:cont, {:ok, [value | acc], width + n}}

@@ -8,8 +8,8 @@ defmodule NookDesktop.JarvisHost.Activity do
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
   def status, do: GenServer.call(__MODULE__, :status, 10_000)
-  def pause, do: GenServer.call(__MODULE__, :pause, 10_000)
-  def resume, do: GenServer.call(__MODULE__, :resume, 10_000)
+  def pause, do: GenServer.call(__MODULE__, :pause, 45_000)
+  def resume, do: GenServer.call(__MODULE__, :resume, 45_000)
 
   @impl true
   def init(config) do
@@ -31,7 +31,7 @@ defmodule NookDesktop.JarvisHost.Activity do
        wire_seq: 0,
        gate: nil,
        frame: nil,
-       host_paused: H.GuestFiles.paused?(config),
+       host_paused: H.CollectionControl.paused?(config),
        transport_paused: not is_nil(config.helper),
        live: false
      }}
@@ -60,14 +60,13 @@ defmodule NookDesktop.JarvisHost.Activity do
        transport_paused: s.transport_paused,
        host_paused: s.host_paused,
        live: s.live,
-       sources: H.SourceManager.status(),
-       guest_health: H.SourceManager.guest_health()
+       sources: H.SourceManager.status()
      }, s}
   end
 
   def handle_call(:pause, _, s) do
-    guest = H.GuestFiles.pause(s.config)
     s = stop_control(s)
+    guest = H.CollectionControl.pause(s.config)
     H.Session.invalidate_previews()
 
     result =
@@ -81,7 +80,7 @@ defmodule NookDesktop.JarvisHost.Activity do
   end
 
   def handle_call(:resume, _, s) do
-    case H.GuestFiles.resume(s.config) do
+    case H.CollectionControl.resume(s.config) do
       :ok -> {:reply, :ok, %{s | host_paused: false}}
       error -> {:reply, error, s}
     end
@@ -117,10 +116,7 @@ defmodule NookDesktop.JarvisHost.Activity do
 
   defp exchange(s, request),
     do:
-      H.Process.run(s.config.helper, ["--jarvis-exchange", s.config.dir],
-        input: request,
-        timeout: 900
-      )
+      H.Process.exchange(s.config.helper, ["--jarvis-exchange", s.config.dir], request, 900)
 
   defp poll(s) do
     verb =

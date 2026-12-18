@@ -138,17 +138,9 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     }
     settings = %{"continuous_sources" => [selection]}
     bytes = JSON.encode!(settings)
-    consent = %{
-      "version" => 1,
-      "profile_sha256" => Base.encode16(:crypto.hash(:sha256, bytes), case: :lower),
-      "sources" => [selection]
-    }
-
     for {name, contents} <- [
           {"profile.json", bytes},
-          {"guest-collection.json", JSON.encode!(consent)},
-          {"guest-collection.paused", "paused"},
-          {"guest-collection.epoch", H.id()}
+          {"guest-collection.paused", "paused"}
         ] do
       path = Path.join(config.dir, name)
       File.write!(path, contents)
@@ -161,10 +153,10 @@ defmodule NookDesktop.JarvisProfileCreationTest do
   @tag @profile_tags
   test "fresh guest provisioning creates the Journal while collection is paused" do
     config = guest_fixture()
-    assert H.GuestFiles.paused?(config)
+    assert H.CollectionControl.paused?(config)
     assert {:ok, opened} = JournalProfile.open(config)
     assert :ok = Database.close(opened.db)
-    assert H.GuestFiles.paused?(config)
+    assert H.CollectionControl.paused?(config)
     assert {:ok, reopened} = JournalProfile.open(config)
     assert reopened.profile == opened.profile
     assert :ok = Database.close(reopened.db)

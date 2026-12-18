@@ -56,57 +56,11 @@ defmodule NookDesktop.JarvisHost.Wire do
 
   def response(_, _, _, _, _, _), do: {:error, :invalid_frame}
 
-  def review_request(key, host, seq, frame, challenge, card) do
-    tail =
-      if card.state == "ready" do
-        [card.project || "-", card.review_revision || "-", encode(card.label), encode(card.text)]
-      else
-        ["-", "-", "-", "-"]
-      end
-
-    sign(
-      key,
-      [
-        "J4",
-        "H",
-        host,
-        seq,
-        frame.boot,
-        challenge,
-        "card",
-        frame.epoch,
-        card.state,
-        card.revision
-      ] ++ tail
-    )
-  end
-
-  def review_response(key, host, seq, frame, challenge, revision, raw) do
-    expected =
-      sign(key, [
-        "J4",
-        "N",
-        host,
-        seq,
-        frame.boot,
-        challenge,
-        frame.epoch,
-        "card",
-        revision,
-        "accepted"
-      ])
-
-    if is_binary(raw) and byte_size(raw) == byte_size(expected) and
-         Plug.Crypto.secure_compare(raw, expected), do: :ok, else: {:error, :invalid_review_ack}
-  end
-
   defp sign(key, fields) do
     body = Enum.join(fields, " ")
     body <> " " <> mac(key, body) <> "\n"
   end
 
-  defp encode(""), do: "-"
-  defp encode(text), do: Base.encode16(text, case: :lower)
 
   defp hex?(value, n),
     do: is_binary(value) and byte_size(value) == n and Regex.match?(~r/\A[0-9a-f]+\z/, value)

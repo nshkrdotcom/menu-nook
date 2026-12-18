@@ -10,7 +10,6 @@ param(
     [switch]$RetainDesktopActivity,
     [string]$ContextModelDigest,
     [hashtable]$Hindsight,
-    [switch]$AutoReview,
     [switch]$StructuredReview
 )
 $ErrorActionPreference = 'Stop'
@@ -27,7 +26,6 @@ $profileData = @{
     model = $(if ($Model) { $Model } else { $null })
     journal_format = 1
     retain_desktop_activity = [bool]$RetainDesktopActivity
-    auto_review = [bool]$AutoReview
     structured_review = [bool]$StructuredReview
     context_model_digest = $(if ($ContextModelDigest) { $ContextModelDigest } else { $null })
     hindsight = $Hindsight

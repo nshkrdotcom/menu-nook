@@ -58,10 +58,8 @@ defmodule NookDesktop.JarvisHost do
       git: settings["git"],
       model: settings["model"],
       models: models,
-      auto_review: Map.get(settings, "auto_review", false),
       qualified_models: qualified,
-      helper: helper,
-      work_grant: Map.get(settings, "work_grant")
+      helper: helper
     }
 
     __MODULE__.JournalProfile.configured(config, settings)
@@ -93,13 +91,11 @@ defmodule NookDesktop.JarvisHost do
          true <-
            Enum.all?(
              Map.keys(config),
-             &(&1 in ~w(git model auto_review structured_review work_grant journal_format exports editors context_model_digest hindsight source_purposes retain_desktop_activity continuous_sources))
+             &(&1 in ~w(git model structured_review journal_format exports editors context_model_digest hindsight source_purposes retain_desktop_activity continuous_sources))
            ) and
              config["journal_format"] == 1 and is_binary(git) and
              (is_nil(model) or is_binary(model)) and
-             is_boolean(Map.get(config, "auto_review", false)) and
-             is_boolean(Map.get(config, "structured_review", false)) and
-             __MODULE__.Work.valid_grant?(Map.get(config, "work_grant")) do
+             is_boolean(Map.get(config, "structured_review", false)) do
       config
     else
       _ -> raise("Invalid Jarvis profile configuration")

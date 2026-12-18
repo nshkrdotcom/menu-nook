@@ -41,9 +41,21 @@ function Sync-NookBuildStage([string]$Root, [string]$FreshDesktop, [string]$Cach
     if ((Get-Item -LiteralPath $cache).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected cache link.' }
     $sources = Get-NookStageSources $fresh
     $existing = Get-NookStageSources $cache -Cache
-    foreach ($name in $existing.Keys) {
-        if (!$sources.ContainsKey($name)) { throw "Unexpected non-build cache file: $name. Use a new generated cache directory." }
+    # This is a disposable source mirror, not a checkout. A deleted source
+    # must disappear from the mirror while Mix's generated trees stay intact.
+    # Preflight the entire stale set before modifying anything. Only the two
+    # staged project roots are owned by this synchronizer.
+    $stale = @($existing.Keys | Where-Object { !$sources.ContainsKey($_) })
+    foreach ($name in $stale) {
+        if ($name -notmatch '\A(?:examples\\desktop\\|sdk\\provider\\)') {
+            throw "Unexpected file outside staged project roots: $name"
+        }
     }
+    foreach ($name in $stale) {
+        Remove-Item -LiteralPath $existing[$name] -Force -ErrorAction Stop
+        [void]$existing.Remove($name)
+    }
+    if ($stale.Count) { Write-Host "Removed $($stale.Count) superseded staged source files; retained build/dependency caches." }
     foreach ($name in $sources.Keys) {
         $source = $sources[$name]
         $target = Join-Path $cache $name
@@ -171,8 +183,9 @@ function Get-NookReusableNative([string]$Root) {
     $id = [IO.File]::ReadAllText($pointer).Trim()
     if ($id -cnotmatch '\A[a-f0-9]{12}\z') { throw 'Invalid previous signed release selection.' }
     $previous = Join-Path $Root "out\pair-$id"
-    Assert-NookRelease $previous
+    if (!(Test-Path -LiteralPath "$previous\pair.psd1" -PathType Leaf)) { return }
     $manifest = Import-PowerShellDataFile -LiteralPath "$previous\pair.psd1"
+    if ($manifest.Nook -cnotmatch '^[a-f0-9]{40}$') { throw 'Invalid previous native revision.' }
     $head = & git -C $Root rev-parse HEAD
     if ($LASTEXITCODE) { throw 'Cannot resolve native build revision.' }
     & git -C $Root merge-base --is-ancestor $manifest.Nook $head
@@ -185,6 +198,7 @@ function Get-NookReusableNative([string]$Root) {
     $untracked = @(& git -C $Root ls-files --others --exclude-standard -- @inputs)
     if ($LASTEXITCODE) { throw 'Cannot inspect native source inputs.' }
     if ($untracked.Count) { return }
+    Assert-NookRelease $previous
     $previous
 }
 
@@ -213,7 +227,7 @@ function Publish-NookRelease($Stage, [string]$ReuseNativeFrom) {
     }
     $tools = Join-Path $output 'desktop-provider\bin'
     & "$($Stage.Source)\integrations\build-workstation.ps1" -Destination $tools
-    & "$PSScriptRoot\sign.ps1" -Path @("$tools\jarvis-source-probe.exe","$tools\jarvis-publisher.exe")
+    & "$PSScriptRoot\sign.ps1" -Path @("$tools\jarvis-publisher.exe")
     $Stage.Fields.Native = (Get-FileHash -LiteralPath $tray).Hash
     $Stage.Fields.Provider = Get-NookTreeDigest "$output\desktop-provider"
     $manifest = Join-Path $output 'pair.psd1'

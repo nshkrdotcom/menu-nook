@@ -11,20 +11,17 @@ defmodule NookDesktop.JarvisHost.NativeProcess do
   # The bearer and exact selection are supplied by the host, not the telemetry.
   # Namespace/boot resource attributes must be set by that distro's managed
   # exporter; native event inodes must independently agree with them.
-  def decode(bytes, selection, limit) when is_binary(bytes) and byte_size(bytes) <= 65_536 do
+  def decode(bytes, selection, limit) when is_binary(bytes) and byte_size(bytes) <= 524_288 do
     with {:ok, %{"resourceLogs" => resources}} when is_list(resources) <- JSON.decode(bytes),
          {:ok, records} <- records(resources, limit) do
-      Enum.reduce_while(records, {:ok, []}, fn {body, attrs}, {:ok, acc} ->
-        case normalize(selection, body, attrs) do
-          {:ok, event} -> {:cont, {:ok, [event | acc]}}
-          :outside -> {:cont, {:ok, acc}}
-          error -> {:halt, error}
+      events = Enum.flat_map(records, fn {body, attrs} ->
+        case normalize_record(selection, body, attrs) do
+          {:ok, event} -> [event]
+          :outside -> []
+          _ -> [%{"gap" => "incomplete"}]
         end
       end)
-      |> case do
-        {:ok, events} -> {:ok, Enum.reverse(events)}
-        error -> error
-      end
+      {:ok, events}
     else
       _ -> {:error, :invalid_process_payload}
     end
@@ -33,6 +30,15 @@ defmodule NookDesktop.JarvisHost.NativeProcess do
   end
 
   def decode(_, _, _), do: {:error, :invalid_process_payload}
+
+  # A malformed envelope or over-limit request is rejected as a whole.
+  # Within an authenticated, bounded batch, one bad native record is an
+  # explicit coverage gap rather than an indefinitely retried poison record.
+  defp normalize_record(selection, body, attrs) do
+    normalize(selection, body, attrs)
+  rescue
+    _ -> {:error, :invalid_process_payload}
+  end
 
   defp records(resources, limit) do
     rows =

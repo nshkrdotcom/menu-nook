@@ -2,7 +2,7 @@ defmodule NookDesktop.JarvisHost.NativeProcessIngress do
   @moduledoc "Authenticated, bounded OTLP/HTTP JSON input. Upstream OTel owns durable retry."
   import Plug.Conn
   alias NookDesktop.JarvisHost, as: H
-  @max 65_536
+  @max 524_288
 
   def init(opts), do: opts
 

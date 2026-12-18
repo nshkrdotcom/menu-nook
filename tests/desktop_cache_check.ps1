@@ -41,13 +41,18 @@ foreach ($name in $generated) {
 # Source modifications still require an exact refresh; tmp under lib is source.
 Put-Fixture $source 'second'
 Expect-Rejected { Assert-NookBuildStage $fresh $cache } 'Cached stage source mismatch:*'
-$unknown = Join-Path $cachedDesktop 'lib\tmp\unexpected.ex'
-Put-Fixture $unknown 'unexpected source'
-Expect-Rejected { Sync-NookBuildStage $FixtureRoot $desktop $cache } 'Unexpected non-build cache file:*'
-if ([IO.File]::ReadAllText($target) -cne 'first') { throw 'Source changed before inventory guard passed.' }
+$stale = Join-Path $cache 'sdk\provider\lib\nook\jarvis_socket.ex'
+$staleJarvis = Join-Path $cachedDesktop 'vendor\jarvis\core\jarvis_core\lib\jarvis\world.ex'
+Put-Fixture $stale 'deleted provider module'
+Put-Fixture $staleJarvis 'deleted Jarvis module'
+$unknown = Join-Path $cache 'unexpected.txt'
+Put-Fixture $unknown 'outside staged projects'
+Expect-Rejected { Sync-NookBuildStage $FixtureRoot $desktop $cache } 'Unexpected file outside staged project roots:*'
+if ([IO.File]::ReadAllText($target) -cne 'first' -or !(Test-Path -LiteralPath $stale)) { throw 'Cache changed before inventory guard passed.' }
 [IO.File]::Delete($unknown) # Only this test's synthetic unexpected file.
 $null = Sync-NookBuildStage $FixtureRoot $desktop $cache
 Assert-NookBuildStage $fresh $cache
+if ((Test-Path -LiteralPath $stale) -or (Test-Path -LiteralPath $staleJarvis)) { throw 'Deleted sources survived synchronization.' }
 if ([IO.File]::ReadAllText($target) -cne 'second') { throw 'Changed source was not refreshed.' }
 foreach ($name in $generated) {
     if ([IO.File]::ReadAllText((Join-Path $cachedDesktop $name)) -cne $name) { throw 'Generated cache contents changed during refresh.' }
@@ -62,4 +67,4 @@ $pending = "$pointer.pending"
 [IO.File]::WriteAllText($pending,'new')
 [IO.File]::Replace($pending,$pointer,[NullString]::Value)
 if ([IO.File]::ReadAllText($pointer) -cne 'new' -or (Test-Path -LiteralPath $pending)) { throw 'No-backup pointer replacement failed.' }
-Write-Host 'PASS cache: ExUnit scratch, unchanged timestamps, retained build/dependency trees, source mismatch, unexpected source rejection and no-backup pointer replacement'
+Write-Host 'PASS cache: ExUnit scratch, unchanged timestamps, retained build/dependency trees, source deletion, out-of-scope file rejection and no-backup pointer replacement'

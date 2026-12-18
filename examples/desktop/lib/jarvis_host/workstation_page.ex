@@ -7,6 +7,26 @@ defmodule NookDesktop.JarvisHost.WorkstationPage do
   # command execution or authority selection are derived from an event body.
   def encode(key, spec, cursor, event), do: encode_many(key, spec, cursor, [event], "observed_by_host")
 
+  @doc "Prepare a local batch without serializing a retained wire page."
+  def build(key, spec, cursor, events, basis)
+      when is_list(events) and length(events) in 1..32 and basis in ~w(observed_by_host source_utc) do
+    with %{generation: _, next_seq: seq, checkpoint: previous} <- cursor,
+         true <- is_integer(seq) and seq > 0 and length(events) <= spec.items,
+         {:ok, rows} <- rows(spec, seq, events, basis),
+         {:ok, items, width} <- RetainedPage.items(rows, spec),
+         true <- :erlang.external_size(items) <= spec.decoded,
+         true <- Enum.all?(items, &valid_item?(&1, spec)),
+         following = :crypto.hash(:sha256, :erlang.term_to_binary({key, seq, items}, [:deterministic])) do
+      {:ok, %{first: seq, last: seq + width - 1, previous: previous, following: following, items: items}}
+    else
+      _ -> {:error, :invalid_page}
+    end
+  rescue
+    _ -> {:error, :invalid_page}
+  end
+
+  def build(_, _, _, _, _), do: {:error, :invalid_page}
+
   def encode_many(key, spec, cursor, events, basis)
       when is_list(events) and length(events) in 1..32 and basis in ~w(observed_by_host source_utc) do
     with %{generation: _, next_seq: seq, checkpoint: previous} <- cursor,

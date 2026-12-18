@@ -25,15 +25,18 @@ Implement the intended current architecture directly.
 - Own implementation across both repositories; deliver working code, tests,
   complete source ZIPs, a guarded deletion-aware PowerShell 5.1 application
   workflow, explicit verification results and a concrete next action. Downloads
-  go to `C:\Users\Home\Downloads`. Do not stop at a recommendation when
+  go to `C:\Users\Home\Downloads`. Exchange staging and returned diagnostics
+  go under `C:\Users\Home\temp\jarvis-work`, never directly in `temp`.
+  Do not stop at a recommendation when
   implementation is authorized. Never claim unexecuted tests passed.
 
 ## Current engineering rules
 
 - Menu Nook owns Windows acquisition, signed native helpers, host-side transport,
   profile provisioning and UI. Jarvis owns canonical Journal and purpose grants.
-  Independent Linux metadata collection uses the guest service and its durable
-  spool; there is no Windows-managed Linux notification fallback.
+  Independent Linux process acquisition uses upstream Tetragon; filesystem
+  acquisition currently uses the scoped Watchexec adapter. Its independent
+  durable delivery remains to be implemented; do not recreate a private spool.
 - Reserve authority before source reads and acknowledge only after canonical
   admission. Exact source targets and independent purpose grants control capture,
   retention, owner display, interpretation, indexing, memory and actions. No
@@ -41,8 +44,8 @@ Implement the intended current architecture directly.
   input. Keep clipboard preview separate from diagnostics and Jarvis capture.
 - Prefer product-facing summaries with understandable limitations and recording
   status. Raw source counters, gap codes and trace metadata belong in diagnostics.
-- Use `scripts/build-desktop.ps1 -Test` for paired tests, native focus fixtures,
-  and relevant integration tests. Build the signed committed pair using
+- Use `scripts/build-desktop.ps1 -Test` for fast paired tests. Native/live
+  focus fixtures are explicit via `-NativeTest`, not part of default tests. Build the signed committed pair using
   `scripts/build-desktop.ps1`. Run Dialyzer and `scripts/verify.ps1` when relevant;
   do not assert model/installed qualification from fixture tests. Use the locked
   dependencies and current portable toolchain if present. Documentation-only
@@ -125,3 +128,11 @@ local processes. Never bind it to a non-loopback interface. The operator does
 not need to open the UI, attach a remote BEAM shell or hand-create a fixture.
 
 Native acquisition must not modify personal shell profiles, dotfiles, linked targets, global PATH, Git/editor settings or WSL configuration. Use qualified upstream collectors, with explicitly approved OS policy and application-owned service configuration.
+
+## Collection implementation
+
+- Greenfield: remove superseded code and tests in the replacement increment; no compatibility shims or old data migrations.
+- Preserve useful functional-core and Mix composition; delete dependency islands on evidence.
+- Prefer existing upstream libraries and OS facilities. Obtain owner approval before creating generic infrastructure that should be reusable upstream. No Python collection or supervision.
+- Default tests must be fast, isolated and deterministic; no arbitrary sleeps or mandatory live qualification.
+- Identify exact scopes, privileges, retention, delivery guarantees and unqualified features before deploying collectors.

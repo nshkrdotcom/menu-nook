@@ -325,7 +325,7 @@ defmodule NookDesktop.JarvisHost.ProfileOwner do
 
   defp clock_closed?(s),
     do:
-      (not H.GuestFiles.configured?(s.config) or H.GuestFiles.paused?(s.config)) and
+      (not H.CollectionControl.configured?(s.config) or H.CollectionControl.paused?(s.config)) and
         match?(
           %{phase: :closed, persistence_pending: false, storage_busy: false},
           Jarvis.gate_health(s.gate)

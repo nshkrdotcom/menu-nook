@@ -14,7 +14,6 @@ defmodule NookDesktop.JarvisHost.SourceManager do
 
   def targets, do: GenServer.call(__MODULE__, :targets)
   def status, do: GenServer.call(__MODULE__, :status)
-  def guest_health, do: GenServer.call(__MODULE__, :guest_health)
   def editor_authority(id), do: GenServer.call(__MODULE__, {:editor_authority, id})
   def editor_reader(id), do: GenServer.call(__MODULE__, {:editor_reader, id})
   def process_worker(id), do: GenServer.call(__MODULE__, {:process_worker, id})
@@ -29,7 +28,6 @@ defmodule NookDesktop.JarvisHost.SourceManager do
        grants: Map.get(config, :live_grants, %{}),
        sources: Map.get(config, :sources, %{}),
        workers: %{},
-       guest_health: %{},
        binding: nil,
        deadline: nil,
        retry: %{},
@@ -82,19 +80,12 @@ defmodule NookDesktop.JarvisHost.SourceManager do
 
   def handle_call(:targets, _, s) do
     targets =
-      for {key, %{selection: %{"target" => target} = selection} = source} <- s.sources,
+      for {key, %{selection: %{"target" => target}}} <- s.sources,
           is_map(target),
           into: %{},
-          do: {key, Map.put(Map.take(target, ~w(distribution root origin application account project_root)), "collection_mode",
-            if(selection["kind"] == "ubuntu-files",
-              do: H.GuestFiles.mode(selection, source.config), else: :host))}
+          do: {key, Map.take(target, ~w(distribution root origin application account project_root))}
 
     {:reply, targets, s}
-  end
-
-  def handle_call(:guest_health, _, s) do
-    s = expire(s)
-    {:reply, s.guest_health, s}
   end
 
   def handle_call(:status, _, s) do
@@ -105,7 +96,7 @@ defmodule NookDesktop.JarvisHost.SourceManager do
        status =
          case s.workers[key] do
            %{status: status} -> status
-           _ -> pending_status(s)
+           _ -> pending_status(s, key)
          end
 
        {key, status}
@@ -149,18 +140,11 @@ defmodule NookDesktop.JarvisHost.SourceManager do
     end
   end
 
-  def handle_info({:guest_status, pid, key, health}, s) do
-    case s.workers[key] do
-      %{pid: ^pid} -> {:noreply, put_in(s.guest_health[key], guest_sample(health))}
-      _ -> {:noreply, s}
-    end
-  end
-
   def handle_info({:DOWN, ref, :process, pid, _}, s) do
     case Enum.find(s.workers, fn {_, w} -> w.ref == ref and w.pid == pid end) do
       {key, _} ->
         {:noreply,
-         %{s | workers: Map.delete(s.workers, key), guest_health: Map.delete(s.guest_health, key), retry: Map.put(s.retry, key, now() + 1_000)}}
+         %{s | workers: Map.delete(s.workers, key), retry: Map.put(s.retry, key, now() + 5_000)}}
 
       _ ->
         {:noreply, s}
@@ -168,19 +152,6 @@ defmodule NookDesktop.JarvisHost.SourceManager do
   end
 
   def handle_info(_, s), do: {:noreply, s}
-
-  defp guest_sample(%{"version" => 1, "state" => state, "pending" => pending,
-                      "inventory" => inventory, "last_scan_us" => scan, "issue" => issue})
-       when state in ~w(ready degraded) and is_integer(pending) and pending in 0..50_000 and
-              is_integer(inventory) and inventory in 0..200_000 and
-              (is_nil(scan) or (is_integer(scan) and scan >= 0)) do
-    %{state: state, pending: pending, inventory: inventory, last_scan_us: scan,
-      issue: if(issue in [nil, "overflow", "incomplete", "deferred-overflow", "queue_pressure",
-                         "file_limit", "entry_limit", "depth_limit", "scan_timeout"], do: issue, else: "unknown"),
-      sampled_ms: System.system_time(:millisecond)}
-  end
-
-  defp guest_sample(_), do: %{state: "unavailable"}
 
   defp now, do: System.monotonic_time(:millisecond)
   defp expire(%{binding: nil} = s), do: s
@@ -198,7 +169,7 @@ defmodule NookDesktop.JarvisHost.SourceManager do
       Process.exit(w.pid, :shutdown)
     end
 
-    %{s | workers: %{}, guest_health: %{}, binding: nil, deadline: nil, retry: %{}, transport: nil}
+    %{s | workers: %{}, binding: nil, deadline: nil, retry: %{}, transport: nil}
   end
 
   defp ensure_workers(%{binding: nil} = s), do: s
@@ -226,8 +197,12 @@ defmodule NookDesktop.JarvisHost.SourceManager do
     end)
   end
 
-  defp pending_status(s) do
-    if(s.binding, do: :pending, else: :closed)
+  defp pending_status(s, key) do
+    cond do
+      is_nil(s.binding) -> :closed
+      Map.has_key?(s.retry, key) -> :unavailable
+      true -> :pending
+    end
   end
 
   defp apply_binding(s, binding) do
@@ -240,7 +215,7 @@ defmodule NookDesktop.JarvisHost.SourceManager do
         put_in(acc.workers[key], %{pid: pid, ref: Process.monitor(pid), status: :opening})
 
       _ ->
-        put_in(acc.retry[key], now() + 1_000)
+        put_in(acc.retry[key], now() + 5_000)
     end
   end
 end
