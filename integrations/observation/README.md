@@ -115,7 +115,11 @@ libgit2 remain independent work, not prerequisites to process admission.
 `native-process-services.ps1` stages signed Sysmon and digest-pinned OTel and
 Tetragon from the owner's Downloads cache. It validates the generated OTel
 configuration before a fresh recorder reset. The profile selects a Windows
-account and SID, and one WSL UID/distribution with disjoint roots. A private
+account and SID, and one WSL UID/distribution with disjoint roots. Native selection is
+validated before staging and activation against the current Windows owner and
+actual default WSL UID, using explicit Windows PowerShell 5.1 array enumeration.
+`tests/native_process_selection_check.ps1` exercises the full mixed selection
+and rejects mismatched owner, SID, UID, distribution and duplicate IDs. A private
 per-source bearer key is published using the signed native helper while the
 recorder is paused. No personal configuration changes are required.
 

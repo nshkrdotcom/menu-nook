@@ -9,6 +9,7 @@ param([Parameter(Mandatory=$true)][ValidateSet('Stage','Enable','Remove')][strin
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 . (Join-Path $PSScriptRoot 'nook-lifecycle.ps1')
+. (Join-Path $PSScriptRoot 'native-process-selection.ps1')
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (!([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Use an elevated Windows PowerShell session of the recorder owner.' }
 if ($Distribution -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$') { throw 'Invalid WSL distribution.' }
@@ -193,10 +194,11 @@ if ($Action -eq 'Stage') {
     $audit = Get-AuditSetting
     if (($audit -band 1) -eq 0 -and (Get-CimInstance Win32_ComputerSystem).PartOfDomain) { throw 'Domain-managed audit policy left unchanged.' }
     if (!(Get-WinEvent -ListLog Security).IsEnabled) { throw 'Security log not enabled.' }
-    $sources = @(Get-Content -LiteralPath $Selection -Raw | ConvertFrom-Json | Where-Object {$_.kind -in @('windows-processes','ubuntu-processes')})
-    $win = @($sources | Where-Object {$_.kind -ceq 'windows-processes'})
-    $linux = @($sources | Where-Object {$_.kind -ceq 'ubuntu-processes'})
-    if ($win.Count -ne 1 -or !$linux.Count -or $win[0].target.account -cne $identity.Name -or $win[0].target.sid -cne $identity.User.Value -or @($linux | Where-Object {$_.target.distribution -cne $Distribution}).Count) { throw 'Source owner mismatch.' }
+    $guestUid = @(& wsl.exe -d $Distribution --exec id -u)
+    if ($LASTEXITCODE -ne 0 -or $guestUid.Count -ne 1 -or $guestUid[0] -cnotmatch '^[1-9][0-9]*$') { throw 'Cannot identify selected WSL owner UID.' }
+    $sources = @(Read-NookNativeProcessSelection ([IO.File]::ReadAllText($Selection)) $identity.Name $identity.User.Value $Distribution ([long]$guestUid[0]))
+    Write-Host "Native process selection verified: one Windows account and $($sources.Count - 1) WSL roots."
+
     if ((Test-Path -LiteralPath $base) -or (Test-Path -LiteralPath $spool)) { throw 'Existing native state. Remove explicitly first.' }
     # Root-side preflight checks only. No existing systemd units or config overwritten.
     $guestPath = Map-Guest $guest
@@ -250,7 +252,9 @@ if ($s.enabled -or $s.task -or $s.sysmon -or $s.guest -or $s.audit_changed) { th
 $plan = Get-Content -LiteralPath $planPath -Raw | ConvertFrom-Json
 $doc = Get-Content -LiteralPath (Join-Path $profile 'profile.json') -Raw | ConvertFrom-Json
 if (!(Test-Path -LiteralPath (Join-Path $profile 'guest-collection.paused'))) { throw 'Fresh recorder must remain in maintenance until native setup succeeds.' }
-$actual = @($doc.continuous_sources | Where-Object {$_.kind -in @('windows-processes','ubuntu-processes')})
+$guestUid = @(& wsl.exe -d $Distribution --exec id -u)
+if ($LASTEXITCODE -ne 0 -or $guestUid.Count -ne 1 -or $guestUid[0] -cnotmatch '^[1-9][0-9]*$') { throw 'Cannot identify selected WSL owner UID.' }
+$actual = @(Read-NookNativeProcessSelection (ConvertTo-Json -InputObject @($doc.continuous_sources) -Depth 12 -Compress) $identity.Name $identity.User.Value $Distribution ([long]$guestUid[0]))
 if ($actual.Count -ne @($plan.sources).Count) { throw 'Staged process selections do not match the profile.' }
 foreach ($source in $plan.sources) {
     $match = @($actual | Where-Object {$_.id -ceq $source.id -and $_.kind -ceq $source.kind -and $_.binding -ceq $source.binding})
