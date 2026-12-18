@@ -18,6 +18,7 @@ spec.loader.exec_module(q)
 
 BOOT_PATTERN = r'(?P<boot>[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})_(?P<pid>[0-9]+)_(?P<mnt>[0-9]+)'
 PATH_PATTERN = r'[/\\]' + BOOT_PATTERN + r'[/\\]events(?:-[^/\\]+)?\.jsonl$'
+WINDOWS_MAX_READS = 32
 
 def require(condition, message):
     if not condition:
@@ -53,7 +54,7 @@ def windows_receiver(channel, event_ids, field, value, cutoff):
         f"*[System[({kinds}) and TimeCreated[@SystemTime >= '{cutoff}']]] and *[EventData[Data[@Name='{field}']='{value}']]"
     )
     return {'query': ET.tostring(root, encoding='unicode'), 'start_at': 'beginning', 'poll_interval': '250ms',
-            'storage': 'file_storage', 'suppress_rendering_info': True, 'raw': True, 'max_reads': 1,
+            'storage': 'file_storage', 'suppress_rendering_info': True, 'raw': True, 'max_reads': WINDOWS_MAX_READS,
             'retry_on_failure': {'enabled': True, 'max_elapsed_time': '0s'}}
 
 

@@ -37,7 +37,9 @@ class ProductionTests(unittest.TestCase):
             self.assertIn(f"Data[@Name='{field}']='{identity}'",query)
             self.assertIn("TimeCreated[@SystemTime >= '2026-12-18T01:00:00.000Z']",query)
             self.assertNotIn('channel',rec); self.assertTrue(rec['raw'])
-            self.assertEqual(rec['max_reads'],1)
+            self.assertEqual(rec['max_reads'],32)
+            self.assertEqual(rec['poll_interval'],'250ms')
+            self.assertEqual(rec['storage'],'file_storage')
 
     def test_private_persistent_loopback_per_source(self):
         cfg = self.config()

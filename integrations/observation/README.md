@@ -154,7 +154,10 @@ storage database) are finite. Rotation, full queues, lost or oversized native
 events and WSL downtime can create coverage gaps. An exhausted epoch budget
 requires explicit operator review; no automatic deletion of unacknowledged epochs.
 The filelog receiver attaches original namespace and boot identity and routes by
-root. OTel sends one record per request to the authenticated loopback-only
+root. Windows native receivers read bounded batches of up to 32 records; this
+changes neither the enrollment cutoff nor the persistent bookmark identity.
+OTel sends one record per request (the current ingress is byte-bounded; do not
+increase the export batch without qualifying its worst-case wire size) to the authenticated loopback-only
 Journal endpoint and retries until commit. No new LAN endpoint or firewall rule.
 
 Windows native logging remains active during ordinary Jarvis maintenance; only
