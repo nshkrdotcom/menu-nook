@@ -62,12 +62,12 @@ identity-integrity failure stops the affected source and leaves the request
 unacknowledged (503). The existing upstream queue retains retry ownership. Bandit, VM/OS buffers,
 JSON/XML parser allocations and the Watchexec mailbox are not globally bounded
 by these admission reservations. The filelog receiver truncates oversized native rows instead of splitting them.
-Parser failures and unscopable rows are replaced upstream by the fixed
+Parser failures and unscopable rows (including invalid UID/PID, malformed absolute CWD, missing or inconsistent native namespace/node identity) are replaced upstream by the fixed
 `jarvis:incomplete` body before entering the exporter queue. All enrolled WSL
 process streams receive that content-free boundary because the shared producer
 cannot identify the affected root from a malformed row. The existing admission
 path commits an incomplete gap, without claiming an exact lost-event count;
-valid out-of-scope records remain excluded. This does not account for data lost
+Only proven out-of-scope UID and root attribution is silently excluded. The host independently verifies attribution, canonical process fields and native occurrence identity; malformed individual observations become sanitized incomplete gaps without poisoning valid neighboring observations. Windows acquisition remains account/SID scoped; project CWD is only optional classification. This does not account for data lost
 before filelog sees it, or for upstream silent loss. Sender-size, raw mailbox
 pressure and finite-retention coverage limits remain explicit.
 

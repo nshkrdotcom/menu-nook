@@ -17,77 +17,117 @@ defmodule NookDesktop.JarvisHost.NativeProcess do
   def decode(bytes, selection, limit) when is_binary(bytes) and byte_size(bytes) in 1..@max_bytes do
     with {:ok, %{"resourceLogs" => resources}} when is_list(resources) <- JSON.decode(bytes),
          {:ok, records} <- records(resources, limit) do
-      events = Enum.flat_map(records, fn {body, attrs} ->
-        case normalize_record(selection, body, attrs) do
-          {:ok, event} -> [event]
-          :outside -> []
-          _ -> [%{"gap" => "incomplete"}]
+      records
+      |> Enum.reduce_while({:ok, []}, fn {body, attrs}, {:ok, events} ->
+        case normalize(selection, body, attrs) do
+          {:ok, event} -> {:cont, {:ok, [event | events]}}
+          :outside -> {:cont, {:ok, events}}
+          {:error, :invalid_process_payload} -> {:cont, {:ok, [%{"gap" => "incomplete"} | events]}}
+          {:error, :invalid_event} = invariant -> {:halt, invariant}
         end
       end)
-      {:ok, events}
+      |> case do
+        {:ok, events} -> {:ok, Enum.reverse(events)}
+        error -> error
+      end
     else
       _ -> {:error, :invalid_process_payload}
     end
-  rescue
-    _ -> {:error, :invalid_process_payload}
   end
 
   def decode(_, _, _), do: {:error, :invalid_process_payload}
 
-  # A malformed envelope or over-limit request is rejected as a whole.
-  # Within an authenticated, bounded batch, one bad native record is an
-  # explicit coverage gap rather than an indefinitely retried poison record.
-  defp normalize_record(selection, body, attrs) do
-    normalize(selection, body, attrs)
-  rescue
-    _ -> {:error, :invalid_process_payload}
-  end
-
+  # Validate the envelope separately. A malformed row body in a bounded
+  # envelope is a gap; malformed framing or an over-limit batch is rejected.
   defp records(resources, limit) do
-    rows =
-      for resource <- resources,
-          scope <- Map.fetch!(resource, "scopeLogs"),
-          row <- Map.fetch!(scope, "logRecords") do
-        attrs = resource |> Map.get("resource", %{}) |> Map.get("attributes", [])
-        {row["body"], attributes(attrs)}
-      end
+    try do
+      rows =
+        for resource <- resources,
+            scope <- scopes(resource),
+            row <- log_rows(scope) do
+          attrs = resource |> Map.get("resource", %{}) |> resource_attributes()
+          {if(is_map(row), do: row["body"], else: nil), attrs}
+        end
 
-    if length(rows) in 1..limit, do: {:ok, rows}, else: {:error, :invalid_process_payload}
+      if length(rows) in 1..limit, do: {:ok, rows}, else: {:error, :invalid_process_payload}
+    catch
+      :invalid_otlp_envelope -> {:error, :invalid_process_payload}
+    end
   end
 
-  defp attributes(values) do
-    pairs = for %{"key" => key, "value" => value} <- values, do: {key, value}
-    if length(pairs) != length(values) or length(pairs) != map_size(Map.new(pairs)), do: raise(ArgumentError)
-    Map.new(pairs)
+  defp scopes(%{"scopeLogs" => scopes}) when is_list(scopes), do: scopes
+  defp scopes(_), do: throw(:invalid_otlp_envelope)
+  defp log_rows(%{"logRecords" => rows}) when is_list(rows), do: rows
+  defp log_rows(_), do: throw(:invalid_otlp_envelope)
+
+  defp resource_attributes(resource) when is_map(resource) do
+    case attributes(Map.get(resource, "attributes", [])) do
+      {:ok, attrs} -> attrs
+      :error -> throw(:invalid_otlp_envelope)
+    end
   end
+  defp resource_attributes(_), do: throw(:invalid_otlp_envelope)
+
+  defp attributes(values) when is_list(values) do
+    pairs = for %{"key" => key, "value" => value} <- values, is_binary(key), do: {key, value}
+    attrs = Map.new(pairs)
+    if length(pairs) == length(values) and length(pairs) == map_size(attrs), do: {:ok, attrs}, else: :error
+  end
+  defp attributes(_), do: :error
 
   defp normalize(%{"kind" => "windows-processes"} = selection, %{"stringValue" => xml}, _) do
     with {:ok, native} <- native_xml(xml) do
       windows(selection, native)
+    else
+      _ -> {:error, :invalid_process_payload}
     end
   end
 
   defp normalize(%{"kind" => "ubuntu-processes"} = selection, body, attrs) do
-    with {:ok, record} <- json_body(body) do
+    with {:ok, record} when is_map(record) <- json_body(body) do
       linux(selection, record, attrs)
+    else
+      _ -> {:error, :invalid_process_payload}
     end
   end
 
-  defp normalize(_, _, _), do: {:error, :invalid_process_payload}
+  defp normalize(%{"kind" => kind}, _, _) when kind in ~w(windows-processes ubuntu-processes),
+    do: {:error, :invalid_process_payload}
 
-  defp json_body(%{"stringValue" => value}), do: JSON.decode(value)
-  defp json_body(%{"kvlistValue" => %{"values" => _}} = value), do: {:ok, unwrap(value, 0)}
+  defp json_body(%{"stringValue" => value}) when is_binary(value), do: JSON.decode(value)
+  defp json_body(%{"kvlistValue" => %{"values" => _}} = value) do
+    try do
+      {:ok, unwrap(value, 0)}
+    catch
+      :invalid_otlp_value -> {:error, :invalid_process_payload}
+    end
+  end
   defp json_body(_), do: {:error, :invalid_process_payload}
 
-  defp unwrap(_, depth) when depth > 12, do: raise(ArgumentError)
-  defp unwrap(%{"stringValue" => s}, _), do: s
-  defp unwrap(%{"intValue" => n}, _), do: uint(n, 9_223_372_036_854_775_807)
-  defp unwrap(%{"boolValue" => b}, _) when is_boolean(b), do: b
-  defp unwrap(%{"kvlistValue" => %{"values" => values}}, depth) do
-    Map.new(attributes(values), fn {key, value} -> {key, unwrap(value, depth + 1)} end)
+  defp unwrap(_, depth) when depth > 12, do: throw(:invalid_otlp_value)
+  defp unwrap(%{"stringValue" => s}, _) when is_binary(s), do: s
+  defp unwrap(%{"intValue" => n}, _) do
+    case n do
+      value when is_integer(value) and value in -9_223_372_036_854_775_808..9_223_372_036_854_775_807 -> value
+      value when is_binary(value) and byte_size(value) in 1..20 ->
+        case Integer.parse(value) do
+          {i, ""} when i in -9_223_372_036_854_775_808..9_223_372_036_854_775_807 -> i
+          _ -> throw(:invalid_otlp_value)
+        end
+      _ -> throw(:invalid_otlp_value)
+    end
   end
-  defp unwrap(%{"arrayValue" => %{"values" => values}}, depth), do: Enum.map(values, &unwrap(&1, depth + 1))
-  defp unwrap(_, _), do: raise(ArgumentError)
+  defp unwrap(%{"boolValue" => b}, _) when is_boolean(b), do: b
+  defp unwrap(%{"doubleValue" => n}, _) when is_number(n), do: n
+  defp unwrap(%{"kvlistValue" => %{"values" => values}}, depth) do
+    case attributes(values) do
+      {:ok, attrs} -> Map.new(attrs, fn {key, value} -> {key, unwrap(value, depth + 1)} end)
+      :error -> throw(:invalid_otlp_value)
+    end
+  end
+  defp unwrap(%{"arrayValue" => %{"values" => values}}, depth) when is_list(values),
+    do: Enum.map(values, &unwrap(&1, depth + 1))
+  defp unwrap(_, _), do: throw(:invalid_otlp_value)
 
   # xmerl's SAX parser supplies element names as charlists, not new atoms.
   # Native XML must have no declarations/DTDs, comments or custom entities.
@@ -159,22 +199,48 @@ defmodule NookDesktop.JarvisHost.NativeProcess do
       native_id = hash([session, String.downcase(channel), record, native["TimeCreated"]])
       cond do
         String.downcase(channel) == String.downcase(@sysmon) and provider == "Microsoft-Windows-Sysmon" and id in [1, 5] ->
-          if is_binary(native["User"]) and String.downcase(native["User"]) == String.downcase(target["account"]) do
-            sysmon(selection, native, id, session, native_id, time)
-          else
-            :outside
+          with {:ok, account} <- account(native["User"]) do
+            if account == String.downcase(target["account"]),
+              do: sysmon(selection, native, id, session, native_id, time), else: :outside
           end
         String.downcase(channel) == "security" and provider == "Microsoft-Windows-Security-Auditing" and id == 4689 ->
-          if native["SubjectUserSid"] == target["sid"] do
-            audit(selection, native, session, native_id, time)
-          else
-            :outside
+          with {:ok, sid} <- sid(native["SubjectUserSid"]) do
+            if sid == target["sid"],
+              do: audit(selection, native, session, native_id, time), else: :outside
           end
         true -> {:error, :invalid_process_payload}
       end
     else
       _ -> {:error, :invalid_process_payload}
     end
+  end
+
+  defp account(value) when is_binary(value) and byte_size(value) in 3..256 do
+    case String.split(value, "\\") do
+      [domain, user] ->
+        if Enum.all?([domain, user], fn s ->
+             s != "" and String.trim(s) == s and s != "-" and
+               not Regex.match?(~r/[\x00-\x1f\x7f\/:*?"<>|]/, s)
+           end), do: {:ok, String.downcase(value)}, else: {:error, :invalid_process_payload}
+      _ -> {:error, :invalid_process_payload}
+    end
+  end
+  defp account(_), do: {:error, :invalid_process_payload}
+
+  defp sid(value) when is_binary(value) and byte_size(value) <= 184 do
+    case String.split(value, "-") do
+      ["S", "1", authority | parts] when length(parts) in 1..15 ->
+        # SID revision 1, 48-bit identifier authority and uint32 subauthorities.
+        if decimal?(authority, 281_474_976_710_655) and
+             Enum.all?(parts, &decimal?(&1, 4_294_967_295)) and value != "S-1-0-0",
+          do: {:ok, value}, else: {:error, :invalid_process_payload}
+      _ -> {:error, :invalid_process_payload}
+    end
+  end
+  defp sid(_), do: {:error, :invalid_process_payload}
+
+  defp decimal?(value, max) do
+    Regex.match?(~r/\A(?:0|[1-9][0-9]*)\z/, value) and is_integer(uint(value, max))
   end
 
   defp sysmon(selection, native, id, session, native_id, time) do
@@ -219,15 +285,17 @@ defmodule NookDesktop.JarvisHost.NativeProcess do
     with %{"stringValue" => distro} <- attrs["jarvis.distribution"],
          true <- distro == target["distribution"],
          node when is_binary(node) and byte_size(node) <= 64 <- record["node_name"],
-         [_, boot, pid_text, mnt_text] <- Regex.run(~r/\A([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})_([0-9]+)_([0-9]+)\z/, node),
+         [_, boot, pid_text, mnt_text] <- Regex.run(~r/\A([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})_([1-9][0-9]*)_([1-9][0-9]*)\z/, node),
          pid_ns when is_integer(pid_ns) and pid_ns > 0 <- uint(pid_text, 4_294_967_295),
          mnt_ns when is_integer(mnt_ns) and mnt_ns > 0 <- uint(mnt_text, 4_294_967_295),
          {:ok, time} <- utc(record["time"]),
          {:ok, op, payload} <- linux_payload(record),
-         %{"process" => p} <- payload,
-         true <- is_map(p) do
-      if p["uid"] == target["uid"] and get_in(p, ["ns", "pid", "inum"]) == pid_ns and
-         get_in(p, ["ns", "mnt", "inum"]) == mnt_ns and linux_scope?(target["root"], p["cwd"]) do
+         %{"process" => %{"uid" => uid, "pid" => pid, "cwd" => cwd,
+           "ns" => %{"pid" => %{"inum" => ^pid_ns}, "mnt" => %{"inum" => ^mnt_ns}}} = p} <- payload,
+         true <- is_integer(uid) and uid in 0..4_294_967_295,
+         true <- is_integer(pid) and pid in 1..4_294_967_295,
+         true <- linux_path?(cwd) do
+      if uid == target["uid"] and linux_scope?(target["root"], cwd) do
         session = hash(["wsl", distro, boot, pid_ns, mnt_ns])
         linux_event(selection, p, payload, op, session, time)
       else
@@ -238,25 +306,41 @@ defmodule NookDesktop.JarvisHost.NativeProcess do
     end
   end
 
-  defp linux_payload(%{"process_exec" => p}) when is_map(p), do: {:ok, "start", p}
-  defp linux_payload(%{"process_exit" => p}) when is_map(p), do: {:ok, "terminate", p}
+  defp linux_payload(%{"process_exec" => p} = record) when is_map(p) and not is_map_key(record, "process_exit"),
+    do: {:ok, "start", p}
+  defp linux_payload(%{"process_exit" => p} = record) when is_map(p) and not is_map_key(record, "process_exec"),
+    do: {:ok, "terminate", p}
   defp linux_payload(_), do: {:error, :invalid_process_payload}
 
   defp linux_event(selection, p, payload, op, session, time) do
     with native when is_binary(native) and byte_size(native) in 1..1024 <- p["exec_id"],
          {:ok, image, executable} <- image(p["binary"], "wsl"),
          pid when is_integer(pid) and pid > 0 <- uint(p["pid"], 4_294_967_295),
-         {:ok, details} <- linux_details(op, payload) do
+         {:ok, details} <- linux_details(op, payload),
+         {:ok, parent} <- linux_parent(p, payload) do
       execution = hash([session, native])
       native_id = hash([session, native, op, time])
       fields = Map.merge(details, %{"operation" => op, "platform" => "wsl", "mechanism" => "tetragon",
         "execution" => execution, "pid" => pid, "image" => image, "executable" => executable,
         "cwd" => W.digest(p["cwd"])})
-      parent = p["parent_exec_id"] || get_in(payload, ["parent", "exec_id"])
-      fields = if is_binary(parent) and byte_size(parent) in 1..1024,
+      fields = if is_binary(parent),
         do: Map.put(fields, "parent_execution", hash([session, parent])), else: fields
       event(selection, session, native_id, time, directory(fields, p["cwd"], selection["target"]["root"], "wsl"))
     else
+      _ -> {:error, :invalid_process_payload}
+    end
+  end
+
+  defp linux_parent(p, payload) do
+    parent = p["parent_exec_id"] ||
+      case payload["parent"] do
+        %{"exec_id" => id} -> id
+        _ -> nil
+      end
+    case parent do
+      nil -> {:ok, nil}
+      "" -> {:ok, nil}
+      id when is_binary(id) and byte_size(id) in 1..1024 -> {:ok, id}
       _ -> {:error, :invalid_process_payload}
     end
   end
@@ -265,7 +349,8 @@ defmodule NookDesktop.JarvisHost.NativeProcess do
   defp linux_details("terminate", payload) do
     # Tetragon proto3 omits zero status. A signal is not a Unix exit code.
     case payload["signal"] do
-      signal when is_binary(signal) and signal != "" -> {:ok, %{"signal" => signal}}
+      signal when is_binary(signal) and signal != "" ->
+        if W.signal?(signal), do: {:ok, %{"signal" => signal}}, else: {:error, :invalid_process_payload}
       s when s in [nil, ""] ->
         case Map.get(payload, "status", 0) do
           n when is_integer(n) and n in 0..255 -> {:ok, %{"exit_code" => n}}
@@ -276,9 +361,9 @@ defmodule NookDesktop.JarvisHost.NativeProcess do
   end
 
   defp event(selection, session, native_id, time, fields) do
-    with {:ok, ctx} <- H.WorkstationProbe.context(selection, session, fields["execution"] || native_id, fields["mechanism"]) do
-      {:ok, %{"id" => native_id, "occurred_us" => time, "fields" => Map.merge(Map.put(fields, "native_event", native_id), ctx.fields)}}
-    end
+    {:ok, ctx} = H.WorkstationProbe.context(selection, session, fields["execution"] || native_id, fields["mechanism"])
+    event = %{"id" => native_id, "occurred_us" => time, "fields" => Map.merge(Map.put(fields, "native_event", native_id), ctx.fields)}
+    with :ok <- H.WorkstationPage.validate_process_event(selection["id"], event), do: {:ok, event}
   end
 
   defp hash(value), do: W.digest(JSON.encode!(value))
@@ -307,12 +392,15 @@ defmodule NookDesktop.JarvisHost.NativeProcess do
   end
   def windows_path(_), do: nil
 
-  defp linux_scope?(root, cwd) when is_binary(root) and is_binary(cwd) and byte_size(cwd) in 1..1024 do
-    (cwd == root or String.starts_with?(cwd, root <> "/")) and
+  defp linux_path?(cwd) when is_binary(cwd) and byte_size(cwd) in 1..1024 do
+    String.valid?(cwd) and String.starts_with?(cwd, "/") and
       not Regex.match?(~r/[\x00-\x1f\x7f]/, cwd) and not String.contains?(cwd, "//") and
-      not Enum.any?(String.split(cwd, "/"), &(&1 in [".", ".."]))
+      (cwd == "/" or
+         Enum.all?(String.split(String.trim_leading(cwd, "/"), "/"), &(&1 not in ["", ".", ".."])) )
   end
-  defp linux_scope?(_, _), do: false
+  defp linux_path?(_), do: false
+
+  defp linux_scope?(root, cwd), do: cwd == root or String.starts_with?(cwd, root <> "/")
 
   defp directory(fields, cwd, root, "windows") do
     if is_binary(root) and windows_path(root) do

@@ -109,7 +109,7 @@ defmodule NookDesktop.JarvisProfileCreationTest do
       JSON.encode!(%{"id" => id, "kind" => "windows-processes", "key" => key}))
     start_supervised!({H.Supervisor, config})
     assert %{phase: :armed} = H.Collection.status()
-    assert {:ok, _worker} = H.SourceManager.process_worker(id)
+    assert {:ok, worker} = H.SourceManager.process_worker(id)
     stream = {"desktop", id, "windows-processes"}
     max = H.NativeProcess.max_bytes()
     assert config.live_grants[stream].capture.wire == max
@@ -135,11 +135,53 @@ defmodule NookDesktop.JarvisProfileCreationTest do
     <Data Name='CurrentDirectory'>C:/projects/Repo</Data><Data Name='ProcessId'>42</Data>
     <Data Name='ProcessGuid'>{12345678-1234-1234-1234-123456789abc}</Data></EventData></Event>
     """
-    body = JSON.encode!(%{"resourceLogs" => [%{"resource" => %{"attributes" => []},
-      "scopeLogs" => [%{"logRecords" => [%{"body" => %{"stringValue" => xml}}]}]}]})
+    packet = fn records ->
+      JSON.encode!(%{"resourceLogs" => [%{"resource" => %{"attributes" => []},
+        "scopeLogs" => [%{"logRecords" => Enum.map(records, &%{"body" => %{"stringValue" => &1}})}]}]})
+    end
+    second = xml |> String.replace("<EventRecordID>101", "<EventRecordID>102") |> String.replace("git.exe", "second.exe") |> String.replace("123456789abc", "123456789abd") |> String.replace("ProcessId'>42", "ProcessId'>43")
+    third = xml |> String.replace("<EventRecordID>101", "<EventRecordID>103") |> String.replace("git.exe", "third.exe") |> String.replace("123456789abc", "123456789abe") |> String.replace("ProcessId'>42", "ProcessId'>44")
+    malformed = xml |> String.replace("<EventRecordID>101", "<EventRecordID>104") |> String.replace("test\\owner", "private-invalid-account")
+    body = packet.([xml, malformed, second])
+
     assert %{status: 200} = request.(body)
     assert {:ok, session} = H.Session.open()
-    assert {:ok, %{^stream => %{total: 1, gaps: %{"incomplete" => 3}}}} = H.Session.collection(session.token, "desktop")
+    assert {:ok, %{^stream => %{total: 2, gaps: %{"incomplete" => 4}}}} = H.Session.collection(session.token, "desktop")
+    bounds = %{from_us: 0, until_us: 1_800_000_000_000_000, cursor: nil}
+    assert {:ok, %{gaps: gaps}} = H.Session.working(session.token, "desktop")
+    gaps = Enum.filter(gaps, fn row -> Enum.at(row, 5) == "incomplete" end)
+    assert length(gaps) == 4
+    assert Enum.all?(gaps, fn [^id, "windows-processes", _, nil, nil, "incomplete", detail] -> JSON.decode!(detail) == %{"count" => nil}; _ -> false end)
+    assert {:ok, %{records: originals}} = H.Session.corpus(session.token, "desktop", bounds)
+    assert length(originals) == 2
+    fields = for row <- originals, %{key: "fields", bytes_base64: data} <- row.parts do
+      JSON.decode!(Base.decode64!(data))
+    end
+    assert Enum.sort(Enum.map(fields, & &1["executable"])) == ["git.exe", "second.exe"]
+    refute JSON.encode!(fields) =~ "private-invalid-account"
+    assert {:ok, %{entries: entries}} = H.Session.timeline(session.token, "desktop", bounds)
+    assert length(entries) == 2
+    assert {:error, :search_unavailable} = H.Session.answer(session.token, "desktop", "git")
+    assert {:error, :search_unavailable} = H.Session.synthesize_answer(session.token, "desktop", "git")
+
+    # The actual owner page uses the same live authorization, not a settings flag.
+    start_supervised!({Phoenix.PubSub, name: NookDesktop.PubSub})
+    start_supervised!({NookDesktop.DashboardEndpoint, server: false})
+    port = NookDesktop.DashboardEndpoint.config(:url)[:port]
+    conn = Plug.Test.conn(:get, "http://127.0.0.1:#{port}/jarvis")
+    page = H.Console.call(%{conn | remote_ip: {127, 0, 0, 1}}, [])
+    assert page.status == 200
+    assert page.resp_body =~ "Indexed evidence search is not enabled under current enrollment"
+    assert page.resp_body =~ "Recent processes"
+    refute page.resp_body =~ ~s(name="action" value="exact_answer")
+    refute page.resp_body =~ ~s(name="action" value="synthesize_answer")
+
+    # A delivery retry reuses native identities, not delivery positions.
+    assert %{status: 200} = request.(body)
+    assert {:ok, %{^stream => %{total: 2, gaps: %{"incomplete" => 5}}}} = H.Session.collection(session.token, "desktop")
+    assert %{status: 200} = request.(packet.([third]))
+    assert {:ok, %{^stream => %{total: 3, gaps: %{"incomplete" => 5}}}} = H.Session.collection(session.token, "desktop")
+    assert {:ok, ^worker} = H.SourceManager.process_worker(id)
     assert H.Collection.pause() in [:ok, {:error, :persistence_pending}]
     assert %{status: 503} = request.(body)
   end

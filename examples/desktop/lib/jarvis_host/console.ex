@@ -444,6 +444,7 @@ defmodule NookDesktop.JarvisHost.Console do
       " &middot; cut ",
       e(answer.cut),
       "</p>",
+      if(answer.entries == [], do: "<p>No matching authorized indexed observations.</p>", else: ""),
       TaskReview.coverage(answer),
       Enum.map(Map.get(answer, :claims, []), fn claim ->
         [
@@ -536,6 +537,9 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp reason_label(:restore_unavailable),
     do: "the selected backup is unavailable or incompatible with this profile"
+
+  defp reason_label(:search_unavailable),
+    do: "indexed evidence search is not enabled for any currently authorized source"
 
   defp reason_label(:persistence_pending), do: "disarmed locally; persistence pending"
   defp reason_label(reason) when is_atom(reason), do: Atom.to_string(reason)
@@ -830,14 +834,16 @@ defmodule NookDesktop.JarvisHost.Console do
 
   defp render_retained(conn, session, notice) do
     status = H.Collection.status()
+    view = H.Session.working(session.token, "desktop")
+    targets = H.SourceManager.targets()
 
     review = [
       "<section class='overview-card review-card'><h2>Review saved evidence</h2>",
-      "<p>Browse recorded observations or search saved text. Results cover only your authorized sources, not your complete work history.</p>",
+      "<p>Browse authorized recorded process and file metadata, not document contents or your complete work history.</p>",
       if(status.host_paused,
         do: "<p>Finish maintenance to return to ordinary evidence review.</p>",
         else: [
-          ordinary_form(session, nil, "exact_answer", input("question", "Search saved evidence", 1024), "Find evidence"),
+          search_review(session, view, targets),
           ordinary_form(session, nil, "timeline", "", "Recent activity"),
           ordinary_form(session, nil, "timeline", hidden("kind", "filesystem.events"), "Recent files"),
           ordinary_form(session, nil, "timeline", hidden("kind", "process.events"), "Recent processes"),
@@ -853,7 +859,7 @@ defmodule NookDesktop.JarvisHost.Console do
       if(notice != "", do: ["<p class='notice'>", e(notice), "</p>"], else: []),
       overview,
       "<details class='technical'><summary>Experimental work review and questions</summary>",
-      working_summary(session),
+      working_summary(session, view, targets),
       "</details>",
       diagnostics,
       "<details class='technical maintenance' id='maintenance'",
@@ -914,17 +920,44 @@ defmodule NookDesktop.JarvisHost.Console do
     ]
   end
 
-  defp working_summary(session) do
-    case H.Session.working(session.token, "desktop") do
+  defp search_review(session, {:ok, %{search: %{lanes: [_ | _] = lanes}}}, targets) do
+    [
+      "<p>Indexed search is restricted to these authorized sources:</p>",
+      search_sources(lanes, targets),
+      "<p>Only observations indexed at admission are searchable. Previously unindexed evidence is not backfilled.</p>",
+      ordinary_form(session, nil, "exact_answer", input("question", "Search indexed observation metadata", 1024), "Find evidence")
+    ]
+  end
+
+  defp search_review(_, {:ok, %{search: %{lanes: []}}}, _),
+    do: "<p>Indexed evidence search is not enabled under current enrollment. You can still browse authorized observations.</p>"
+
+  defp search_review(_, _, _), do: "<p>Indexed evidence search availability could not be confirmed.</p>"
+
+  defp search_sources(lanes, targets) do
+    ["<ul>", Enum.map(lanes, fn {_, _, kind} = key ->
+      target = Map.get(targets, key, %{})
+      scope = Enum.reject([target["distribution"], target["root"] || target["account"]], &is_nil/1)
+      ["<li>", e(kind), " — ", e(Enum.join(scope, " ")), "</li>"]
+    end), "</ul>"]
+  end
+
+  defp synthesis_review(session, %{search: %{synthesis: [_ | _] = lanes}}, targets) do
+    [
+      "<p>Model synthesis requires separately authorized interpretation and a configured model route; eligible sources:</p>",
+      search_sources(lanes, targets),
+      ordinary_form(session, nil, "synthesize_answer", input("question", "Ask about indexed observations", 1024), "Ask Jarvis")
+    ]
+  end
+
+  defp synthesis_review(_, _, _),
+    do: "<p>Model synthesis is not enabled under current enrollment.</p>"
+
+  defp working_summary(session, result, targets) do
+    case result do
       {:ok, view} ->
         [
-          ordinary_form(
-            session,
-            nil,
-            "synthesize_answer",
-            input("question", "Ask about your work", 1024),
-            "Ask Jarvis"
-          ),
+          synthesis_review(session, view, targets),
           TaskReview.measurement(view),
           "<h3>Tasks</h3>",
           Enum.map(view.tasks, fn task ->

@@ -28,6 +28,22 @@ defmodule NookDesktop.JarvisHost.WorkstationPage do
 
   def build(_, _, _, _, _), do: {:error, :invalid_page}
 
+  @doc "Check an external process original before adding it to a batch."
+  def validate_process_event(locator, %{"fields" => %{"binding" => binding}} = event)
+      when binding == locator do
+    spec = %{representation: "process.events", locator: locator}
+
+    with {:ok, item} <- item(spec, 0, event, "source_utc"),
+         true <- valid_item?(item, spec) do
+      :ok
+    else
+      _ -> {:error, :invalid_process_payload}
+    end
+  end
+
+  # The binding is trusted host metadata, never external evidence.
+  def validate_process_event(_, _), do: {:error, :invalid_event}
+
   defp items(spec, seq, events, basis) do
     events
     |> Enum.with_index(seq)

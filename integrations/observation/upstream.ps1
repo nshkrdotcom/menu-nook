@@ -59,6 +59,8 @@ function Write-NookCollectorConfig($Plan,[string]$OutputFile) {
     $roots = @()
     foreach ($source in $linux) {
         $root = $source.target.root
+        $uid = $source.target.uid
+        if (($uid -isnot [int] -and $uid -isnot [long]) -or $uid -lt 1 -or $uid -gt 4294967295) { throw 'Invalid WSL uid.' }
         if ($root -cnotmatch '^/home/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$' -or @($root.Split('/') | Where-Object {$_ -in @('.','..')}).Count) { throw 'Invalid WSL root.' }
         foreach ($prior in $roots) { if ($root -ceq $prior -or $root.StartsWith($prior+'/') -or $prior.StartsWith($root+'/')) { throw 'Overlapping WSL roots.' } }
         $roots += $root
@@ -83,9 +85,33 @@ function Write-NookCollectorConfig($Plan,[string]$OutputFile) {
     # process scope. Discard its contents before it reaches any persistent
     # exporter queue; the existing host decoder turns the marker into a gap.
     # These type guards are also used before indexing a parsed body in filters.
+    # Validate only the attribution needed to make a safe upstream exclusion.
+    # BEAM independently validates native identity, namespace and evidence.
+    $absolutePattern=ConvertTo-Json -InputObject '^/([^/]+(/[^/]+)*)?$' -Compress
+    $badPathPattern=ConvertTo-Json -InputObject '(^|/)\.{1,2}(/|$)|[\x00-\x1f\x7f]' -Compress
+    $nodePattern=ConvertTo-Json -InputObject '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}_[1-9][0-9]{0,9}_[1-9][0-9]{0,9}$' -Compress
     $shape=@(foreach ($event in @('process_exec','process_exit')) {
         $bodyPath='log.body["'+$event+'"]'
-        '(IsMap(log.body) and IsMap('+$bodyPath+') and IsMap('+$bodyPath+'["process"]) and IsString('+$bodyPath+'["process"]["cwd"]))'
+        $other=if ($event -ceq 'process_exec') {'process_exit'} else {'process_exec'}
+        $processPath=$bodyPath+'["process"]'
+        $cwdPath=$processPath+'["cwd"]'
+        $uidPath=$processPath+'["uid"]'
+        $pidPath=$processPath+'["pid"]'
+        $nsPath=$processPath+'["ns"]'
+        $pidNsPath=$nsPath+'["pid"]["inum"]'
+        $mntNsPath=$nsPath+'["mnt"]["inum"]'
+        $nodePath='log.body["node_name"]'
+        '('+(@(
+            'IsMap(log.body)', ('IsMap('+$bodyPath+')'), ('log.body["'+$other+'"] == nil'), ('IsMap('+$processPath+')'),
+            ('IsString('+$cwdPath+')'), ('Len('+$cwdPath+') <= 1024'), ('IsMatch('+$cwdPath+', '+$absolutePattern+')'), ('not IsMatch('+$cwdPath+', '+$badPathPattern+')'),
+            ('IsInt('+$uidPath+')'), ($uidPath+' >= 0'), ($uidPath+' <= 4294967295'),
+            ('IsInt('+$pidPath+')'), ($pidPath+' > 0'), ($pidPath+' <= 4294967295'),
+            ('IsMap('+$nsPath+')'), ('IsMap('+$nsPath+'["pid"])'), ('IsMap('+$nsPath+'["mnt"])'),
+            ('IsInt('+$pidNsPath+')'), ($pidNsPath+' > 0'), ($pidNsPath+' <= 4294967295'),
+            ('IsInt('+$mntNsPath+')'), ($mntNsPath+' > 0'), ($mntNsPath+' <= 4294967295'),
+            ('IsString('+$nodePath+')'), ('IsMatch('+$nodePath+', '+$nodePattern+')'),
+            ($nodePath+' == Concat([Substring('+$nodePath+', 0, 36), String('+$pidNsPath+'), String('+$mntNsPath+')], "_")')
+        ) -join ' and ')+')'
     })
     $processors['transform/tetragon_incomplete']=@{
         error_mode='propagate'
@@ -109,7 +135,7 @@ function Write-NookCollectorConfig($Plan,[string]$OutputFile) {
             $pattern=ConvertTo-Json -InputObject ('^'+[Regex]::Escape($source.target.root)+'(/|$)') -Compress
             $conditions=@(foreach ($event in @('process_exec','process_exit')) {
                 $bodyPath='log.body["'+$event+'"]'
-                '(IsMap(log.body) and IsMap('+$bodyPath+') and IsMap('+$bodyPath+'["process"]) and IsString('+$bodyPath+'["process"]["cwd"]) and IsMatch('+$bodyPath+'["process"]["cwd"], '+$pattern+'))'
+                '(IsMap(log.body) and IsMap('+$bodyPath+') and IsMap('+$bodyPath+'["process"]) and IsString('+$bodyPath+'["process"]["cwd"]) and IsMatch('+$bodyPath+'["process"]["cwd"], '+$pattern+') and '+$bodyPath+'["process"]["uid"] == '+([string]$source.target.uid)+')'
             })
             $proc='filter/'+$id
             $processors[$proc]=@{error_mode='propagate';log_conditions=@('log.body != "jarvis:incomplete" and not ('+($conditions -join ' or ')+')')}

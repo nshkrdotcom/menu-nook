@@ -218,6 +218,7 @@ defmodule NookDesktop.JarvisHost.SourceWorker do
         {:ok, []} -> {:filtered, s.cursor}
         {:ok, events} -> commit_events(s, ticket, events, "source_utc")
         {:error, :invalid_process_payload} -> reject_process(s, ticket)
+        {:error, :invalid_event} = invariant -> invariant
       end
     next = release_claim(s)
     case result do

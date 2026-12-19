@@ -37,6 +37,18 @@ defmodule NookDesktop.JarvisProfileSettingsTest do
     assert profile.context_route == nil
     refute profile.live_grants[key].interpret_granted
     refute profile.live_grants[key].saved_read
+    [descriptor] = profile.descriptors
+    refute Jarvis.Core.SourceItem.allowed?(descriptor, "index")
+    refute Jarvis.Journal.Evidence.stream_allowed?(descriptor, profile.live_grants[key], "search")
+
+    selected = %{"stream" => Tuple.to_list(key), "purposes" => ["answer"]}
+    explicit = JournalProfile.configured(config, %{"continuous_sources" => [selection], "source_purposes" => [selected]})
+    [descriptor] = explicit.descriptors
+    assert Jarvis.Core.SourceItem.allowed?(descriptor, "index")
+    assert Jarvis.Journal.Evidence.stream_allowed?(descriptor, explicit.live_grants[key], "search")
+    refute Jarvis.Journal.Evidence.stream_allowed?(descriptor, explicit.live_grants[key], "interpret")
+    refute explicit.live_grants[key].saved_read
+    refute Map.has_key?(explicit.live_grants[key], :interpret)
     assert_raise MatchError, fn -> JournalProfile.configured(config, %{}) end
   end
 end

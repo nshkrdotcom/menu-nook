@@ -13,3 +13,7 @@ profile-security utility belongs to the paired release, not the tray.
 See the [root README](../../README.md) for collection and provisioning.
 
 Structured model selection is owner intent, not proof of live provider availability; existing digest and execution checks remain mandatory.
+
+### Evidence search
+
+Default enrollment retains authorized process and filesystem metadata for browsing, not indexed search or document contents. Explicit source-purpose answer selection authorizes indexing and lexical answers for that source only. Indexing occurs at admission; earlier unindexed observations are not backfilled. Search availability follows current read grants, including saved-read restrictions. Interpretation and model disclosure require separate authorization and a configured route.
